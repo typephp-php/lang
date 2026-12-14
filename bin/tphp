@@ -1,2 +1,36 @@
 #!/usr/bin/env php
 <?php
+
+declare(strict_types=1);
+
+use TypePHP\Lang\Internal\Cli\CommandRunner;
+use TypePHP\TypePHP;
+
+$autoloadPaths = [
+    __DIR__ . '/../vendor/autoload.php',
+    __DIR__ . '/../../../autoload.php',
+];
+
+$loaded = false;
+foreach ($autoloadPaths as $autoload) {
+    if (is_file($autoload)) {
+        require_once $autoload;
+        $loaded = true;
+
+        break;
+    }
+}
+
+if (! $loaded) {
+    fwrite(\STDERR, "Error: Could not locate Composer's vendor/autoload.php.\n");
+    exit(1);
+}
+
+TypePHP::registerInternalPath(__FILE__);
+
+/** @var list<string> $cliArgs */
+$cliArgs = isset($argv) && \is_array($argv)
+    ? array_values(array_map('strval', \array_slice($argv, 1)))
+    : [];
+
+exit(CommandRunner::run($cliArgs));

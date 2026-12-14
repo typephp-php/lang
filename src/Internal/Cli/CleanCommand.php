@@ -4,9 +4,53 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Internal\Cli;
 
+use TypePHP\Internal\Cli\CliFormatter;
+use TypePHP\Lang\Internal\Build\Builder;
+
 /**
- * `tphp clean`
+ * `tphp clean [--out=dir]`
+ *
+ * @internal
  */
-class CleanCommand
+final class CleanCommand
 {
+    /**
+     * @param list<string> $args
+     * @param resource $outputStream
+     * @param resource $errorStream
+     */
+    public function execute(array $args, $outputStream = \STDOUT, $errorStream = \STDERR): int
+    {
+        $c = [CliFormatter::class, 'color'];
+        $outDir = null;
+        $count = \count($args);
+
+        for ($i = 0; $i < $count; $i++) {
+            $arg = $args[$i];
+            if ($arg === 'clean') {
+                continue;
+            }
+            if (str_starts_with($arg, '--out=')) {
+                $outDir = substr($arg, 6);
+
+                continue;
+            }
+            if ($arg === '-o' && isset($args[$i + 1])) {
+                $outDir = $args[$i + 1];
+                $i++;
+
+                continue;
+            }
+        }
+
+        $removed = Builder::clean($outDir);
+
+        fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('Clean', 'bold') . "\n\n");
+        fwrite(
+            $outputStream,
+            '  ' . $c('✓', 'green') . ' Removed ' . $c((string) $removed, 'bold') . " generated .php file(s).\n\n",
+        );
+
+        return 0;
+    }
 }
