@@ -44,13 +44,16 @@ final class Transpiler
 
         StrictTypesEnforcer::process($stream, $patches);
 
+        /** @var list<string> $fileHeaderTags */
+        $fileHeaderTags = [];
+
         self::scanBlock(
             stream: $stream,
             patches: $patches,
             scopeKind: 'file',
             templates: [],
             aliasNativeTypes: [],
-            enclosingHeaderTags: null,
+            enclosingHeaderTags: $fileHeaderTags,
             stopAtCloseBrace: false,
         );
 
@@ -63,7 +66,7 @@ final class Transpiler
      * @param 'file'|'classlike'|'callable' $scopeKind
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
-     * @param list<string>|null $enclosingHeaderTags
+     * @param list<string> $enclosingHeaderTags
      */
     private static function scanBlock(
         TokenStream $stream,
@@ -71,7 +74,7 @@ final class Transpiler
         string $scopeKind,
         array $templates,
         array $aliasNativeTypes,
-        ?array &$enclosingHeaderTags,
+        array &$enclosingHeaderTags,
         bool $stopAtCloseBrace,
     ): void {
         $nl = str_contains($stream->source(), "\r\n") ? "\r\n" : "\n";
@@ -306,8 +309,8 @@ final class Transpiler
                 return false;
             }
 
-            // `static::foo()`, `static::$prop`, `static $var` -> not a property declaration
-            if ($isStatic && ($targetTok->id === \T_DOUBLE_COLON || $targetTok->id === \T_VARIABLE)) {
+            // `static::foo()` -> not a property declaration
+            if ($isStatic && $targetTok->id === \T_DOUBLE_COLON) {
                 $stream->rollback($startCp);
 
                 return false;
@@ -416,7 +419,8 @@ final class Transpiler
         // methods/properties still know their lowered native types
         $classAliasNatives = $outerAliases;
         $stream->skipTrivia();
-        if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
+        $openBrace = $stream->current();
+        if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
             $bodyCp = $stream->checkpoint();
             $classAliasNatives = self::prescanScopeAliasNatives($stream, $classTemplates, $classAliasNatives);
             $stream->rollback($bodyCp);
@@ -519,7 +523,8 @@ final class Transpiler
         }
 
         $stream->skipTrivia();
-        if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
+        $openBrace = $stream->current();
+        if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
             $bodyCp = $stream->checkpoint();
             $classAliases = self::prescanScopeAliasNatives($stream, $outerTemplates, $outerAliases);
             $stream->rollback($bodyCp);
@@ -589,7 +594,8 @@ final class Transpiler
         }
 
         $stream->skipTrivia();
-        if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
+        $openBrace = $stream->current();
+        if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
             $stream->skipBalanced('{', '}');
         } elseif ($stream->currentText() === ';') {
             $stream->advance();
@@ -745,7 +751,8 @@ final class Transpiler
         }
 
         $stream->skipTrivia();
-        if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
+        $openBrace = $stream->current();
+        if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
             $bodyCp = $stream->checkpoint();
             $fnAliases = self::prescanScopeAliasNatives($stream, $fnTemplates, $outerAliases);
             $stream->rollback($bodyCp);
@@ -901,7 +908,6 @@ final class Transpiler
         }
 
         $declOffset = $staticTok !== null ? $staticTok->pos : $openTok->pos;
-        $existingDoc = null;
         // Replace `<...>` with `fn ` (or insert docblock before `static` and replace `<...>` with `fn `)
         $docPrefix = '/** ' . implode(' ', array_map(DocblockMerger::collapseTagNewlines(...), $headerTags)) . ' */ ';
         if ($staticTok !== null) {
@@ -1437,7 +1443,7 @@ final class Transpiler
      * @param 'file'|'classlike'|'callable' $scopeKind
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
-     * @param list<string>|null $enclosingHeaderTags
+     * @param list<string> $enclosingHeaderTags
      *
      * @throws TranspileError
      */
@@ -1447,7 +1453,7 @@ final class Transpiler
         string $scopeKind,
         array $templates,
         array &$aliasNativeTypes,
-        ?array &$enclosingHeaderTags,
+        array &$enclosingHeaderTags,
         string $nl,
     ): void {
         /** @var PhpToken $kwTok */
@@ -1455,7 +1461,7 @@ final class Transpiler
         $startOffset = $kwTok->pos;
         $startLine = $kwTok->line;
 
-        if ($scopeKind === 'file' || $enclosingHeaderTags === null) {
+        if ($scopeKind === 'file') {
             throw new TranspileError(
                 'Type alias declarations (`type`) are only allowed inside classes, interfaces, traits, enums, functions, or closures',
                 $stream->sourceFile(),
@@ -1520,7 +1526,7 @@ final class Transpiler
      *
      * @param 'file'|'classlike'|'callable' $scopeKind
      * @param array<string, string> $aliasNativeTypes
-     * @param list<string>|null $enclosingHeaderTags
+     * @param list<string> $enclosingHeaderTags
      *
      * @throws TranspileError
      */
@@ -1529,7 +1535,7 @@ final class Transpiler
         PatchSet $patches,
         string $scopeKind,
         array &$aliasNativeTypes,
-        ?array &$enclosingHeaderTags,
+        array &$enclosingHeaderTags,
         string $nl,
     ): void {
         /** @var PhpToken $importTok */
@@ -1537,7 +1543,7 @@ final class Transpiler
         $startOffset = $importTok->pos;
         $startLine = $importTok->line;
 
-        if ($scopeKind === 'file' || $enclosingHeaderTags === null) {
+        if ($scopeKind === 'file') {
             throw new TranspileError(
                 'Type alias imports (`import type`) are only allowed inside classes, interfaces, traits, enums, functions, or closures',
                 $stream->sourceFile(),
@@ -1833,9 +1839,28 @@ final class Transpiler
                         $isGeneric = false;
                         if ($stream->currentText() === '<') {
                             $isGeneric = true;
-                            while (! $stream->eof() && $stream->currentText() !== '=' && $stream->currentText() !== ';') {
+                            $stream->advance(); // consume opening `<`
+                            $angleDepth = 1;
+                            while (! $stream->eof() && $angleDepth > 0) {
+                                $t = $stream->current();
+                                if ($t === null || $t->text === ';') {
+                                    break;
+                                }
+                                if ($t->text === '<') {
+                                    $angleDepth++;
+                                    $stream->advance();
+
+                                    continue;
+                                }
+                                if ($stream->isClosingAngle()) {
+                                    $stream->consumeClosingAngle();
+                                    $angleDepth--;
+
+                                    continue;
+                                }
                                 $stream->advance();
                             }
+                            $stream->skipTrivia();
                         }
 
                         if ($stream->currentText() === '=') {
@@ -1843,14 +1868,19 @@ final class Transpiler
                             $stream->skipTrivia();
                             $localAliases = $aliases;
                             $localAliases[$aliasName] = 'mixed';
-                            $rhs = $isGeneric ? null : TypeParser::parse($stream, $templates, $localAliases);
+                            $rhs = null;
+                            if (! $isGeneric) {
+                                try {
+                                    $rhs = TypeParser::parse($stream, $templates, $localAliases);
+                                } catch (TranspileError) {
+                                    $rhs = null;
+                                }
+                            }
                             $aliases[$aliasName] = $rhs !== null ? $rhs->nativePhpType : 'mixed';
                         }
                     }
 
-                    while (! $stream->eof() && $stream->currentText() !== ';' && ! TokenStream::isCloseBrace($stream->current() ?? $tok)) {
-                        $stream->advance();
-                    }
+                    self::skipPrescanStatementRest($stream);
                     $atStmtStart = false;
 
                     continue;
@@ -1903,9 +1933,7 @@ final class Transpiler
                         }
                     }
 
-                    while (! $stream->eof() && $stream->currentText() !== ';') {
-                        $stream->advance();
-                    }
+                    self::skipPrescanStatementRest($stream);
                     $atStmtStart = false;
 
                     continue;
@@ -1917,6 +1945,75 @@ final class Transpiler
         }
 
         return $aliases;
+    }
+
+    private static function skipPrescanStatementRest(TokenStream $stream): void
+    {
+        $braceDepth = 0;
+        $parenDepth = 0;
+        $bracketDepth = 0;
+
+        while (! $stream->eof()) {
+            $t = $stream->current();
+            if ($t === null) {
+                return;
+            }
+
+            if (TokenStream::isOpenBrace($t)) {
+                $braceDepth++;
+                $stream->advance();
+
+                continue;
+            }
+
+            if (TokenStream::isCloseBrace($t)) {
+                if ($braceDepth === 0) {
+                    return;
+                }
+                $braceDepth--;
+                $stream->advance();
+
+                continue;
+            }
+
+            if ($t->text === '(') {
+                $parenDepth++;
+                $stream->advance();
+
+                continue;
+            }
+
+            if ($t->text === ')') {
+                if ($parenDepth > 0) {
+                    $parenDepth--;
+                }
+                $stream->advance();
+
+                continue;
+            }
+
+            if ($t->text === '[') {
+                $bracketDepth++;
+                $stream->advance();
+
+                continue;
+            }
+
+            if ($t->text === ']') {
+                if ($bracketDepth > 0) {
+                    $bracketDepth--;
+                }
+                $stream->advance();
+
+                continue;
+            }
+
+            if ($t->text === ';' && $braceDepth === 0 && $parenDepth === 0 && $bracketDepth === 0) {
+                return;
+            }
+
+            $stream->advance();
+        }
     }
 
     private static function isTypeAliasDeclarationStart(TokenStream $stream): bool
@@ -1993,17 +2090,9 @@ final class Transpiler
             return true;
         }
 
-        if (\defined('T_PUBLIC_SET') && $tok->id === \T_PUBLIC_SET) {
-            return true;
-        }
-        if (\defined('T_PROTECTED_SET') && $tok->id === \T_PROTECTED_SET) {
-            return true;
-        }
-        if (\defined('T_PRIVATE_SET') && $tok->id === \T_PRIVATE_SET) {
-            return true;
-        }
-
-        return false;
+        return (\defined('T_PUBLIC_SET') && $tok->id === \constant('T_PUBLIC_SET'))
+            || (\defined('T_PROTECTED_SET') && $tok->id === \constant('T_PROTECTED_SET'))
+            || (\defined('T_PRIVATE_SET') && $tok->id === \constant('T_PRIVATE_SET'));
     }
 
     private static function previousSignificantToken(TokenStream $stream, int $beforeIndex): ?PhpToken

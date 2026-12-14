@@ -30,7 +30,7 @@
        "qa": [
           "vendor/bin/pint --parallel",
           "vendor/bin/phpstan analyse",
-          "vendor/bin/pest"
+          "vendor/bin/pest --compact"
        ]
     },
     "config": {

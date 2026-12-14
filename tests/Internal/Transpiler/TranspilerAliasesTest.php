@@ -42,7 +42,7 @@ TPHP;
             ->and($php)->toContain('@phpstan-type OrderId positive-int')
             ->and($php)->toContain('@phpstan-type Pair<T, U = T> array{0: T, 1: U}')
             ->and($php)->toContain('@phpstan-type Tree int|list<Tree>')
-            ->and($php)->toContain('@phpstan-type MultiLineRow array{ id: OrderId, label: non-empty-string, }')
+            ->and($php)->toContain('@phpstan-type MultiLineRow array{id: OrderId, label: non-empty-string}')
             ->and($php)->toContain('@phpstan-import-type UserRow from UserRepository')
             ->and($php)->toContain('@phpstan-import-type Money from MoneyTypes as Cents')
             ->and($php)->toContain('@phpstan-import-type Currency from MoneyTypes')
