@@ -67,4 +67,22 @@ describe('DocblockMerger', function () {
 
         expect($collapsed)->toBe("@phpstan-type Row array{ id: positive-int, label: 'keep   spaces', }");
     });
+
+    test('preserves existing IDE descriptions and skips redundant tags for already-documented slots', function () {
+        $src = "<?php\n\n/**\n * @param positive-int \$id User primary key\n * @return non-empty-string\n */\nfunction greet(int \$id): string { return 'hi'; }\n";
+        $out = mergeDocblockOnFunction($src, ['@param positive-int $id', '@return non-empty-string', '@throws RuntimeException']);
+
+        expect($out)->toBe("<?php\n\n/**\n * @param positive-int \$id User primary key\n * @return non-empty-string\n * @throws RuntimeException */\nfunction greet(int \$id): string { return 'hi'; }\n")
+            ->and(substr_count($out, "\n"))->toBe(substr_count($src, "\n"))
+        ;
+    });
+
+    test('preserves @typephp-ignore when embedded in single-line prose comment', function () {
+        $src = "<?php\n\n/** Legacy helper @typephp-ignore */\nfunction greet(string \$name): void {}\n";
+        $out = mergeDocblockOnFunction($src, ['@param non-empty-string $name']);
+
+        expect($out)->toBe("<?php\n\n/* Legacy helper */ /** @typephp-ignore @param non-empty-string \$name */\nfunction greet(string \$name): void {}\n")
+            ->and(substr_count($out, "\n"))->toBe(substr_count($src, "\n"))
+        ;
+    });
 });

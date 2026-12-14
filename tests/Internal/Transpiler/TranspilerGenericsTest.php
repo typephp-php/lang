@@ -2,10 +2,150 @@
 
 declare(strict_types=1);
 
-namespace TypePHP\Lang\Tests\Internal\Transpiler;
+use TypePHP\Lang\Exception\TranspileError;
+use TypePHP\Lang\Internal\Transpiler\Transpiler;
 
-use PHPUnit\Framework\TestCase;
+describe('Transpiler: Generics, Inheritance, Functions, Properties & Closures', function () {
+    test('transpiles generic classes, bounds, defaults, variance, extends/implements/use, and properties with zero line drift', function () {
+        $tphp = <<<'TPHP'
+<?php
 
-class TranspilerGenericsTest extends TestCase
+namespace App\Collections;
+
+class Box<covariant T of Animal = Dog> extends BaseContainer<T> implements Countable, Map<string, T>
 {
+    use LogTrait<T>;
+
+    public readonly positive-int $id;
+    public list<T> $items = [];
+
+    public function __construct(
+        public positive-int $capacity,
+        public array{label: non-empty-string} $meta,
+    ) {}
 }
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/Box.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('<?php declare(strict_types=1);')
+            ->and($php)->toContain('/** @template-covariant T of Animal = Dog @extends BaseContainer<T> @implements Map<string, T> */ class Box extends BaseContainer implements Countable, Map')
+            ->and($php)->toContain('/** @use LogTrait<T> */ use LogTrait;')
+            ->and($php)->toContain('/** @var positive-int */ public readonly int $id;')
+            ->and($php)->toContain('/** @var list<T> */ public array $items = [];')
+            ->and($php)->toContain('/** @param positive-int $capacity @param array{label: non-empty-string} $meta */ public function __construct(')
+            ->and($php)->toContain('public int $capacity,')
+            ->and($php)->toContain('public array $meta,')
+        ;
+    });
+
+    test('transpiles functions, variadics, out parameters, arrow callables, and closures cleanly', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function mapItems<T, R>(list<T> $items, (T) => R $fn): list<R>
+{
+    return [];
+}
+
+function tryParse(non-empty-string $raw, out positive-int &$id, positive-int &$counter): bool
+{
+    $id = 1;
+    return true;
+}
+
+$fn = <T>(T $x): T => $x;
+$closure = static function<T of Animal>(T $a, mixed ...$rest): ?T {
+    return $a;
+};
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/Funcs.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('/** @template T @template R @param list<T> $items @param Closure(T): R $fn @return list<R> */ function mapItems(array $items, \Closure $fn): array')
+            ->and($php)->toContain('/** @param non-empty-string $raw @param-out positive-int $id @param positive-int $counter */ function tryParse(string $raw, mixed &$id, int &$counter): bool')
+            ->and($php)->toContain('$fn = /** @template T @param T $x @return T */ fn (mixed $x): mixed => $x;')
+            ->and($php)->toContain('/** @template T of Animal @param T $a @return ?T */ static function(mixed $a, mixed ...$rest): mixed')
+        ;
+    });
+
+    test('preserves existing IDE descriptions and skips redundant PHPDocs on plain native types', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+/**
+ * Adds two ints.
+ *
+ * @param int $a First number
+ */
+function addPlain(int $a, int $b): int
+{
+    return $a + $b;
+}
+
+/**
+ * @param positive-int $id User primary key
+ */
+function loadUser(positive-int $id): ?User
+{
+    return null;
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/DropIn.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->not()->toContain('@param int $b')
+            ->and($php)->not()->toContain('@return int')
+            ->and($php)->toContain("* @param positive-int \$id User primary key\n */")
+            ->and($php)->not()->toContain('@return ?User')
+        ;
+    });
+
+    test('handles typed class constants, PHP 8.4 property hooks, and anonymous classes without breaking', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+class ConfigBox
+{
+    public const positive-int MAX_SIZE = 100;
+
+    public non-empty-string $name {
+        get => $this->name;
+    }
+}
+
+$anon = new class extends Box<Dog> implements Stringable {
+    public function __toString(): string { return 'box'; }
+};
+TPHP;
+
+        $php = Transpiler::transpile($tphp);
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('/** @var positive-int */ public const int MAX_SIZE = 100;')
+            ->and($php)->toContain('/** @var non-empty-string */ public string $name {')
+            ->and($php)->toContain('/** @extends Box<Dog> */ new class extends Box implements Stringable {')
+        ;
+    });
+
+    test('rejects forbidden declaration syntax: out in variance, colon bounds, variance on functions, and non-ref out params', function () {
+        expect(static fn () => Transpiler::transpile("<?php\nclass Box<out T> {}"))
+            ->toThrow(TranspileError::class, 'use `covariant`')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nclass Box<T: int> {}"))
+            ->toThrow(TranspileError::class, 'Use `T of Bound`')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nfunction f<covariant T>(): void {}"))
+            ->toThrow(TranspileError::class, 'not allowed on function/method templates')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nfunction f(out int \$x): void {}"))
+            ->toThrow(TranspileError::class, 'must be passed by reference')
+        ;
+    });
+});

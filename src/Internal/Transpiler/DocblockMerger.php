@@ -7,7 +7,8 @@ namespace TypePHP\Lang\Internal\Transpiler;
 use PhpToken;
 
 /**
- * Emits or merges PHPDoc tags onto declarations with zero line-number drift.
+ * Emits or merges PHPDoc tags onto declarations with zero line-number drift,
+ * preserving existing descriptions, attributes, @typephp-ignore tags, and @phpstan-* overrides.
  *
  * @internal
  */
@@ -41,10 +42,8 @@ final class DocblockMerger
             return;
         }
 
-        $joined = implode(' ', $sanitized);
-
         if ($existingDocblock === null) {
-            $patches->add($declStartOffset, $declStartOffset, '/** ' . $joined . ' */ ');
+            $patches->add($declStartOffset, $declStartOffset, '/** ' . implode(' ', $sanitized) . ' */ ');
 
             return;
         }
@@ -52,6 +51,13 @@ final class DocblockMerger
         $docText = $existingDocblock->text;
         $docStart = $existingDocblock->pos;
         $docEnd = $docStart + \strlen($docText);
+
+        $filteredTags = self::filterOverlappingTags($docText, $sanitized);
+        if ($filteredTags === []) {
+            return;
+        }
+
+        $joined = implode(' ', $filteredTags);
 
         // Single-line docblock
         if (! str_contains($docText, "\n")) {
@@ -69,9 +75,16 @@ final class DocblockMerger
                 return;
             }
 
-            // Prose-only single-line docblock (`/** Manages users. */`):
-            // Convert prose into a regular block comment and append the PHPDoc on the same line
-            // so PhpDocParser doesn't absorb `@tag` into the prose summary.
+            if (str_contains($inner, '@typephp-ignore') || str_contains($inner, '@typephp-disable')) {
+                $ignoreTag = str_contains($inner, '@typephp-disable') ? '@typephp-disable' : '@typephp-ignore';
+                $prose = trim(str_replace(['@typephp-disable', '@typephp-ignore'], '', $inner));
+                $prefix = $prose !== '' ? '/* ' . $prose . ' */ ' : '';
+                $patches->add($docStart, $docEnd, $prefix . '/** ' . $ignoreTag . ' ' . $joined . ' */');
+
+                return;
+            }
+
+            // Prose-only single-line docblock (`/** Manages users. */`)
             $patches->add($docStart, $docEnd, '/* ' . $inner . ' */ /** ' . $joined . ' */');
 
             return;
@@ -93,7 +106,6 @@ final class DocblockMerger
             return;
         }
 
-        // Closing line ends with ` * @someTag */` or ` * some prose */`
         $afterStar = ltrim(substr($trimmedClosePrefix, str_starts_with($trimmedClosePrefix, '*') ? 1 : 0), " \t");
         if (str_starts_with($afterStar, '@')) {
             $replacementLine = rtrim($beforeCloseMarker, " \t") . ' ' . $joined . ' */';
@@ -102,8 +114,6 @@ final class DocblockMerger
             return;
         }
 
-        // Multi-line docblock whose closing line itself holds prose text (` * Description. */`):
-        // If no `@` tags exist anywhere earlier, demote to `/* ... */` and emit a same-line docblock.
         if (! str_contains($docText, '@')) {
             $demoted = '/*' . substr($docText, 3);
             $patches->add($docStart, $docEnd, $demoted . ' /** ' . $joined . ' */');
@@ -111,7 +121,6 @@ final class DocblockMerger
             return;
         }
 
-        // Otherwise append tags on the closing line before `*/` (preserving line count)
         $replacementLine = rtrim($beforeCloseMarker, " \t") . ' ' . $joined . ' */';
         $patches->add($docStart, $docEnd, $prefixBeforeClose . $replacementLine);
     }
@@ -163,7 +172,6 @@ final class DocblockMerger
                 }
                 $inWs = true;
 
-                // Skip leading horizontal spaces on the next line
                 while ($i + 1 < $len && ($tag[$i + 1] === ' ' || $tag[$i + 1] === "\t")) {
                     $i++;
                 }
@@ -185,5 +193,195 @@ final class DocblockMerger
         }
 
         return trim($out);
+    }
+
+    /**
+     * Skips generated tags whose slot is already documented in `$docText`, preserving user
+     * descriptions and `@phpstan-*` / `@psalm-*` annotations while preventing duplicates.
+     *
+     * @param list<string> $tags
+     *
+     * @return list<string>
+     */
+    private static function filterOverlappingTags(string $docText, array $tags): array
+    {
+        if (! str_contains($docText, '@')) {
+            return $tags;
+        }
+
+        $existingSlots = self::extractExistingDocSlots($docText);
+        $result = [];
+
+        foreach ($tags as $tag) {
+            $slot = self::classifyTagSlot($tag);
+            if ($slot !== null && isset($existingSlots[$slot])) {
+                continue;
+            }
+            if (str_contains($docText, $tag)) {
+                continue;
+            }
+            $result[] = $tag;
+        }
+
+        return $result;
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private static function extractExistingDocSlots(string $docText): array
+    {
+        $slots = [];
+        $lines = explode("\n", str_replace("\r\n", "\n", $docText));
+
+        foreach ($lines as $line) {
+            $trimmed = ltrim($line, " \t/*");
+            if (! str_starts_with($trimmed, '@')) {
+                continue;
+            }
+
+            $parts = explode(' @', $trimmed);
+            foreach ($parts as $idx => $part) {
+                $candidate = $idx === 0 ? $part : ('@' . $part);
+                $slot = self::classifyTagSlot($candidate);
+                if ($slot !== null) {
+                    $slots[$slot] = true;
+                }
+            }
+        }
+
+        return $slots;
+    }
+
+    private static function classifyTagSlot(string $tag): ?string
+    {
+        $trimmed = ltrim($tag);
+        if (! str_starts_with($trimmed, '@')) {
+            return null;
+        }
+
+        $spacePos = strpos($trimmed, ' ');
+        $tagName = strtolower($spacePos !== false ? substr($trimmed, 0, $spacePos) : $trimmed);
+        $rest = $spacePos !== false ? trim(substr($trimmed, $spacePos + 1)) : '';
+
+        $normalized = $tagName;
+        if (str_starts_with($normalized, '@phpstan-')) {
+            $normalized = '@' . substr($normalized, 9);
+        } elseif (str_starts_with($normalized, '@psalm-')) {
+            $normalized = '@' . substr($normalized, 7);
+        }
+
+        if ($normalized === '@return') {
+            return 'return';
+        }
+
+        if ($normalized === '@self-out' || $normalized === '@this-out') {
+            return 'self-out';
+        }
+
+        if ($normalized === '@param' || $normalized === '@param-out') {
+            $varName = self::extractVarNameFromTagBody($rest);
+
+            return $varName !== null ? (substr($normalized, 1) . ':' . $varName) : null;
+        }
+
+        if ($normalized === '@var') {
+            $varName = self::extractVarNameFromTagBody($rest);
+
+            return $varName !== null ? ('var:' . $varName) : 'var';
+        }
+
+        if (
+            $normalized === '@template'
+            || $normalized === '@template-covariant'
+            || $normalized === '@template-contravariant'
+        ) {
+            $tName = self::extractFirstIdentifier($rest);
+
+            return $tName !== null ? ('template:' . $tName) : null;
+        }
+
+        if ($normalized === '@phpstan-type' || $normalized === '@type') {
+            $aName = self::extractFirstIdentifier($rest);
+
+            return $aName !== null ? ('type:' . $aName) : null;
+        }
+
+        return null;
+    }
+
+    private static function extractVarNameFromTagBody(string $body): ?string
+    {
+        $len = \strlen($body);
+        $paren = 0;
+        $brace = 0;
+        $angle = 0;
+        $bracket = 0;
+        $inQuote = null;
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $body[$i];
+            if ($inQuote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i++;
+
+                    continue;
+                }
+                if ($ch === $inQuote) {
+                    $inQuote = null;
+                }
+
+                continue;
+            }
+
+            if ($ch === '\'' || $ch === '"') {
+                $inQuote = $ch;
+            } elseif ($ch === '(') {
+                $paren++;
+            } elseif ($ch === ')' && $paren > 0) {
+                $paren--;
+            } elseif ($ch === '{') {
+                $brace++;
+            } elseif ($ch === '}' && $brace > 0) {
+                $brace--;
+            } elseif ($ch === '[') {
+                $bracket++;
+            } elseif ($ch === ']' && $bracket > 0) {
+                $bracket--;
+            } elseif ($ch === '<') {
+                $angle++;
+            } elseif ($ch === '>' && $angle > 0) {
+                $angle--;
+            } elseif ($ch === '$' && $paren === 0 && $brace === 0 && $angle === 0 && $bracket === 0) {
+                if (substr($body, $i, 5) === '$this') {
+                    continue;
+                }
+                $end = $i + 1;
+                while ($end < $len && (ctype_alnum($body[$end]) || $body[$end] === '_' || \ord($body[$end]) >= 128)) {
+                    $end++;
+                }
+                if ($end > $i + 1) {
+                    return substr($body, $i, $end - $i);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static function extractFirstIdentifier(string $body): ?string
+    {
+        $body = ltrim($body);
+        $len = \strlen($body);
+        if ($len === 0) {
+            return null;
+        }
+
+        $end = 0;
+        while ($end < $len && (ctype_alnum($body[$end]) || $body[$end] === '_' || \ord($body[$end]) >= 128)) {
+            $end++;
+        }
+
+        return $end > 0 ? substr($body, 0, $end) : null;
     }
 }
