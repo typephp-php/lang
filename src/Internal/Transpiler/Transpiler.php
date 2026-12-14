@@ -2121,8 +2121,62 @@ final class Transpiler
         }
 
         $stream->advance(); // `$var`
+        $varEndOffset = $varTok->pos + \strlen($varTok->text);
         $stream->skipTrivia();
-        if ($stream->currentText() !== '=') {
+
+        $nextText = $stream->currentText();
+
+        // Uninitialized typed local declaration (`int $number;` or `int $a, $b;`)
+        if ($nextText === ';' || $nextText === ',') {
+            if (
+                str_starts_with($localType->phpDocType, '(')
+                && ! str_contains($localType->phpDocType, '=>')
+                && ! str_contains($localType->phpDocType, '|')
+                && ! str_contains($localType->phpDocType, '&')
+                && ! str_contains($localType->phpDocType, '?')
+            ) {
+                $stream->rollback($startCp);
+
+                return false;
+            }
+
+            /** @var list<string> $varNames */
+            $varNames = [$varTok->text];
+
+            while ($stream->currentText() === ',') {
+                $stream->advance(); // `,`
+                $stream->skipTrivia();
+                $extraVar = $stream->current();
+                if ($extraVar === null || $extraVar->id !== \T_VARIABLE || $extraVar->text === '$this') {
+                    $stream->rollback($startCp);
+
+                    return false;
+                }
+                $varNames[] = $extraVar->text;
+                $varEndOffset = $extraVar->pos + \strlen($extraVar->text);
+                $stream->advance();
+                $stream->skipTrivia();
+            }
+
+            if ($stream->currentText() !== ';') {
+                $stream->rollback($startCp);
+
+                return false;
+            }
+
+            $existingDoc = $stream->findPrecedingDocblock($startIdx);
+            $tags = [];
+            foreach ($varNames as $vName) {
+                $tags[] = '@var ' . $localType->phpDocType . ' ' . $vName;
+            }
+
+            DocblockMerger::addDocblockPatch($patches, $startOffset, $existingDoc, $tags);
+            self::replacePreservingLines($stream, $patches, $startOffset, $varEndOffset, 'null', $nl);
+
+            return true;
+        }
+
+        if ($nextText !== '=') {
             $stream->rollback($startCp);
 
             return false;

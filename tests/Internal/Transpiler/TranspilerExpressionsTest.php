@@ -158,4 +158,22 @@ TPHP;
             ->toThrow(TranspileError::class, 'cannot be empty')
         ;
     });
+
+    test('transpiles uninitialized typed local variable declarations to no-op @var statements', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+int $number;
+$number = 42;
+positive-int $a, $b;
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/Uninit.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('/** @var int $number */ null;')
+            ->and($php)->toContain('$number = 42;')
+            ->and($php)->toContain('/** @var positive-int $a @var positive-int $b */ null;')
+        ;
+    });
 });
