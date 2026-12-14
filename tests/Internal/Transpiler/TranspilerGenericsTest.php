@@ -148,4 +148,96 @@ TPHP;
             ->toThrow(TranspileError::class, 'must be passed by reference')
         ;
     });
+
+    test('inserts generated docblocks before #[Attributes], lowers promoted callables, and handles global const & property hooks', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+const positive-int GLOBAL_LIMIT = 10;
+
+#[Entity]
+class Repo<T>
+{
+    #[Inject]
+    public function __construct(
+        public callable(int): void $onSave,
+    ) {}
+
+    public non-empty-string $label {
+        set(non-empty-string $v) {
+            $id = <U>(U $x): U => $x;
+            $this->label = $v;
+        }
+    }
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/Repo.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('/** @var positive-int */ const GLOBAL_LIMIT = 10;')
+            ->and($php)->toContain('/** @template T */ #[Entity]')
+            ->and($php)->toContain('/** @param callable(int): void $onSave */ #[Inject]')
+            ->and($php)->toContain('public mixed $onSave,')
+            ->and($php)->toContain('set(string $v)')
+            ->and($php)->toContain('/** @template U @param U $x @return U */ fn (mixed $x): mixed => $x;')
+        ;
+    });
+
+    test('preserves exact line numbers across multi-line types, arrow bodies inherit templates, and avoids array-key false positives', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+class MultiLineBox<
+    covariant T of Animal
+> extends BaseBox<
+    T
+> {
+    public array{
+        id: positive-int,
+        name: non-empty-string,
+    } $payload;
+
+    public function build(): Closure
+    {
+        $curried = <U>(U $a): Closure => fn (U $b): U => $b;
+        $cmpMap = [$a < Foo > ($x) => 1];
+
+        return $curried;
+    }
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/MultiLineBox.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('fn (mixed $b): mixed => $b;')
+            ->and($php)->toContain('$cmpMap = [$a < Foo > ($x) => 1];')
+        ;
+
+        $origLines = explode("\n", $tphp);
+        $transLines = explode("\n", $php);
+        $origReturnIdx = array_search('        return $curried;', $origLines, true);
+        $transReturnIdx = array_search('        return $curried;', $transLines, true);
+
+        expect($transReturnIdx)->toBe($origReturnIdx);
+    });
+
+    test('rejects empty <> on class, function, closure, and type alias declarations', function () {
+        expect(static fn () => Transpiler::transpile("<?php\nclass Box<> {}"))
+            ->toThrow(TranspileError::class, 'cannot be empty')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nfunction f<>(): void {}"))
+            ->toThrow(TranspileError::class, 'cannot be empty')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\n\$c = function<>(): void {};"))
+            ->toThrow(TranspileError::class, 'cannot be empty')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nclass C { type P<> = int; }"))
+            ->toThrow(TranspileError::class, 'cannot be empty')
+        ;
+    });
 });

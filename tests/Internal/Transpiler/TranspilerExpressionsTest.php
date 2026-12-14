@@ -2,10 +2,160 @@
 
 declare(strict_types=1);
 
-namespace TypePHP\Lang\Tests\Internal\Transpiler;
+use TypePHP\Lang\Exception\TranspileError;
+use TypePHP\Lang\Internal\Transpiler\Transpiler;
 
-use PHPUnit\Framework\TestCase;
+describe('Transpiler: Expressions, Typed Locals & Call-Site Generics', function () {
+    test('transpiles typed locals, statement-level new, inline new, and bare new without parens', function () {
+        $tphp = <<<'TPHP'
+<?php
 
-class TranspilerExpressionsTest extends TestCase
+function run(): void
 {
+    positive-int $x = 1;
+    Box<int> $b = new Box(1);
+    $c = new Box<int>(1);
+    $d = new Box<int>(1)->unwrap();
+    foo(new Box<int>(1));
+    new Box<int>;
+    $nested = new Box<int>(new Inner<non-empty-string>('ok'));
 }
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/Exprs.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('/** @var positive-int $x */ $x = 1;')
+            ->and($php)->toContain('/** @var Box<int> $b */ $b = new Box(1);')
+            ->and($php)->toContain('/** @var Box<int> $c */ $c = new Box(1);')
+            ->and($php)->toContain('$d = /** @var Box<int> */ new Box(1)->unwrap();')
+            ->and($php)->toContain('foo(/** @var Box<int> */ new Box(1));')
+            ->and($php)->toContain('/** @var Box<int> */ new Box;')
+            ->and($php)->toContain('$nested = /** @var Box<int> */ new Box(/** @var Inner<non-empty-string> */ new Inner(\'ok\'));')
+        ;
+    });
+
+    test('transpiles direct, wildcard, method, nullsafe, static, closure, chained, and combined call-site generics', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function run(mixed $dogs, Closure $closure): void
+{
+    emptyBox<Dog>();
+    makePair<int, *>(1, 999);
+    $dogs->map<string>($fn);
+    $dogs?->map<string>($fn);
+    SplFixedArray::fromArray<Dog>($xs);
+    $closure<string>('a');
+    Box<Dog> $b = emptyBox<Dog>();
+    $chained = $dogs->map<string>($fn)->filter<non-empty-string>($pred);
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/Calls.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('/** @template-bind <Dog> */ emptyBox();')
+            ->and($php)->toContain('/** @template-bind <int, *> */ makePair(1, 999);')
+            ->and($php)->toContain('$dogs-> /** @template-bind <string> */ map($fn);')
+            ->and($php)->toContain('$dogs?-> /** @template-bind <string> */ map($fn);')
+            ->and($php)->toContain('SplFixedArray:: /** @template-bind <Dog> */ fromArray($xs);')
+            ->and($php)->toContain('/** @template-bind <string> */ $closure(\'a\');')
+            ->and($php)->toContain('/** @var Box<Dog> $b @template-bind <Dog> */ $b = emptyBox();')
+            ->and($php)->toContain('$chained = $dogs-> /** @template-bind <string> */ map($fn)-> /** @template-bind <non-empty-string> */ filter($pred);')
+        ;
+    });
+
+    test('supports typed locals in switch/case, arrow bodies with templates, new static<T>, and parameter default new', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+class Factory<T>
+{
+    public function __construct(
+        public Box<int> $box = new Box<int>(1),
+    ) {}
+
+    public static function create<U>(U $value): static
+    {
+        $make = <V>(V $v): Box<V> => new Box<V>($v);
+
+        switch ($value) {
+            case 1:
+                positive-int $n = 1;
+                break;
+            default:
+                non-empty-string $s = 'x';
+        }
+
+        return new static<U>($value);
+    }
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/Factory.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('public Box $box = /** @var Box<int> */ new Box(1),')
+            ->and($php)->toContain('/** @template V @param V $v @return Box<V> */ fn (mixed $v): Box => /** @var Box<V> */ new Box($v);')
+            ->and($php)->toContain('/** @var positive-int $n */ $n = 1;')
+            ->and($php)->toContain('/** @var non-empty-string $s */ $s = \'x\';')
+            ->and($php)->toContain('return /** @var static<U> */ new static($value);')
+        ;
+    });
+
+    test('leaves spaced and compact PHP comparisons and statement keywords completely untouched', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function compare(int $a, int $b, int $c): bool
+{
+    static $counter = 0;
+    $spaced = $a < B && C > ($b);
+    $compact = $a<B && $c>D;
+    $legacyNeq = $a<>($b);
+    $ternary = $a > 0 ? $b = 1 : $c = 2;
+
+    return $spaced || $compact || $legacyNeq;
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/Compare.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('static $counter = 0;')
+            ->and($php)->toContain('$spaced = $a < B && C > ($b);')
+            ->and($php)->toContain('$compact = $a<B && $c>D;')
+            ->and($php)->toContain('$legacyNeq = $a<>($b);')
+            ->and($php)->toContain('$ternary = $a > 0 ? $b = 1 : $c = 2;')
+            ->and($php)->not()->toContain('@template-bind')
+            ->and($php)->not()->toContain('@var')
+        ;
+    });
+
+    test('rejects forbidden turbofish ::<...> and empty <> on new and call-site generics', function () {
+        expect(static fn () => Transpiler::transpile("<?php\nfoo::<int>(1);", 'src/Turbo.tphp'))
+            ->toThrow(TranspileError::class, 'Turbofish syntax')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nCls::make::<int>(1);", 'src/Turbo.tphp'))
+            ->toThrow(TranspileError::class, 'Turbofish syntax')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nnew Box<>();", 'src/EmptyNew.tphp'))
+            ->toThrow(TranspileError::class, 'cannot be empty')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nemptyBox<>();", 'src/EmptyCall.tphp'))
+            ->toThrow(TranspileError::class, 'cannot be empty')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\n\$obj->map<>();", 'src/EmptyMethod.tphp'))
+            ->toThrow(TranspileError::class, 'cannot be empty')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nCls::fromArray<>(1, 2);", 'src/EmptyStatic.tphp'))
+            ->toThrow(TranspileError::class, 'cannot be empty')
+        ;
+    });
+});

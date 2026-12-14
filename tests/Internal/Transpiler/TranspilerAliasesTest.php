@@ -115,4 +115,25 @@ TPHP;
             ->toThrow(TranspileError::class, 'only allowed inside classes')
         ;
     });
+
+    test('lowers function-scoped aliases used in the function own signature and forward-chained aliases', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function buildRow(Row $input): Row
+{
+    type Row = array{id: PositiveId};
+    type PositiveId = RawId;
+    type RawId = positive-int;
+
+    return $input;
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/SelfAlias.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('/** @param Row $input @return Row @phpstan-type Row array{id: PositiveId} @phpstan-type PositiveId RawId @phpstan-type RawId positive-int */ function buildRow(array $input): array')
+        ;
+    });
 });

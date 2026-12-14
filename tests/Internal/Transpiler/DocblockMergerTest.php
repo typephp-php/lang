@@ -85,4 +85,20 @@ describe('DocblockMerger', function () {
             ->and(substr_count($out, "\n"))->toBe(substr_count($src, "\n"))
         ;
     });
+
+    test('handles email @ in prose and closing-line prose after earlier @tag without losing tags', function () {
+        $emailDoc = "<?php\n\n/**\n * Contact dev@example.com\n * for help. */\nfunction greet(string \$name): void {}\n";
+        $emailOut = mergeDocblockOnFunction($emailDoc, ['@param non-empty-string $name']);
+
+        expect($emailOut)->toBe("<?php\n\n/*\n * Contact dev@example.com\n * for help. */ /** @param non-empty-string \$name */\nfunction greet(string \$name): void {}\n")
+            ->and(substr_count($emailOut, "\n"))->toBe(substr_count($emailDoc, "\n"))
+        ;
+
+        $tagThenProse = "<?php\n\n/**\n * @typephp-ignore\n * trailing note */\nfunction greet(string \$name): void {}\n";
+        $tagOut = mergeDocblockOnFunction($tagThenProse, ['@param non-empty-string $name']);
+
+        expect($tagOut)->toBe("<?php\n\n/**\n * @typephp-ignore @param non-empty-string \$name\n * trailing note */\nfunction greet(string \$name): void {}\n")
+            ->and(substr_count($tagOut, "\n"))->toBe(substr_count($tagThenProse, "\n"))
+        ;
+    });
 });

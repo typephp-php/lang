@@ -114,15 +114,22 @@ final class DocblockMerger
             return;
         }
 
-        if (! str_contains($docText, '@')) {
+        $tagLineIdx = self::findLastDocTagLineIndex($docText);
+        if ($tagLineIdx === null) {
             $demoted = '/*' . substr($docText, 3);
             $patches->add($docStart, $docEnd, $demoted . ' /** ' . $joined . ' */');
 
             return;
         }
 
-        $replacementLine = rtrim($beforeCloseMarker, " \t") . ' ' . $joined . ' */';
-        $patches->add($docStart, $docEnd, $prefixBeforeClose . $replacementLine);
+        // Splice onto the last existing `@tag` line so DocblockNormalizer splits it cleanly with zero line drift
+        $lines = explode("\n", $docText);
+        $targetLine = $lines[$tagLineIdx];
+        $hasCr = str_ends_with($targetLine, "\r");
+        $cleanLine = $hasCr ? substr($targetLine, 0, -1) : $targetLine;
+        $lines[$tagLineIdx] = rtrim($cleanLine, " \t") . ' ' . $joined . ($hasCr ? "\r" : '');
+
+        $patches->add($docStart, $docEnd, implode("\n", $lines));
     }
 
     /**
@@ -193,6 +200,22 @@ final class DocblockMerger
         }
 
         return trim($out);
+    }
+
+    private static function findLastDocTagLineIndex(string $docText): ?int
+    {
+        $lines = explode("\n", $docText);
+        $lastIdx = null;
+        $count = \count($lines);
+
+        for ($i = 0; $i < $count - 1; $i++) {
+            $trimmed = ltrim($lines[$i], " \t/*");
+            if (str_starts_with($trimmed, '@')) {
+                $lastIdx = $i;
+            }
+        }
+
+        return $lastIdx;
     }
 
     /**

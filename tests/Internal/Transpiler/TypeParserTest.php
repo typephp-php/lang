@@ -280,4 +280,20 @@ describe('TypeParser & NativeTypeLowerer', function () {
             ->toThrow(TranspileError::class, 'Unclosed `[` in offset access type')
         ;
     });
+
+    test('parses generic Closure/callable signatures and deduplicates \\Closure|Closure unions', function () {
+        $genClosure = parseType('Closure<T of Animal>(T): list<T>');
+        $genCallableProp = parseType('callable<T>(T): T', isProperty: true);
+        $dedupClosure = parseType('((int) => void)|Closure');
+        $plainClosure = parseType('Closure|null');
+
+        expect($genClosure->phpDocType)->toBe('Closure<T of Animal>(T): list<T>')
+            ->and($genClosure->nativePhpType)->toBe('\Closure')
+            ->and($genCallableProp->phpDocType)->toBe('callable<T>(T): T')
+            ->and($genCallableProp->nativePhpType)->toBe('mixed')
+            ->and($dedupClosure->nativePhpType)->toBe('\Closure')
+            ->and($plainClosure->nativePhpType)->toBe('Closure|null')
+            ->and($plainClosure->isRich)->toBeFalse()
+        ;
+    });
 });

@@ -585,13 +585,25 @@ final class TypeParser
         $lowerName = strtolower($name);
         $rawNext = $stream->rawPeek();
 
-        // PHPStan-style callable signature: `Closure(int): string` / `callable(int): void`
+        // PHPStan-style callable signature: `Closure(int): string`, `callable(int): void`, `Closure<T>(T): T`
         if (
             isset(self::CALLABLE_KEYWORDS[$lowerName])
             && $rawNext !== null
-            && ($rawNext->text === '(' || isset(self::CAST_TOKENS[$rawNext->id]))
+            && (
+                $rawNext->text === '('
+                || isset(self::CAST_TOKENS[$rawNext->id])
+                || $rawNext->text === '<'
+                || ($rawNext->id === \T_IS_NOT_EQUAL && $rawNext->text === '<>')
+            )
         ) {
-            return self::parseNamedCallableSignature($stream, $name, $templates, $aliasNativeTypes, $isProperty);
+            if ($rawNext->text === '<' || ($rawNext->id === \T_IS_NOT_EQUAL && $rawNext->text === '<>')) {
+                $genCallable = self::tryParseGenericCallableSignature($stream, $name, $templates, $aliasNativeTypes, $isProperty);
+                if ($genCallable !== null) {
+                    return $genCallable;
+                }
+            } else {
+                return self::parseNamedCallableSignature($stream, $name, $templates, $aliasNativeTypes, $isProperty);
+            }
         }
 
         // Array / Object / Class shape: `array{id: positive-int}`, `object{...}`, `stdClass{...}`
@@ -869,6 +881,129 @@ final class TypeParser
             'endOffset' => $endOffset,
             'endLine' => $endLine,
         ];
+    }
+
+    /**
+     * Parses generic callable types such as `Closure<T of Animal>(T): T` or `callable<T>(T): list<T>`.
+     *
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     *
+     * @return array{phpDoc: string, native: string, isRich: bool, endOffset: int, endLine: int}|null
+     */
+    private static function tryParseGenericCallableSignature(
+        TokenStream $stream,
+        string $baseName,
+        array $templates,
+        array $aliasNativeTypes,
+        bool $isProperty,
+    ): ?array {
+        $cp = $stream->checkpoint();
+        $openTok = $stream->current();
+
+        if ($openTok !== null && $openTok->id === \T_IS_NOT_EQUAL && $openTok->text === '<>') {
+            throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $openTok->line);
+        }
+        if ($openTok === null || $openTok->text !== '<') {
+            return null;
+        }
+
+        $openLine = $openTok->line;
+        $stream->advance(); // `<`
+        $stream->skipTrivia();
+
+        if ($stream->isClosingAngle()) {
+            throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $openLine);
+        }
+
+        $callableTemplates = $templates;
+        /** @var list<string> $tplParts */
+        $tplParts = [];
+
+        while (true) {
+            $stream->skipTrivia();
+            $tok = $stream->current();
+            if ($tok === null || ! TokenStream::isIdentifierLike($tok)) {
+                $stream->rollback($cp);
+
+                return null;
+            }
+
+            $tName = $tok->text;
+            $callableTemplates[$tName] = true;
+            $part = $tName;
+            $stream->advance();
+            $stream->skipTrivia();
+
+            $currText = $stream->currentText();
+            if ($currText !== null && strtolower($currText) === 'of') {
+                $stream->advance();
+                $stream->skipTrivia();
+                $bound = self::parseUnion($stream, $callableTemplates, $aliasNativeTypes, false, false);
+                if ($bound === null) {
+                    $stream->rollback($cp);
+
+                    return null;
+                }
+                $part .= ' of ' . $bound['phpDoc'];
+                $stream->skipTrivia();
+            }
+
+            if ($stream->currentText() === '=') {
+                $stream->advance();
+                $stream->skipTrivia();
+                $default = self::parseUnion($stream, $callableTemplates, $aliasNativeTypes, false, false);
+                if ($default === null) {
+                    $stream->rollback($cp);
+
+                    return null;
+                }
+                $part .= ' = ' . $default['phpDoc'];
+                $stream->skipTrivia();
+            }
+
+            $tplParts[] = $part;
+
+            if ($stream->currentText() === ',') {
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($stream->isClosingAngle()) {
+                    break;
+                }
+
+                continue;
+            }
+
+            if ($stream->isClosingAngle()) {
+                break;
+            }
+
+            $stream->rollback($cp);
+
+            return null;
+        }
+
+        if ($stream->consumeClosingAngle() === null) {
+            $stream->rollback($cp);
+
+            return null;
+        }
+
+        $stream->skipTrivia();
+        $next = $stream->current();
+        if ($next === null || ($next->text !== '(' && ! isset(self::CAST_TOKENS[$next->id]))) {
+            $stream->rollback($cp);
+
+            return null;
+        }
+
+        return self::parseNamedCallableSignature(
+            $stream,
+            $baseName . '<' . implode(', ', $tplParts) . '>',
+            $callableTemplates,
+            $aliasNativeTypes,
+            $isProperty,
+        );
     }
 
     /**

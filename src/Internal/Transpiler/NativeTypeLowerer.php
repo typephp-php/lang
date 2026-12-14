@@ -213,8 +213,12 @@ final class NativeTypeLowerer
             if (($lower === 'void' || $lower === 'never') && \count($flat) > 1) {
                 return 'mixed';
             }
-            if (! isset($unique[$lower])) {
-                $unique[$lower] = $item;
+
+            $key = $lower === '\closure' ? 'closure' : $lower;
+            if (! isset($unique[$key])) {
+                $unique[$key] = $item;
+            } elseif ($lower === '\closure') {
+                $unique[$key] = '\Closure';
             }
         }
 
