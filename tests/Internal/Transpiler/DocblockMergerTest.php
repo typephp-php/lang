@@ -2,10 +2,69 @@
 
 declare(strict_types=1);
 
-namespace TypePHP\Lang\Tests\Internal\Transpiler;
+use TypePHP\Lang\Internal\Transpiler\DocblockMerger;
+use TypePHP\Lang\Internal\Transpiler\PatchSet;
+use TypePHP\Lang\Internal\Transpiler\TokenStream;
 
-use PHPUnit\Framework\TestCase;
-
-class DocblockMergerTest extends TestCase
+function mergeDocblockOnFunction(string $source, array $tags): string
 {
+    $stream = TokenStream::fromSource($source);
+    while (! $stream->eof() && $stream->currentId() !== \T_FUNCTION) {
+        $stream->advance();
+    }
+
+    $tok = $stream->current();
+    expect($tok)->not()->toBeNull();
+    /** @var PhpToken $tok */
+    $existingDoc = $stream->findPrecedingDocblock($stream->index());
+
+    $patches = new PatchSet();
+    DocblockMerger::addDocblockPatch($patches, $tok->pos, $existingDoc, $tags);
+
+    return $patches->apply($source);
 }
+
+describe('DocblockMerger', function () {
+    test('inserts squished single-line docblock when none exists with zero line drift', function () {
+        $src = "<?php\n\nfunction greet(string \$name): string\n{\n    return \$name;\n}\n";
+        $out = mergeDocblockOnFunction($src, ['@param non-empty-string $name', '@return non-empty-string']);
+
+        expect($out)->toBe("<?php\n\n/** @param non-empty-string \$name @return non-empty-string */ function greet(string \$name): string\n{\n    return \$name;\n}\n")
+            ->and(substr_count($out, "\n"))->toBe(substr_count($src, "\n"))
+        ;
+    });
+
+    test('merges into existing single-line tag docblock without shadowing', function () {
+        $src = "<?php\n\n/** @typephp-ignore */\nfunction greet(string \$name): void {}\n";
+        $out = mergeDocblockOnFunction($src, ['@param non-empty-string $name']);
+
+        expect($out)->toBe("<?php\n\n/** @typephp-ignore @param non-empty-string \$name */\nfunction greet(string \$name): void {}\n")
+            ->and(substr_count($out, "\n"))->toBe(substr_count($src, "\n"))
+        ;
+    });
+
+    test('preserves single-line prose description as block comment before generated PHPDoc', function () {
+        $src = "<?php\n\n/** Greets a user. */\nfunction greet(string \$name): void {}\n";
+        $out = mergeDocblockOnFunction($src, ['@param non-empty-string $name']);
+
+        expect($out)->toBe("<?php\n\n/* Greets a user. */ /** @param non-empty-string \$name */\nfunction greet(string \$name): void {}\n")
+            ->and(substr_count($out, "\n"))->toBe(substr_count($src, "\n"))
+        ;
+    });
+
+    test('merges into existing multi-line docblock closing line without adding newlines', function () {
+        $src = "<?php\n\n/**\n * Greets a user.\n */\n#[MyAttr]\nfunction greet(string \$name): void {}\n";
+        $out = mergeDocblockOnFunction($src, ['@param non-empty-string $name', '@return void']);
+
+        expect($out)->toBe("<?php\n\n/**\n * Greets a user.\n * @param non-empty-string \$name @return void */\n#[MyAttr]\nfunction greet(string \$name): void {}\n")
+            ->and(substr_count($out, "\n"))->toBe(substr_count($src, "\n"))
+        ;
+    });
+
+    test('collapses multiline tag bodies without corrupting quoted string literals', function () {
+        $tag = "@phpstan-type Row array{\n    id: positive-int,\n    label: 'keep   spaces',\n}";
+        $collapsed = DocblockMerger::collapseTagNewlines($tag);
+
+        expect($collapsed)->toBe("@phpstan-type Row array{ id: positive-int, label: 'keep   spaces', }");
+    });
+});
