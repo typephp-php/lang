@@ -40,7 +40,10 @@ final class TokenStream
 
     public static function fromSource(string $source, string $sourceFile = ''): self
     {
-        return new self($source, $sourceFile, PhpToken::tokenize($source));
+        /** @var list<PhpToken> $tokens */
+        $tokens = PhpToken::tokenize($source);
+
+        return new self($source, $sourceFile, $tokens);
     }
 
     public function source(): string
@@ -103,6 +106,20 @@ final class TokenStream
         return $tok;
     }
 
+    public function currentText(): ?string
+    {
+        $tok = $this->current();
+
+        return $tok !== null ? $tok->text : null;
+    }
+
+    public function currentId(): ?int
+    {
+        $tok = $this->current();
+
+        return $tok !== null ? $tok->id : null;
+    }
+
     public function currentOffset(): int
     {
         if ($this->index >= $this->count) {
@@ -140,6 +157,20 @@ final class TokenStream
         $target = $this->index + $offset;
 
         return ($target >= 0 && $target < $this->count) ? $this->tokens[$target] : null;
+    }
+
+    public function peekText(int $offset = 0): ?string
+    {
+        $tok = $this->rawPeek($offset);
+
+        return $tok !== null ? $tok->text : null;
+    }
+
+    public function peekId(int $offset = 0): ?int
+    {
+        $tok = $this->rawPeek($offset);
+
+        return $tok !== null ? $tok->id : null;
     }
 
     /**
@@ -405,10 +436,6 @@ final class TokenStream
         return $tok->text === '}';
     }
 
-    /**
-     * Returns true for plain identifiers and PHP keyword tokens whose text is a valid identifier
-     * (e.g. `list`, `array`, `class`, `default`, `callable`) — used for type names and shape keys.
-     */
     public static function isIdentifierLike(?PhpToken $tok): bool
     {
         if ($tok === null) {
@@ -419,13 +446,42 @@ final class TokenStream
             return true;
         }
 
-        return $tok->id >= 256
-            && preg_match('/^[a-zA-Z_\x80-\xff][a-zA-Z0-9_\x80-\xff]*$/', $tok->text) === 1;
+        if ($tok->id < 256) {
+            return false;
+        }
+
+        $text = $tok->text;
+        $len = \strlen($text);
+        if ($len === 0) {
+            return false;
+        }
+
+        $first = \ord($text[0]);
+        if (
+            ! (($first >= 65 && $first <= 90)
+                || ($first >= 97 && $first <= 122)
+                || $first === 95
+                || $first >= 128)
+        ) {
+            return false;
+        }
+
+        for ($i = 1; $i < $len; $i++) {
+            $b = \ord($text[$i]);
+            if (
+                ! (($b >= 65 && $b <= 90)
+                    || ($b >= 97 && $b <= 122)
+                    || ($b >= 48 && $b <= 57)
+                    || $b === 95
+                    || $b >= 128)
+            ) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
-    /**
-     * Returns true for unqualified, qualified, fully-qualified, or namespace-relative PHP names.
-     */
     public static function isNameToken(?PhpToken $tok): bool
     {
         if ($tok === null) {

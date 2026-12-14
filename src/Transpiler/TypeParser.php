@@ -4,9 +4,1179 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Transpiler;
 
+use PhpToken;
+use TypePHP\Lang\Exception\TranspileError;
+
 /**
- * Recursive-descent .tphp type parser (hyphen gluing, shapes, callables, generics, DNF)
+ * Recursive-descent parser for .tphp type expressions (generics, refinements, shapes,
+ * arrow/PHPStan callables, literals, unions, intersections, DNF, and conditionals).
  */
-class TypeParser
+final class TypeParser
 {
+    private const CAST_TOKENS = [
+        \T_INT_CAST => true,
+        \T_STRING_CAST => true,
+        \T_BOOL_CAST => true,
+        \T_DOUBLE_CAST => true,
+        \T_ARRAY_CAST => true,
+        \T_OBJECT_CAST => true,
+        \T_UNSET_CAST => true,
+    ];
+
+    private const CALLABLE_KEYWORDS = [
+        'callable' => true,
+        'pure-callable' => true,
+        'closure' => true,
+        '\closure' => true,
+        'static-closure' => true,
+        'static-pure-closure' => true,
+    ];
+
+    private const COLLECTION_SHAPE_BASES = [
+        'array' => 'array',
+        'list' => 'array',
+        'non-empty-array' => 'array',
+        'non-empty-list' => 'array',
+        'object' => 'object',
+    ];
+
+    /**
+     * Parses a complete .tphp type expression starting at the current stream position.
+     *
+     * @param array<string, true> $templates Active template parameter names
+     * @param array<string, string> $aliasNativeTypes Active alias -> native PHP type map
+     *
+     * @throws TranspileError On malformed structural type syntax (unclosed `<`, `{`, `(`, `[`)
+     */
+    public static function parse(
+        TokenStream $stream,
+        array $templates = [],
+        array $aliasNativeTypes = [],
+        bool $isProperty = false,
+        bool $isReturn = false,
+    ): ?TypeExpression {
+        $stream->skipTrivia();
+        if ($stream->eof()) {
+            return null;
+        }
+
+        $startOffset = $stream->currentOffset();
+        $startLine = $stream->currentLine();
+
+        $parsed = self::parseUnion($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+        if ($parsed === null) {
+            return null;
+        }
+
+        return new TypeExpression(
+            phpDocType: $parsed['phpDoc'],
+            nativePhpType: $parsed['native'],
+            isRich: $parsed['isRich'],
+            startOffset: $startOffset,
+            endOffset: $parsed['endOffset'],
+            startLine: $startLine,
+            endLine: $parsed['endLine'],
+        );
+    }
+
+    /**
+     * Parses a comma-separated `<Type1, Type2, ...>` generic argument list (used by `new Box<int>` and `fn<T>()`).
+     * Expects the stream to be positioned on the opening `<`.
+     *
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     *
+     * @return array{phpDocArgs: list<string>, endOffset: int, endLine: int}
+     *
+     * @throws TranspileError
+     */
+    public static function parseGenericArgumentList(
+        TokenStream $stream,
+        array $templates = [],
+        array $aliasNativeTypes = [],
+        bool $allowVariance = true,
+    ): array {
+        $openTok = $stream->current();
+        if ($openTok !== null && $openTok->id === \T_IS_NOT_EQUAL && $openTok->text === '<>') {
+            throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $openTok->line);
+        }
+        if ($openTok === null || $openTok->text !== '<') {
+            throw new TranspileError('Expected `<` to start generic argument list', $stream->sourceFile(), $stream->currentLine());
+        }
+
+        $openLine = $openTok->line;
+        $stream->advance(); // consume `<`
+        $stream->skipTrivia();
+
+        if ($stream->isClosingAngle()) {
+            throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $openLine);
+        }
+
+        /** @var list<string> $args */
+        $args = [];
+
+        while (true) {
+            $stream->skipTrivia();
+            if ($stream->eof()) {
+                throw new TranspileError('Unclosed generic argument list `<...>`', $stream->sourceFile(), $openLine);
+            }
+
+            $prefix = '';
+            $tok = $stream->current();
+            if ($allowVariance && $tok !== null && \in_array(strtolower($tok->text), ['covariant', 'contravariant'], true)) {
+                $nextSig = $stream->peekSignificant(1);
+                if ($nextSig !== null && $nextSig->text !== ',' && ! $stream->isClosingAngle()) {
+                    $prefix = strtolower($tok->text) . ' ';
+                    $stream->advance();
+                    $stream->skipTrivia();
+                }
+            }
+
+            // Support key-template declarations inside generic collections: e.g. `array<K of array-key, list<K>>`
+            $keyDeclPrefix = '';
+            $currTok = $stream->current();
+            $nextSig = $stream->peekSignificant(1);
+            if (
+                $prefix === ''
+                && $currTok !== null
+                && $currTok->id === \T_STRING
+                && $nextSig !== null
+                && strtolower($nextSig->text) === 'of'
+            ) {
+                $keyDeclName = $currTok->text;
+                $stream->advance(); // K
+                $stream->skipTrivia();
+                $stream->advance(); // of
+                $stream->skipTrivia();
+                $keyDeclPrefix = $keyDeclName . ' of ';
+            }
+
+            $arg = self::parseUnion($stream, $templates, $aliasNativeTypes, false, false);
+            if ($arg === null) {
+                throw new TranspileError('Expected type argument inside `<...>`', $stream->sourceFile(), $stream->currentLine());
+            }
+
+            $args[] = $prefix . $keyDeclPrefix . $arg['phpDoc'];
+
+            $stream->skipTrivia();
+            if ($stream->currentText() === ',') {
+                $stream->advance();
+                $stream->skipTrivia();
+
+                // Allow trailing comma before `>`
+                if ($stream->isClosingAngle()) {
+                    break;
+                }
+
+                continue;
+            }
+
+            if ($stream->isClosingAngle()) {
+                break;
+            }
+
+            if ($stream->eof()) {
+                throw new TranspileError('Unclosed generic argument list `<...>`', $stream->sourceFile(), $openLine);
+            }
+
+            throw new TranspileError('Expected `,` or `>` in generic argument list', $stream->sourceFile(), $stream->currentLine());
+        }
+
+        $closeTok = $stream->consumeClosingAngle();
+        if ($closeTok === null) {
+            throw new TranspileError('Unclosed generic argument list `<...>`', $stream->sourceFile(), $openLine);
+        }
+
+        return [
+            'phpDocArgs' => $args,
+            'endOffset' => $closeTok->pos + 1,
+            'endLine' => $closeTok->line,
+        ];
+    }
+
+    /**
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     *
+     * @return array{phpDoc: string, native: string, isRich: bool, endOffset: int, endLine: int}|null
+     */
+    private static function parseUnion(
+        TokenStream $stream,
+        array $templates,
+        array $aliasNativeTypes,
+        bool $isProperty,
+        bool $isReturn,
+    ): ?array {
+        $first = self::parseIntersection($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+        if ($first === null) {
+            return null;
+        }
+
+        $phpDocs = [$first['phpDoc']];
+        $natives = [$first['native']];
+        $isRich = $first['isRich'];
+        $endOffset = $first['endOffset'];
+        $endLine = $first['endLine'];
+
+        while (true) {
+            $cp = $stream->checkpoint();
+            $stream->skipTrivia();
+            if ($stream->currentText() !== '|') {
+                $stream->rollback($cp);
+
+                break;
+            }
+
+            $stream->advance(); // consume `|`
+            $stream->skipTrivia();
+            $next = self::parseIntersection($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+            if ($next === null) {
+                throw new TranspileError('Expected type after `|`', $stream->sourceFile(), $stream->currentLine());
+            }
+
+            $phpDocs[] = $next['phpDoc'];
+            $natives[] = $next['native'];
+            $isRich = $isRich || $next['isRich'];
+            $endOffset = $next['endOffset'];
+            $endLine = $next['endLine'];
+        }
+
+        if (\count($phpDocs) === 1) {
+            return $first;
+        }
+
+        $loweredUnion = NativeTypeLowerer::lowerUnion($natives, preferQuestionMark: false);
+
+        return [
+            'phpDoc' => implode('|', $phpDocs),
+            'native' => $loweredUnion,
+            'isRich' => $isRich || $loweredUnion !== implode('|', $phpDocs),
+            'endOffset' => $endOffset,
+            'endLine' => $endLine,
+        ];
+    }
+
+    /**
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     *
+     * @return array{phpDoc: string, native: string, isRich: bool, endOffset: int, endLine: int}|null
+     */
+    private static function parseIntersection(
+        TokenStream $stream,
+        array $templates,
+        array $aliasNativeTypes,
+        bool $isProperty,
+        bool $isReturn,
+    ): ?array {
+        $first = self::parsePrimary($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+        if ($first === null) {
+            return null;
+        }
+
+        $phpDocs = [$first['phpDoc']];
+        $natives = [$first['native']];
+        $isRich = $first['isRich'];
+        $endOffset = $first['endOffset'];
+        $endLine = $first['endLine'];
+
+        while (true) {
+            $cp = $stream->checkpoint();
+            $stream->skipTrivia();
+            if ($stream->currentText() !== '&') {
+                $stream->rollback($cp);
+
+                break;
+            }
+
+            // Do not consume `&` if it starts a by-reference parameter (`&$var` or `&...$var`)
+            $afterAmp = $stream->peekSignificant(1);
+            if ($afterAmp !== null && ($afterAmp->id === \T_VARIABLE || $afterAmp->id === \T_ELLIPSIS)) {
+                $stream->rollback($cp);
+
+                break;
+            }
+
+            $stream->advance(); // consume `&`
+            $stream->skipTrivia();
+            $next = self::parsePrimary($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+            if ($next === null) {
+                throw new TranspileError('Expected type after `&`', $stream->sourceFile(), $stream->currentLine());
+            }
+
+            $phpDocs[] = $next['phpDoc'];
+            $natives[] = $next['native'];
+            $isRich = $isRich || $next['isRich'];
+            $endOffset = $next['endOffset'];
+            $endLine = $next['endLine'];
+        }
+
+        if (\count($phpDocs) === 1) {
+            return $first;
+        }
+
+        $lowered = NativeTypeLowerer::lowerIntersection($natives);
+
+        return [
+            'phpDoc' => implode('&', $phpDocs),
+            'native' => $lowered,
+            'isRich' => $isRich || $lowered !== implode('&', $phpDocs),
+            'endOffset' => $endOffset,
+            'endLine' => $endLine,
+        ];
+    }
+
+    /**
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     *
+     * @return array{phpDoc: string, native: string, isRich: bool, endOffset: int, endLine: int}|null
+     */
+    private static function parsePrimary(
+        TokenStream $stream,
+        array $templates,
+        array $aliasNativeTypes,
+        bool $isProperty,
+        bool $isReturn,
+    ): ?array {
+        $tok = $stream->current();
+        if ($tok === null) {
+            return null;
+        }
+
+        // 1. Nullable prefix `?T`
+        if ($tok->text === '?') {
+            $stream->advance();
+            $stream->skipTrivia();
+            $inner = self::parsePrimary($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+            if ($inner === null) {
+                throw new TranspileError('Expected type after `?`', $stream->sourceFile(), $tok->line);
+            }
+
+            $lowered = NativeTypeLowerer::lowerUnion([$inner['native'], 'null'], preferQuestionMark: true);
+
+            return [
+                'phpDoc' => '?' . $inner['phpDoc'],
+                'native' => $lowered,
+                'isRich' => $inner['isRich'] || $lowered !== ('?' . $inner['phpDoc']),
+                'endOffset' => $inner['endOffset'],
+                'endLine' => $inner['endLine'],
+            ];
+        }
+
+        // 2. Parenthesized type `(A&B)`, conditional `($x is true ? A : B)`, or arrow callable `(int, string) => bool`
+        if ($tok->text === '(') {
+            $base = self::parseParenthesizedOrArrowCallable($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+
+            return self::parsePostfixSuffixes($stream, $base, $templates, $aliasNativeTypes);
+        }
+
+        // 2b. Single-token PHP casts like `(int)`, `(string)`, `(array)` used in `(int) => bool` or `(int)[]`
+        if (isset(self::CAST_TOKENS[$tok->id])) {
+            $base = self::parseCastTokenType($stream, $tok, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+
+            return self::parsePostfixSuffixes($stream, $base, $templates, $aliasNativeTypes);
+        }
+
+        // 3. Wildcard `*`
+        if ($tok->text === '*') {
+            $stream->advance();
+
+            return [
+                'phpDoc' => '*',
+                'native' => 'mixed',
+                'isRich' => true,
+                'endOffset' => $tok->pos + 1,
+                'endLine' => $tok->line,
+            ];
+        }
+
+        // 4. String literal `'paid'` / `"admin"`
+        if ($tok->id === \T_CONSTANT_ENCAPSED_STRING) {
+            $stream->advance();
+
+            return [
+                'phpDoc' => $tok->text,
+                'native' => 'string',
+                'isRich' => true,
+                'endOffset' => $tok->pos + \strlen($tok->text),
+                'endLine' => $tok->line,
+            ];
+        }
+
+        // 5. Numeric literal `1`, `3.14`, `-10`, `-0.5`
+        if ($tok->id === \T_LNUMBER || $tok->id === \T_DNUMBER) {
+            $stream->advance();
+
+            return [
+                'phpDoc' => $tok->text,
+                'native' => $tok->id === \T_DNUMBER ? 'float' : 'int',
+                'isRich' => true,
+                'endOffset' => $tok->pos + \strlen($tok->text),
+                'endLine' => $tok->line,
+            ];
+        }
+
+        if ($tok->text === '-') {
+            $numTok = $stream->rawPeek(1);
+            if ($numTok !== null && ($numTok->id === \T_LNUMBER || $numTok->id === \T_DNUMBER)) {
+                $stream->advance(); // `-`
+                $stream->advance(); // number
+
+                return [
+                    'phpDoc' => '-' . $numTok->text,
+                    'native' => $numTok->id === \T_DNUMBER ? 'float' : 'int',
+                    'isRich' => true,
+                    'endOffset' => $numTok->pos + \strlen($numTok->text),
+                    'endLine' => $numTok->line,
+                ];
+            }
+
+            return null;
+        }
+
+        // 6. `$this`
+        if ($tok->id === \T_VARIABLE && $tok->text === '$this') {
+            $stream->advance();
+            [$native, $isRich] = NativeTypeLowerer::lowerIdentifier('$this', $templates, $aliasNativeTypes, $isProperty, $isReturn);
+
+            return [
+                'phpDoc' => '$this',
+                'native' => $native,
+                'isRich' => $isRich,
+                'endOffset' => $tok->pos + \strlen($tok->text),
+                'endLine' => $tok->line,
+            ];
+        }
+
+        // 7. Named / Hyphenated / Generic / Shape / Callable / Class Constant types
+        if (TokenStream::isNameToken($tok) || TokenStream::isIdentifierLike($tok)) {
+            $base = self::parseNamedType($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+
+            return self::parsePostfixSuffixes($stream, $base, $templates, $aliasNativeTypes);
+        }
+
+        return null;
+    }
+
+    /**
+     * Handles PHP lexer cast tokens (`T_INT_CAST`, `T_STRING_CAST`, etc.) in arrow callables
+     * like `(int) => (string) => bool` or parenthesized scalar types like `(int)[]`.
+     *
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     *
+     * @return array{phpDoc: string, native: string, isRich: bool, endOffset: int, endLine: int}
+     */
+    private static function parseCastTokenType(
+        TokenStream $stream,
+        PhpToken $castTok,
+        array $templates,
+        array $aliasNativeTypes,
+        bool $isProperty,
+        bool $isReturn,
+    ): array {
+        $innerName = trim(substr($castTok->text, 1, -1));
+        $stream->advance();
+
+        $cp = $stream->checkpoint();
+        $stream->skipTrivia();
+        if ($stream->currentId() === \T_DOUBLE_ARROW) {
+            $stream->advance(); // consume `=>`
+            $stream->skipTrivia();
+
+            $returnType = self::parsePrimary($stream, $templates, $aliasNativeTypes, false, true);
+            if ($returnType === null) {
+                throw new TranspileError('Expected return type after `=>`', $stream->sourceFile(), $stream->currentLine());
+            }
+
+            return [
+                'phpDoc' => 'Closure(' . $innerName . '): ' . $returnType['phpDoc'],
+                'native' => '\Closure',
+                'isRich' => true,
+                'endOffset' => $returnType['endOffset'],
+                'endLine' => $returnType['endLine'],
+            ];
+        }
+
+        $stream->rollback($cp);
+        [$native, $isRich] = NativeTypeLowerer::lowerIdentifier($innerName, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+
+        return [
+            'phpDoc' => '(' . $innerName . ')',
+            'native' => $native,
+            'isRich' => $isRich,
+            'endOffset' => $castTok->pos + \strlen($castTok->text),
+            'endLine' => $castTok->line,
+        ];
+    }
+
+    /**
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     *
+     * @return array{phpDoc: string, native: string, isRich: bool, endOffset: int, endLine: int}
+     */
+    private static function parseNamedType(
+        TokenStream $stream,
+        array $templates,
+        array $aliasNativeTypes,
+        bool $isProperty,
+        bool $isReturn,
+    ): array {
+        /** @var PhpToken $first */
+        $first = $stream->advance();
+        $name = $first->text;
+        $endOffset = $first->pos + \strlen($first->text);
+        $endLine = $first->line;
+
+        // Glue adjacent hyphenated type keywords (e.g. `positive-int`, `non-empty-list`, `class-string`)
+        if (TokenStream::isIdentifierLike($first)) {
+            while (
+                $stream->peekText() === '-'
+                && TokenStream::isIdentifierLike($stream->rawPeek(1))
+            ) {
+                $stream->advance(); // `-`
+                /** @var PhpToken $part */
+                $part = $stream->advance();
+                $name .= '-' . $part->text;
+                $endOffset = $part->pos + \strlen($part->text);
+                $endLine = $part->line;
+            }
+        }
+
+        // Class constant reference: `Status::ACTIVE`, `Status::ERR_*`, `Dog::class`
+        if ($stream->peekId() === \T_DOUBLE_COLON) {
+            $stream->advance(); // `::`
+            $constName = '';
+            $constTok = $stream->rawPeek();
+            if ($constTok !== null && (TokenStream::isIdentifierLike($constTok) || $constTok->text === '*')) {
+                $stream->advance();
+                $constName = $constTok->text;
+                $endOffset = $constTok->pos + \strlen($constTok->text);
+                $endLine = $constTok->line;
+
+                if ($stream->peekText() === '*') {
+                    /** @var PhpToken $star */
+                    $star = $stream->advance();
+                    $constName .= '*';
+                    $endOffset = $star->pos + 1;
+                    $endLine = $star->line;
+                }
+            }
+
+            if ($constName === '') {
+                throw new TranspileError("Expected constant name after `{$name}::`", $stream->sourceFile(), $endLine);
+            }
+
+            $native = strtolower($constName) === 'class' ? 'string' : 'mixed';
+
+            return [
+                'phpDoc' => $name . '::' . $constName,
+                'native' => $native,
+                'isRich' => true,
+                'endOffset' => $endOffset,
+                'endLine' => $endLine,
+            ];
+        }
+
+        $lowerName = strtolower($name);
+        $rawNext = $stream->rawPeek();
+
+        // PHPStan-style callable signature: `Closure(int): string` / `callable(int): void`
+        if (
+            isset(self::CALLABLE_KEYWORDS[$lowerName])
+            && $rawNext !== null
+            && ($rawNext->text === '(' || isset(self::CAST_TOKENS[$rawNext->id]))
+        ) {
+            return self::parseNamedCallableSignature($stream, $name, $templates, $aliasNativeTypes, $isProperty);
+        }
+
+        // Array / Object / Class shape: `array{id: positive-int}`, `object{...}`, `stdClass{...}`
+        // Requires zero whitespace before `{` so `function f(): array {` or `function f(): User {` is never confused with a shape.
+        if ($rawNext !== null && $rawNext->text === '{') {
+            return self::parseShapeType($stream, $name, $templates, $aliasNativeTypes);
+        }
+
+        // Empty generic argument list `Box<>` is lexed by Zend as `T_IS_NOT_EQUAL` (`<>`)
+        if ($rawNext !== null && $rawNext->id === \T_IS_NOT_EQUAL && $rawNext->text === '<>') {
+            throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $rawNext->line);
+        }
+
+        // Generic arguments: `Box<int>`, `list<T>`, `int<1, 10>`, `class-string<Animal>`
+        if ($rawNext !== null && $rawNext->text === '<') {
+            $genList = self::parseGenericArgumentList($stream, $templates, $aliasNativeTypes);
+            [$native] = NativeTypeLowerer::lowerIdentifier($name, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+
+            return [
+                'phpDoc' => $name . '<' . implode(', ', $genList['phpDocArgs']) . '>',
+                'native' => $native,
+                'isRich' => true,
+                'endOffset' => $genList['endOffset'],
+                'endLine' => $genList['endLine'],
+            ];
+        }
+
+        [$native, $isRich] = NativeTypeLowerer::lowerIdentifier($name, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+
+        return [
+            'phpDoc' => $name,
+            'native' => $native,
+            'isRich' => $isRich,
+            'endOffset' => $endOffset,
+            'endLine' => $endLine,
+        ];
+    }
+
+    /**
+     * Parses `(...)` — either an arrow callable `(T) => R`, a conditional
+     * `($flag is true ? A : B)`, or a grouped DNF/union type `(Countable & ArrayAccess)`.
+     *
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     *
+     * @return array{phpDoc: string, native: string, isRich: bool, endOffset: int, endLine: int}
+     */
+    private static function parseParenthesizedOrArrowCallable(
+        TokenStream $stream,
+        array $templates,
+        array $aliasNativeTypes,
+        bool $isProperty,
+        bool $isReturn,
+    ): array {
+        $openCp = $stream->checkpoint();
+        $openLine = $stream->currentLine();
+
+        // Check whether the matching `)` is followed by `=>` (arrow callable `(T) => R`)
+        if ($stream->skipBalanced('(', ')')) {
+            $stream->skipTrivia();
+            $isArrowCallable = $stream->currentId() === \T_DOUBLE_ARROW;
+        } else {
+            throw new TranspileError('Unclosed `(` in type expression', $stream->sourceFile(), $openLine);
+        }
+
+        $stream->rollback($openCp);
+
+        if ($isArrowCallable) {
+            return self::parseArrowCallableType($stream, $templates, $aliasNativeTypes);
+        }
+
+        $stream->advance(); // consume `(`
+        $stream->skipTrivia();
+
+        // Parameter conditional: `($param is Target ? If : Else)`
+        $curr = $stream->current();
+        if ($curr !== null && $curr->id === \T_VARIABLE && $curr->text !== '$this') {
+            $paramName = $curr->text;
+            $stream->advance();
+            $stream->skipTrivia();
+
+            return self::parseConditionalRest($stream, $paramName, $openLine, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+        }
+
+        $inner = self::parseUnion($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+        if ($inner === null) {
+            throw new TranspileError('Empty `()` in type expression', $stream->sourceFile(), $openLine);
+        }
+
+        $stream->skipTrivia();
+
+        // Template conditional: `(T is Target ? If : Else)`
+        $currText = $stream->currentText();
+        if ($currText !== null && strtolower($currText) === 'is') {
+            return self::parseConditionalRest($stream, $inner['phpDoc'], $openLine, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+        }
+
+        if ($stream->currentText() !== ')') {
+            throw new TranspileError('Unclosed `(` in type expression', $stream->sourceFile(), $openLine);
+        }
+
+        /** @var PhpToken $closeTok */
+        $closeTok = $stream->advance();
+
+        $wrappedNative = str_contains($inner['native'], '&') || str_contains($inner['native'], '|')
+            ? '(' . $inner['native'] . ')'
+            : $inner['native'];
+
+        return [
+            'phpDoc' => '(' . $inner['phpDoc'] . ')',
+            'native' => $wrappedNative,
+            'isRich' => $inner['isRich'],
+            'endOffset' => $closeTok->pos + 1,
+            'endLine' => $closeTok->line,
+        ];
+    }
+
+    /**
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     *
+     * @return array{phpDoc: string, native: string, isRich: bool, endOffset: int, endLine: int}
+     */
+    private static function parseConditionalRest(
+        TokenStream $stream,
+        string $subjectPhpDoc,
+        int $openLine,
+        array $templates,
+        array $aliasNativeTypes,
+        bool $isProperty,
+        bool $isReturn,
+    ): array {
+        $isWord = $stream->currentText();
+        if ($isWord === null || strtolower($isWord) !== 'is') {
+            throw new TranspileError('Expected `is` in conditional type expression', $stream->sourceFile(), $stream->currentLine());
+        }
+        $stream->advance(); // `is`
+        $stream->skipTrivia();
+
+        $negated = false;
+        $notWord = $stream->currentText();
+        if ($notWord !== null && strtolower($notWord) === 'not') {
+            $negated = true;
+            $stream->advance();
+            $stream->skipTrivia();
+        }
+
+        $target = self::parseUnion($stream, $templates, $aliasNativeTypes, false, false);
+        if ($target === null) {
+            throw new TranspileError('Expected target type after `is` in conditional type', $stream->sourceFile(), $stream->currentLine());
+        }
+
+        $stream->skipTrivia();
+        if ($stream->currentText() !== '?') {
+            throw new TranspileError('Expected `?` in conditional type', $stream->sourceFile(), $stream->currentLine());
+        }
+        $stream->advance(); // `?`
+        $stream->skipTrivia();
+
+        $ifType = self::parseUnion($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+        if ($ifType === null) {
+            throw new TranspileError('Expected truthy branch type after `?` in conditional type', $stream->sourceFile(), $stream->currentLine());
+        }
+
+        $stream->skipTrivia();
+        if ($stream->currentText() !== ':') {
+            throw new TranspileError('Expected `:` in conditional type', $stream->sourceFile(), $stream->currentLine());
+        }
+        $stream->advance(); // `:`
+        $stream->skipTrivia();
+
+        $elseType = self::parseUnion($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+        if ($elseType === null) {
+            throw new TranspileError('Expected falsy branch type after `:` in conditional type', $stream->sourceFile(), $stream->currentLine());
+        }
+
+        $stream->skipTrivia();
+        if ($stream->currentText() !== ')') {
+            throw new TranspileError('Unclosed `(` in conditional type', $stream->sourceFile(), $openLine);
+        }
+
+        /** @var PhpToken $closeTok */
+        $closeTok = $stream->advance();
+
+        $op = $negated ? 'is not' : 'is';
+
+        return [
+            'phpDoc' => "({$subjectPhpDoc} {$op} {$target['phpDoc']} ? {$ifType['phpDoc']} : {$elseType['phpDoc']})",
+            'native' => NativeTypeLowerer::lowerUnion([$ifType['native'], $elseType['native']]),
+            'isRich' => true,
+            'endOffset' => $closeTok->pos + 1,
+            'endLine' => $closeTok->line,
+        ];
+    }
+
+    /**
+     * Parses TypeScript-style arrow callable `(int, string) => bool` into `Closure(int, string): bool` (`\Closure`).
+     *
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     *
+     * @return array{phpDoc: string, native: string, isRich: bool, endOffset: int, endLine: int}
+     */
+    private static function parseArrowCallableType(
+        TokenStream $stream,
+        array $templates,
+        array $aliasNativeTypes,
+    ): array {
+        $params = self::parseCallableParameterList($stream, $templates, $aliasNativeTypes);
+        $stream->skipTrivia();
+
+        if ($stream->currentId() !== \T_DOUBLE_ARROW) {
+            throw new TranspileError('Expected `=>` after callable parameter list', $stream->sourceFile(), $stream->currentLine());
+        }
+        $stream->advance(); // consume `=>`
+        $stream->skipTrivia();
+
+        $returnType = self::parsePrimary($stream, $templates, $aliasNativeTypes, false, true);
+        if ($returnType === null) {
+            throw new TranspileError('Expected return type after `=>`', $stream->sourceFile(), $stream->currentLine());
+        }
+
+        return [
+            'phpDoc' => 'Closure(' . implode(', ', $params['params']) . '): ' . $returnType['phpDoc'],
+            'native' => '\Closure',
+            'isRich' => true,
+            'endOffset' => $returnType['endOffset'],
+            'endLine' => $returnType['endLine'],
+        ];
+    }
+
+    /**
+     * Parses PHPStan-style `Closure(int): string` or `callable(int): void`.
+     *
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     *
+     * @return array{phpDoc: string, native: string, isRich: bool, endOffset: int, endLine: int}
+     */
+    private static function parseNamedCallableSignature(
+        TokenStream $stream,
+        string $baseName,
+        array $templates,
+        array $aliasNativeTypes,
+        bool $isProperty,
+    ): array {
+        $params = self::parseCallableParameterList($stream, $templates, $aliasNativeTypes);
+        $endOffset = $params['endOffset'];
+        $endLine = $params['endLine'];
+        $returnDoc = '';
+
+        $cp = $stream->checkpoint();
+        $stream->skipTrivia();
+        if ($stream->currentText() === ':') {
+            $stream->advance(); // consume `:`
+            $stream->skipTrivia();
+            $returnType = self::parsePrimary($stream, $templates, $aliasNativeTypes, false, true);
+            if ($returnType === null) {
+                throw new TranspileError("Expected return type after `:` in {$baseName}(...):", $stream->sourceFile(), $stream->currentLine());
+            }
+            $returnDoc = ': ' . $returnType['phpDoc'];
+            $endOffset = $returnType['endOffset'];
+            $endLine = $returnType['endLine'];
+        } else {
+            $stream->rollback($cp);
+        }
+
+        $lower = strtolower($baseName);
+        $native = str_contains($lower, 'closure') ? '\Closure' : ($isProperty ? 'mixed' : 'callable');
+
+        return [
+            'phpDoc' => $baseName . '(' . implode(', ', $params['params']) . ')' . $returnDoc,
+            'native' => $native,
+            'isRich' => true,
+            'endOffset' => $endOffset,
+            'endLine' => $endLine,
+        ];
+    }
+
+    /**
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     *
+     * @return array{params: list<string>, endOffset: int, endLine: int}
+     */
+    private static function parseCallableParameterList(
+        TokenStream $stream,
+        array $templates,
+        array $aliasNativeTypes,
+    ): array {
+        $openId = $stream->currentId();
+        if ($openId !== null && isset(self::CAST_TOKENS[$openId])) {
+            /** @var PhpToken $castTok */
+            $castTok = $stream->advance();
+            $innerParam = trim(substr($castTok->text, 1, -1));
+
+            return [
+                'params' => [$innerParam],
+                'endOffset' => $castTok->pos + \strlen($castTok->text),
+                'endLine' => $castTok->line,
+            ];
+        }
+
+        $openLine = $stream->currentLine();
+        $stream->advance(); // consume `(`
+        $stream->skipTrivia();
+
+        /** @var list<string> $params */
+        $params = [];
+
+        if ($stream->currentText() !== ')') {
+            while (true) {
+                $stream->skipTrivia();
+                if ($stream->eof()) {
+                    throw new TranspileError('Unclosed `(` in callable type', $stream->sourceFile(), $openLine);
+                }
+
+                $pType = self::parseUnion($stream, $templates, $aliasNativeTypes, false, false);
+                if ($pType === null) {
+                    throw new TranspileError('Expected parameter type in callable signature', $stream->sourceFile(), $stream->currentLine());
+                }
+
+                $paramDoc = $pType['phpDoc'];
+                $stream->skipTrivia();
+
+                // Optional `&`, `...`, `$name`, `=` (optional param marker)
+                if ($stream->currentText() === '&') {
+                    $stream->advance();
+                    $paramDoc .= ' &';
+                    $stream->skipTrivia();
+                }
+
+                if ($stream->currentId() === \T_ELLIPSIS) {
+                    $stream->advance();
+                    $paramDoc .= (str_ends_with($paramDoc, '&') ? '...' : ' ...');
+                    $stream->skipTrivia();
+                }
+
+                if ($stream->currentId() === \T_VARIABLE) {
+                    /** @var PhpToken $varTok */
+                    $varTok = $stream->advance();
+                    $paramDoc .= (str_ends_with($paramDoc, '&') || str_ends_with($paramDoc, '...') ? '' : ' ') . $varTok->text;
+                    $stream->skipTrivia();
+                }
+
+                if ($stream->currentText() === '=') {
+                    $stream->advance();
+                    $paramDoc .= '=';
+                    $stream->skipTrivia();
+                }
+
+                $params[] = $paramDoc;
+
+                if ($stream->currentText() === ',') {
+                    $stream->advance();
+                    $stream->skipTrivia();
+                    if ($stream->currentText() === ')') {
+                        break;
+                    }
+
+                    continue;
+                }
+
+                break;
+            }
+        }
+
+        if ($stream->currentText() !== ')') {
+            throw new TranspileError('Unclosed `(` in callable type', $stream->sourceFile(), $openLine);
+        }
+
+        /** @var PhpToken $closeTok */
+        $closeTok = $stream->advance();
+
+        return [
+            'params' => $params,
+            'endOffset' => $closeTok->pos + 1,
+            'endLine' => $closeTok->line,
+        ];
+    }
+
+    /**
+     * Parses `array{...}`, `list{...}`, `object{...}`, or `stdClass{...}` shapes.
+     *
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     *
+     * @return array{phpDoc: string, native: string, isRich: bool, endOffset: int, endLine: int}
+     */
+    private static function parseShapeType(
+        TokenStream $stream,
+        string $baseName,
+        array $templates,
+        array $aliasNativeTypes,
+    ): array {
+        $openLine = $stream->currentLine();
+        $stream->advance(); // consume `{`
+        $stream->skipTrivia();
+
+        /** @var list<string> $items */
+        $items = [];
+
+        if ($stream->currentText() !== '}') {
+            while (true) {
+                $stream->skipTrivia();
+                if ($stream->eof()) {
+                    throw new TranspileError("Unclosed `{$baseName}{...}` shape", $stream->sourceFile(), $openLine);
+                }
+
+                // Unsealed rest marker: `...` or `...<K, V>` or `...<V>`
+                if ($stream->currentId() === \T_ELLIPSIS) {
+                    $stream->advance();
+                    $restDoc = '...';
+                    if ($stream->peekText() === '<') {
+                        $restGen = self::parseGenericArgumentList($stream, $templates, $aliasNativeTypes, false);
+                        $restDoc .= '<' . implode(', ', $restGen['phpDocArgs']) . '>';
+                    }
+                    $items[] = $restDoc;
+                } else {
+                    // Check if this entry is a keyed item (`key: Type` / `key?: Type` / `'k': Type` / `0?: Type`) or a tuple item (`Type`)
+                    $keyed = self::tryParseShapeKey($stream);
+                    if ($keyed !== null) {
+                        $stream->skipTrivia();
+                        $valType = self::parseUnion($stream, $templates, $aliasNativeTypes, false, false);
+                        if ($valType === null) {
+                            throw new TranspileError("Expected value type for shape key `{$keyed}`", $stream->sourceFile(), $stream->currentLine());
+                        }
+                        $items[] = $keyed . ' ' . $valType['phpDoc'];
+                    } else {
+                        $tupleVal = self::parseUnion($stream, $templates, $aliasNativeTypes, false, false);
+                        if ($tupleVal === null) {
+                            throw new TranspileError("Expected item inside `{$baseName}{...}` shape", $stream->sourceFile(), $stream->currentLine());
+                        }
+                        $items[] = $tupleVal['phpDoc'];
+                    }
+                }
+
+                $stream->skipTrivia();
+                if ($stream->currentText() === ',') {
+                    $stream->advance();
+                    $stream->skipTrivia();
+                    if ($stream->currentText() === '}') {
+                        break;
+                    }
+
+                    continue;
+                }
+
+                break;
+            }
+        }
+
+        if ($stream->currentText() !== '}') {
+            throw new TranspileError("Unclosed `{$baseName}{...}` shape", $stream->sourceFile(), $openLine);
+        }
+
+        /** @var PhpToken $closeTok */
+        $closeTok = $stream->advance();
+
+        $lower = strtolower($baseName);
+        $native = self::COLLECTION_SHAPE_BASES[$lower] ?? $baseName;
+
+        return [
+            'phpDoc' => $baseName . '{' . implode(', ', $items) . '}',
+            'native' => $native,
+            'isRich' => true,
+            'endOffset' => $closeTok->pos + 1,
+            'endLine' => $closeTok->line,
+        ];
+    }
+
+    /**
+     * Attempts to parse a shape key (`ident:`, `ident?:`, `'str':`, `0:`, `Class::CONST:`).
+     * Rolls back cleanly if the item is an unkeyed tuple type instead.
+     */
+    private static function tryParseShapeKey(TokenStream $stream): ?string
+    {
+        $cp = $stream->checkpoint();
+        $tok = $stream->current();
+        if ($tok === null) {
+            return null;
+        }
+
+        $keyText = null;
+        if ($tok->id === \T_CONSTANT_ENCAPSED_STRING || $tok->id === \T_LNUMBER) {
+            $stream->advance();
+            $keyText = $tok->text;
+        } elseif (TokenStream::isNameToken($tok) || TokenStream::isIdentifierLike($tok)) {
+            $stream->advance();
+            $keyText = $tok->text;
+
+            // Support hyphenated keys or Class::CONST keys
+            while ($stream->peekText() === '-' && TokenStream::isIdentifierLike($stream->rawPeek(1))) {
+                $stream->advance();
+                /** @var PhpToken $part */
+                $part = $stream->advance();
+                $keyText .= '-' . $part->text;
+            }
+
+            if ($stream->peekId() === \T_DOUBLE_COLON && TokenStream::isIdentifierLike($stream->rawPeek(1))) {
+                $stream->advance(); // `::`
+                /** @var PhpToken $constTok */
+                $constTok = $stream->advance();
+                $keyText .= '::' . $constTok->text;
+            }
+        }
+
+        if ($keyText === null) {
+            $stream->rollback($cp);
+
+            return null;
+        }
+
+        $stream->skipTrivia();
+        $optional = '';
+        if ($stream->currentText() === '?') {
+            $stream->advance();
+            $optional = '?';
+            $stream->skipTrivia();
+        }
+
+        if ($stream->currentText() === ':') {
+            $stream->advance(); // consume `:`
+
+            return $keyText . $optional . ':';
+        }
+
+        $stream->rollback($cp);
+
+        return null;
+    }
+
+    /**
+     * Parses postfix `[]` (array shorthand) and `[OffsetType]` (offset access) suffixes.
+     *
+     * @param array{phpDoc: string, native: string, isRich: bool, endOffset: int, endLine: int} $base
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     *
+     * @return array{phpDoc: string, native: string, isRich: bool, endOffset: int, endLine: int}
+     */
+    private static function parsePostfixSuffixes(
+        TokenStream $stream,
+        array $base,
+        array $templates,
+        array $aliasNativeTypes,
+    ): array {
+        while ($stream->peekText() === '[') {
+            $openLine = $stream->currentLine();
+            $stream->advance(); // `[`
+            $stream->skipTrivia();
+
+            if ($stream->currentText() === ']') {
+                /** @var PhpToken $closeTok */
+                $closeTok = $stream->advance();
+                $base = [
+                    'phpDoc' => $base['phpDoc'] . '[]',
+                    'native' => 'array',
+                    'isRich' => true,
+                    'endOffset' => $closeTok->pos + 1,
+                    'endLine' => $closeTok->line,
+                ];
+
+                continue;
+            }
+
+            $offsetType = self::parseUnion($stream, $templates, $aliasNativeTypes, false, false);
+            if ($offsetType === null) {
+                throw new TranspileError('Expected offset type or `]` after `[`', $stream->sourceFile(), $openLine);
+            }
+
+            $stream->skipTrivia();
+            $closeTok = $stream->current();
+            if ($closeTok === null || $closeTok->text !== ']') {
+                throw new TranspileError('Unclosed `[` in offset access type', $stream->sourceFile(), $openLine);
+            }
+            $stream->advance();
+
+            $base = [
+                'phpDoc' => $base['phpDoc'] . '[' . $offsetType['phpDoc'] . ']',
+                'native' => 'mixed',
+                'isRich' => true,
+                'endOffset' => $closeTok->pos + 1,
+                'endLine' => $closeTok->line,
+            ];
+        }
+
+        return $base;
+    }
 }

@@ -26,6 +26,13 @@
     "bin": [
         "bin/tphp"
     ],
+    "scripts": {
+       "qa": [
+          "vendor/bin/pint --parallel",
+          "vendor/bin/phpstan analyse",
+          "vendor/bin/pest"
+       ]
+    },
     "config": {
         "allow-plugins": {
             "pestphp/pest-plugin": true
