@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 // namespace TypePHP\Lang;
 
-// use TypePHP\Lang\Autoload\TphpAutoloader;
-// use TypePHP\Lang\Transpiler\Transpiler;
+// use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
+// use TypePHP\Lang\Internal\Transpiler\Transpiler;
 // use TypePHP\TypePHP;
 
 // if (! \defined('TYPEPHP_LANG_BOOTED')) {
