@@ -62,24 +62,25 @@ class OrderPipeline<
     }
 }
 TPHP;
-
-        // Phase 1: .tphp -> pure PHP + squished PHPDocs
         $phase1 = Transpiler::transpile($tphp, 'src/OrderPipeline.tphp');
 
-        // Verify Phase 1 produces syntactically valid PHP
         $phase1Ast = StreamWrapper::getParser()->parse($phase1);
         expect($phase1Ast)->not()->toBeNull()
             ->and(substr_count($phase1, "\n"))->toBe(substr_count($tphp, "\n"))
         ;
 
-        // Phase 2: pure PHP + PHPDocs -> TypePHP runtime-instrumented PHP
         $phase2 = StreamWrapper::transformSource($phase1, '');
         $phase2Ast = StreamWrapper::getParser()->parse($phase2);
         expect($phase2Ast)->not()->toBeNull()
             ->and(substr_count($phase2, "\n"))->toBe(substr_count($tphp, "\n"))
         ;
 
-        // Verify every landmark stays on the EXACT same 1-based line across source, Phase 1, and Phase 2
+        expect($phase2)->toContain('checkSelfOut')
+            ->and($phase2)->toContain('checkParamOut')
+            ->and($phase2)->toContain('beginPendingGeneric')
+            ->and($phase2)->toContain('beginPendingTemplateBind')
+        ;
+
         $landmarks = [
             'namespace App\Pipeline;',
             'class OrderPipeline',
@@ -90,11 +91,11 @@ TPHP;
             '$hook,',
             'public function pay(',
             '$fee = 5;',
-            'new Box(',
-            'emptyBox(',
-            'map(',
+            '$box =',
+            '$copy =',
+            '$mapped =',
             '$receipt = $id + $fee;',
-            'return $this;',
+            '        return ',
         ];
 
         foreach ($landmarks as $needle) {

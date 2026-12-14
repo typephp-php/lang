@@ -31,7 +31,7 @@ TPHP;
             ->and($php)->toContain('$d = /** @var Box<int> */ new Box(1)->unwrap();')
             ->and($php)->toContain('foo(/** @var Box<int> */ new Box(1));')
             ->and($php)->toContain('/** @var Box<int> */ new Box;')
-            ->and($php)->toContain('$nested = /** @var Box<int> */ new Box(/** @var Inner<non-empty-string> */ new Inner(\'ok\'));')
+            ->and($php)->toContain('/** @var Box<int> $nested */ $nested = new Box(/** @var Inner<non-empty-string> */ new Inner(\'ok\'));')
         ;
     });
 
