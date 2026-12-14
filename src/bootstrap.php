@@ -8,6 +8,7 @@ if (! \defined('TYPEPHP_LANG_BOOTED')) {
     \define('TYPEPHP_LANG_BOOTED', true);
 
     $isTooling = false;
+    $binary = '';
     $argv = $_SERVER['argv'] ?? null;
     if (\is_array($argv) && \count($argv) > 0) {
         $candidate = $argv[0] ?? null;
@@ -37,7 +38,14 @@ if (! \defined('TYPEPHP_LANG_BOOTED')) {
         }
     }
 
+    if ($binary === 'composer') {
+        Internal\Cli\ShimInstaller::ensureInstalled();
+    }
+
     if (! $isTooling) {
+        if ($binary !== 'pest' && $binary !== 'phpunit') {
+            Internal\Cli\ShimInstaller::ensureInstalled();
+        }
         Lang::boot();
     }
 }

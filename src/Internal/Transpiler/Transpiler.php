@@ -132,6 +132,7 @@ final class Transpiler
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
      * @param list<string> $enclosingHeaderTags
+     * @param array<string, true> $inheritedGenericArgTypes
      */
     private static function scanBlock(
         TokenStream $stream,
@@ -141,6 +142,7 @@ final class Transpiler
         array $aliasNativeTypes,
         array &$enclosingHeaderTags,
         bool $stopAtCloseBrace,
+        array $inheritedGenericArgTypes = [],
     ): void {
         $nl = self::detectNewline($stream);
         $atStatementStart = true;
@@ -177,7 +179,7 @@ final class Transpiler
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
                 $stream->advance();
-                self::scanBlock($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, true);
+                self::scanBlock($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, true, $inheritedGenericArgTypes);
                 $atStatementStart = true;
 
                 continue;
@@ -239,7 +241,7 @@ final class Transpiler
             if ($atStatementStart && $scopeKind === 'classlike' && $tok->id === \T_USE) {
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
-                self::processTraitUse($stream, $patches, $templates, $aliasNativeTypes, $nl);
+                self::processTraitUse($stream, $patches, $templates, $aliasNativeTypes, $nl, $inheritedGenericArgTypes);
                 $atStatementStart = true;
 
                 continue;
@@ -324,7 +326,7 @@ final class Transpiler
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
 
-                if (self::tryProcessDeclaration($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $attrIdx, $attrOffset)) {
+                if (self::tryProcessDeclaration($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $attrIdx, $attrOffset, $inheritedGenericArgTypes)) {
                     $atStatementStart = true;
 
                     continue;
@@ -574,6 +576,7 @@ final class Transpiler
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
      * @param list<string> $enclosingHeaderTags
+     * @param array<string, true> $inheritedGenericArgTypes
      */
     private static function tryProcessDeclaration(
         TokenStream $stream,
@@ -585,6 +588,7 @@ final class Transpiler
         string $nl,
         ?int $pendingAttrStartIdx = null,
         ?int $pendingAttrStartOffset = null,
+        array $inheritedGenericArgTypes = [],
     ): bool {
         $startCp = $stream->checkpoint();
         $firstTokenIdx = $stream->index();
@@ -666,6 +670,7 @@ final class Transpiler
                     $templates,
                     $aliasNativeTypes,
                     $nl,
+                    $inheritedGenericArgTypes,
                 );
             }
 
@@ -738,6 +743,8 @@ final class Transpiler
         /** @var list<string> $headerTags */
         $headerTags = [];
         $classTemplates = $outerTemplates;
+        /** @var array<string, true> $inheritedGenericArgTypes */
+        $inheritedGenericArgTypes = [];
 
         // Parse optional class template declarations: `<covariant T of Animal = Dog>`
         if (self::isGenericOpenToken($stream->rawPeek())) {
@@ -784,6 +791,7 @@ final class Transpiler
                         $gen = TypeParser::parseGenericArgumentList($stream, $classTemplates, $outerAliases, allowVariance: false);
                         self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
                         $headerTags[] = $tagKind . ' ' . $parentName . '<' . implode(', ', $gen['phpDocArgs']) . '>';
+                        self::recordInheritedGenericArgTypes($gen['phpDocArgs'], $inheritedGenericArgTypes);
                     }
 
                     $stream->skipTrivia();
@@ -821,6 +829,7 @@ final class Transpiler
                 aliasNativeTypes: $classAliasNatives,
                 enclosingHeaderTags: $headerTags,
                 stopAtCloseBrace: true,
+                inheritedGenericArgTypes: $inheritedGenericArgTypes,
             );
         }
 
@@ -866,6 +875,8 @@ final class Transpiler
 
         /** @var list<string> $headerTags */
         $headerTags = [];
+        /** @var array<string, true> $inheritedGenericArgTypes */
+        $inheritedGenericArgTypes = [];
 
         while (! $stream->eof()) {
             $stream->skipTrivia();
@@ -892,6 +903,7 @@ final class Transpiler
                         $gen = TypeParser::parseGenericArgumentList($stream, $outerTemplates, $outerAliases, allowVariance: false);
                         self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
                         $headerTags[] = $tagKind . ' ' . $parentName . '<' . implode(', ', $gen['phpDocArgs']) . '>';
+                        self::recordInheritedGenericArgTypes($gen['phpDocArgs'], $inheritedGenericArgTypes);
                     }
 
                     $stream->skipTrivia();
@@ -926,6 +938,7 @@ final class Transpiler
                 aliasNativeTypes: $classAliases,
                 enclosingHeaderTags: $headerTags,
                 stopAtCloseBrace: true,
+                inheritedGenericArgTypes: $inheritedGenericArgTypes,
             );
         }
 
@@ -935,6 +948,7 @@ final class Transpiler
     /**
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
+     * @param array<string, true> $inheritedGenericArgTypes
      */
     private static function processTraitUse(
         TokenStream $stream,
@@ -942,6 +956,7 @@ final class Transpiler
         array $templates,
         array $aliasNativeTypes,
         string $nl,
+        array &$inheritedGenericArgTypes,
     ): void {
         $useTok = $stream->current();
         if ($useTok === null) {
@@ -970,6 +985,7 @@ final class Transpiler
                 $gen = TypeParser::parseGenericArgumentList($stream, $templates, $aliasNativeTypes, allowVariance: false);
                 self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
                 $useTags[] = '@use ' . $traitName . '<' . implode(', ', $gen['phpDocArgs']) . '>';
+                self::recordInheritedGenericArgTypes($gen['phpDocArgs'], $inheritedGenericArgTypes);
             }
 
             $stream->skipTrivia();
@@ -996,6 +1012,7 @@ final class Transpiler
     /**
      * @param array<string, true> $outerTemplates
      * @param array<string, string> $outerAliases
+     * @param array<string, true> $inheritedGenericArgTypes
      */
     private static function processFunctionOrMethod(
         TokenStream $stream,
@@ -1007,6 +1024,7 @@ final class Transpiler
         array $outerTemplates,
         array $outerAliases,
         string $nl,
+        array $inheritedGenericArgTypes = [],
     ): void {
         $stream->advance(); // `function`
         $stream->skipTrivia();
@@ -1020,6 +1038,7 @@ final class Transpiler
         if ($nameTok === null || ! TokenStream::isIdentifierLike($nameTok)) {
             return;
         }
+        $methodName = $nameTok->text;
         $stream->advance(); // function/method name
 
         /** @var list<string> $headerTags */
@@ -1036,9 +1055,15 @@ final class Transpiler
         // Pre-scan aliases declared inside this function/method body so its own params/return can lower them
         $fnAliases = self::prescanCallableBodyAliases($stream, $fnTemplates, $outerAliases);
 
+        // For non-constructor methods on classes with generic `extends`/`implements`, erase specialized
+        // parameter types to `mixed` natively (+ `@param` PHPDoc) so PHP's contravariant signature check passes.
+        $paramTemplates = ($isMethod && strtolower($methodName) !== '__construct' && $inheritedGenericArgTypes !== [])
+            ? [...$fnTemplates, ...$inheritedGenericArgTypes]
+            : $fnTemplates;
+
         $stream->skipTrivia();
         if ($stream->currentText() === '(') {
-            $paramTags = self::processParameterList($stream, $patches, $fnTemplates, $fnAliases, $nl);
+            $paramTags = self::processParameterList($stream, $patches, $paramTemplates, $fnAliases, $nl);
             foreach ($paramTags as $tag) {
                 $headerTags[] = $tag;
             }
@@ -1078,6 +1103,36 @@ final class Transpiler
         }
 
         DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, $headerTags);
+    }
+
+    /**
+     * Records type identifiers from `extends`/`implements`/`use` generic arguments so overriding
+     * method parameters erase them to `mixed` natively while preserving `@param` contracts.
+     *
+     * @param list<string> $phpDocArgs
+     * @param array<string, true> $inheritedGenericArgTypes
+     */
+    private static function recordInheritedGenericArgTypes(array $phpDocArgs, array &$inheritedGenericArgTypes): void
+    {
+        foreach ($phpDocArgs as $arg) {
+            $trimmed = ltrim($arg, "? \t");
+            $pos = strcspn($trimmed, "<{[|& \t");
+            $baseName = substr($trimmed, 0, $pos);
+            if ($baseName === '' || $baseName === '*') {
+                continue;
+            }
+
+            $inheritedGenericArgTypes[$baseName] = true;
+            $shortPos = strrpos($baseName, '\\');
+            if ($shortPos !== false) {
+                $inheritedGenericArgTypes[substr($baseName, $shortPos + 1)] = true;
+            }
+
+            [$loweredNative] = NativeTypeLowerer::lowerIdentifier($baseName);
+            if ($loweredNative !== 'mixed' && ! str_contains($loweredNative, '|') && ! str_contains($loweredNative, '&')) {
+                $inheritedGenericArgTypes[$loweredNative] = true;
+            }
+        }
     }
 
     /**

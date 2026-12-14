@@ -329,4 +329,308 @@ TPHP);
             removeIntegrationDir($tmpDir);
         }
     });
+
+    test('enforces nested >>/>>> generics, F-bounded polymorphism, mutually recursive generics, and late static binding with clone', function () {
+        $tmpDir = createIntegrationFixtureDir();
+        $ns = 'TphpFbound_' . bin2hex(random_bytes(3));
+
+        try {
+            $scriptFile = $tmpDir . '/fbounds_suite.tphp';
+            file_put_contents($scriptFile, <<<TPHP
+<?php
+
+namespace {$ns};
+
+use TypePHP\TypePHP;
+
+class Collection<T>
+{
+    public list<T> \$items = [];
+
+    public function add(T \$item): void
+    {
+        \$this->items[] = \$item;
+    }
+
+    public function first(): T
+    {
+        return \$this->items[0];
+    }
+}
+
+function acceptNestedInts(Collection<Collection<int>> \$matrix): Collection<Collection<int>>
+{
+    return \$matrix;
+}
+
+function acceptTripleInts(Collection<Collection<Collection<positive-int>>> \$cube): Collection<Collection<Collection<positive-int>>>
+{
+    return \$cube;
+}
+
+interface Comparable<T of Comparable<T>>
+{
+    public function compareTo(T \$other): int;
+}
+
+class User implements Comparable<User>
+{
+    public function __construct(public string \$name, public int \$score) {}
+
+    public function compareTo(User \$other): int
+    {
+        return \$this->score <=> \$other->score;
+    }
+}
+
+class Product implements Comparable<Product>
+{
+    public function __construct(public int \$price) {}
+
+    public function compareTo(Product \$other): int
+    {
+        return \$this->price <=> \$other->price;
+    }
+}
+
+class Imposter implements Comparable<User>
+{
+    public function compareTo(User \$other): int
+    {
+        return 0;
+    }
+}
+
+class Car {}
+
+class SortedBox<T of Comparable<T>>
+{
+    public list<T> \$items = [];
+
+    public function add(T \$item): void
+    {
+        \$this->items[] = \$item;
+    }
+}
+
+function pickMax<T of Comparable<T>>(T \$a, T \$b): T
+{
+    return \$a->compareTo(\$b) >= 0 ? \$a : \$b;
+}
+
+abstract class Node<N of Node<N, E>, E of Edge<N, E>>
+{
+    public list<E> \$edges = [];
+
+    public function connect(E \$edge): void
+    {
+        \$this->edges[] = \$edge;
+    }
+}
+
+abstract class Edge<N of Node<N, E>, E of Edge<N, E>>
+{
+    public function __construct(public N \$from, public N \$to) {}
+}
+
+class CityNode extends Node<CityNode, RoadEdge>
+{
+    public function __construct(public string \$name) {}
+}
+
+class RoadEdge extends Edge<CityNode, RoadEdge> {}
+
+class RouterNode extends Node<RouterNode, FiberEdge>
+{
+    public function __construct(public string \$ip) {}
+}
+
+class FiberEdge extends Edge<RouterNode, FiberEdge> {}
+
+class Graph<N of Node<N, E>, E of Edge<N, E>>
+{
+    public list<N> \$nodes = [];
+    public list<E> \$edges = [];
+
+    public function addNode(N \$node): void
+    {
+        \$this->nodes[] = \$node;
+    }
+
+    public function addEdge(E \$edge): void
+    {
+        \$this->edges[] = \$edge;
+    }
+}
+
+abstract class FluentEntity<T of FluentEntity<T>>
+{
+    public list<T> \$related = [];
+
+    public static function create(): static
+    {
+        return new static();
+    }
+
+    public function link(T \$peer): static
+    {
+        \$this->related[] = \$peer;
+
+        return \$this;
+    }
+
+    public function duplicate(): static
+    {
+        return clone \$this;
+    }
+}
+
+final class Order extends FluentEntity<Order> {}
+final class Invoice extends FluentEntity<Invoice> {}
+
+class SuiteRunner
+{
+    public static function runAssertions(): void
+    {
+        // 1a. Bitwise >> stays intact
+        if ((32 >> 2) !== 8) {
+            throw new \RuntimeException('Bitwise shift corrupted');
+        }
+
+        // 1b. Double nested Collection<Collection<int>>
+        \$inner = new Collection<int>();
+        \$inner->add(42);
+        \$outer = new Collection<Collection<int>>();
+        \$outer->add(\$inner);
+        \$returned = acceptNestedInts(\$outer);
+        if (TypePHP::getGenericType(\$returned) !== '{$ns}\\\\Collection<int>' || \$returned->first()->first() !== 42) {
+            throw new \RuntimeException('Unexpected nested generic type: ' . (string) TypePHP::getGenericType(\$returned));
+        }
+
+        // 1d. Triple nested Collection<Collection<Collection<positive-int>>>
+        \$l1 = new Collection<positive-int>();
+        \$l1->add(7);
+        \$l2 = new Collection<Collection<positive-int>>();
+        \$l2->add(\$l1);
+        \$l3 = new Collection<Collection<Collection<positive-int>>>();
+        \$l3->add(\$l2);
+        acceptTripleInts(\$l3);
+
+        // 2a & 2c. F-bound pickMax & SortedBox<User>
+        \$best = pickMax(new User('Alice', 10), new User('Bob', 25));
+        if (\$best->name !== 'Bob') {
+            throw new \RuntimeException('Unexpected winner');
+        }
+        \$box = new SortedBox<User>();
+        \$box->add(new User('Alice', 10));
+
+        // 3a. Mutually recursive CityNode <-> RoadEdge & Graph
+        \$manila = new CityNode('Manila');
+        \$cebu = new CityNode('Cebu');
+        \$road = new RoadEdge(\$manila, \$cebu);
+        \$manila->connect(\$road);
+        \$graph = new Graph<CityNode, RoadEdge>();
+        \$graph->addNode(\$manila);
+        \$graph->addEdge(\$road);
+
+        // 4a. FluentEntity static + clone
+        \$cloned = Order::create()->link(Order::create())->duplicate();
+        if (! (\$cloned instanceof Order)) {
+            throw new \RuntimeException('Expected Order');
+        }
+    }
+
+    public static function failNestedStringInIntMatrix(): void
+    {
+        \$outer = new Collection<Collection<int>>();
+        \$outer->add(new Collection<string>());
+    }
+
+    public static function failTripleNegativeInt(): void
+    {
+        \$l1 = new Collection<positive-int>();
+        \$l1->add(-5);
+    }
+
+    public static function failTripleMiddleInt(): void
+    {
+        \$l3 = new Collection<Collection<Collection<positive-int>>>();
+        \$l3->add(new Collection<Collection<int>>());
+    }
+
+    public static function failPickMaxMismatched(): void
+    {
+        pickMax(new User('Alice', 10), new Product(50));
+    }
+
+    public static function failSortedBoxWrongItem(): void
+    {
+        \$box = new SortedBox<User>();
+        \$box->add(new Product(10));
+    }
+
+    public static function failSortedBoxCar(): void
+    {
+        new SortedBox<Car>();
+    }
+
+    public static function failSortedBoxImposter(): void
+    {
+        new SortedBox<Imposter>();
+    }
+
+    public static function failForeignEdge(): void
+    {
+        \$manila = new CityNode('Manila');
+        \$manila->connect(new FiberEdge(new RouterNode('10.0.0.1'), new RouterNode('10.0.0.2')));
+    }
+
+    public static function failWrongTargetNode(): void
+    {
+        new RoadEdge(new CityNode('Manila'), new RouterNode('10.0.0.1'));
+    }
+
+    public static function failMismatchedGraphPair(): void
+    {
+        new Graph<CityNode, FiberEdge>();
+    }
+
+    public static function failClonedOrderLinkInvoice(): void
+    {
+        \$cloned = Order::create()->duplicate();
+        \$cloned->link(Invoice::create());
+    }
+}
+TPHP);
+
+            TypePHP::setConfig([
+                'include' => [$tmpDir . '/**'],
+                'cache' => false,
+            ]);
+            Lang::boot();
+
+            require_once $scriptFile;
+
+            /** @var class-string $suiteClass */
+            $suiteClass = $ns . '\\SuiteRunner';
+
+            // All valid cases pass
+            $suiteClass::runAssertions();
+
+            // All invalid cases throw TypePHP\Exception\TypeError
+            expect(static fn () => $suiteClass::failNestedStringInIntMatrix())->toThrow(TypePHPTypeError::class);
+            expect(static fn () => $suiteClass::failTripleNegativeInt())->toThrow(TypePHPTypeError::class);
+            expect(static fn () => $suiteClass::failTripleMiddleInt())->toThrow(TypePHPTypeError::class);
+            expect(static fn () => $suiteClass::failPickMaxMismatched())->toThrow(TypePHPTypeError::class);
+            expect(static fn () => $suiteClass::failSortedBoxWrongItem())->toThrow(TypePHPTypeError::class);
+            expect(static fn () => $suiteClass::failSortedBoxCar())->toThrow(TypePHPTypeError::class);
+            expect(static fn () => $suiteClass::failSortedBoxImposter())->toThrow(TypePHPTypeError::class);
+            expect(static fn () => $suiteClass::failForeignEdge())->toThrow(TypePHPTypeError::class);
+            expect(static fn () => $suiteClass::failWrongTargetNode())->toThrow(TypePHPTypeError::class);
+            expect(static fn () => $suiteClass::failMismatchedGraphPair())->toThrow(TypePHPTypeError::class);
+            expect(static fn () => $suiteClass::failClonedOrderLinkInvoice())->toThrow(TypePHPTypeError::class);
+        } finally {
+            removeIntegrationDir($tmpDir);
+        }
+    });
 });

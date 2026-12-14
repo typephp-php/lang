@@ -240,4 +240,41 @@ TPHP;
             ->toThrow(TranspileError::class, 'cannot be empty')
         ;
     });
+
+    test('erases specialized parameter types to mixed on classes with generic extends/implements to satisfy PHP contravariance while keeping constructor and return types native', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+interface Comparable<T of Comparable<T>>
+{
+    public function compareTo(T $other): int;
+}
+
+class User implements Comparable<User>
+{
+    public function __construct(public string $name, public User $friend) {}
+
+    public function compareTo(User $other): int
+    {
+        return 0;
+    }
+
+    public function selfUser(): User
+    {
+        return $this;
+    }
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/ComparableUser.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('/** @template T of Comparable<T> */ interface Comparable')
+            ->and($php)->toContain('/** @param T $other */ public function compareTo(mixed $other): int;')
+            ->and($php)->toContain('/** @implements Comparable<User> */ class User implements Comparable')
+            ->and($php)->toContain('public function __construct(public string $name, public User $friend) {}')
+            ->and($php)->toContain('/** @param User $other */ public function compareTo(mixed $other): int')
+            ->and($php)->toContain('public function selfUser(): User')
+        ;
+    });
 });
