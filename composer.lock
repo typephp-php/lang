@@ -116,12 +116,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/typephp-php/typephp.git",
-                "reference": "d238a5b6801ed04153be99225cbc03661da136e9"
+                "reference": "bb26fdcb7d36863f136c92374ff5cb4af13c3694"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/typephp-php/typephp/zipball/d238a5b6801ed04153be99225cbc03661da136e9",
-                "reference": "d238a5b6801ed04153be99225cbc03661da136e9",
+                "url": "https://api.github.com/repos/typephp-php/typephp/zipball/bb26fdcb7d36863f136c92374ff5cb4af13c3694",
+                "reference": "bb26fdcb7d36863f136c92374ff5cb4af13c3694",
                 "shasum": ""
             },
             "require": {
@@ -188,7 +188,7 @@
                     "type": "github"
                 }
             ],
-            "time": "2026-12-14T07:37:36+00:00"
+            "time": "2026-12-14T14:08:37+00:00"
         }
     ],
     "packages-dev": [
