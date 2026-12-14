@@ -2,22 +2,42 @@
 
 declare(strict_types=1);
 
-// namespace TypePHP\Lang;
+namespace TypePHP\Lang;
 
-// use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
-// use TypePHP\Lang\Internal\Transpiler\Transpiler;
-// use TypePHP\TypePHP;
+if (! \defined('TYPEPHP_LANG_BOOTED')) {
+    \define('TYPEPHP_LANG_BOOTED', true);
 
-// if (! \defined('TYPEPHP_LANG_BOOTED')) {
-//     \define('TYPEPHP_LANG_BOOTED', true);
+    $isTooling = false;
+    $argv = $_SERVER['argv'] ?? null;
+    if (\is_array($argv) && \count($argv) > 0) {
+        $candidate = $argv[0] ?? null;
+        if (\is_string($candidate)) {
+            $baseArg0 = strtolower(basename(str_replace('\\', '/', $candidate)));
+            if (\in_array($baseArg0, ['php', 'php.exe', 'php-cgi', 'php-fpm'], true) && isset($argv[1]) && \is_string($argv[1])) {
+                $candidate = $argv[1];
+            }
+            $rawBinary = strtolower(basename(str_replace('\\', '/', $candidate)));
+            $binary = preg_replace('/\.(phar|bat|exe|cmd)$/i', '', $rawBinary) ?? $rawBinary;
 
-//     TphpAutoloader::register();
+            $toolingBinaries = [
+                'phpstan' => true,
+                'psalm' => true,
+                'php-cs-fixer' => true,
+                'phpcs' => true,
+                'phpcbf' => true,
+                'pint' => true,
+                'rector' => true,
+                'mago' => true,
+                'composer' => true,
+                'deptrac' => true,
+                'phan' => true,
+                'paratest' => true,
+            ];
+            $isTooling = isset($toolingBinaries[$binary]);
+        }
+    }
 
-//     TypePHP::registerInternalPath(__DIR__);
-//     TypePHP::registerPreprocessor('tphp', Transpiler::transpile(...));
-//     TypePHP::registerClassLocator(TphpAutoloader::findFile(...));
-
-//     // Idempotent; guarantees Phase 1 runs on .tphp even when TYPEPHP_DISABLE=true
-//     // (while Phase 2 checks remain completely off when TypePHP is disabled).
-//     TypePHP::boot();
-// }
+    if (! $isTooling) {
+        Lang::boot();
+    }
+}

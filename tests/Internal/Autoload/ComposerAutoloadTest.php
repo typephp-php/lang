@@ -2,10 +2,137 @@
 
 declare(strict_types=1);
 
-namespace TypePHP\Lang\Tests\Internal\Autoload;
+use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
+use TypePHP\Lang\Internal\Autoload\ComposerAutoloadMap;
+use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
+use TypePHP\Lang\Lang;
 
-use PHPUnit\Framework\TestCase;
-
-class ComposerAutoloadTest extends TestCase
+function createTempAutoloadDir(): string
 {
+    $dir = sys_get_temp_dir() . '/tphp-autoload-test-' . bin2hex(random_bytes(4));
+    mkdir($dir, 0777, true);
+    $real = realpath($dir);
+
+    return str_replace('\\', '/', $real !== false ? $real : $dir);
 }
+
+function removeTempDirRecursive(string $dir): void
+{
+    if (! is_dir($dir)) {
+        return;
+    }
+
+    $iterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST,
+    );
+
+    foreach ($iterator as $item) {
+        if (! ($item instanceof SplFileInfo)) {
+            continue;
+        }
+        if ($item->isDir()) {
+            @rmdir($item->getPathname());
+        } else {
+            @unlink($item->getPathname());
+        }
+    }
+
+    @rmdir($dir);
+}
+
+describe('Composer Autoloading (PSR-4, ClassMapScanner, TphpAutoloader)', function () {
+    afterEach(function () {
+        Lang::reset();
+    });
+
+    test('ClassMapScanner indexes class, interface, trait, and enum while ignoring ::class and anonymous classes', function () {
+        $source = <<<'TPHP'
+<?php
+
+namespace Demo\Models;
+
+final readonly class Box<T>
+{
+    public function make(): object
+    {
+        $cls = Box::class;
+
+        return new class extends Box<int> {};
+    }
+}
+
+interface Repo<T> {}
+trait LogTrait<T> {}
+enum Status: string { case Active = 'active'; }
+TPHP;
+
+        $symbols = ClassMapScanner::extractDeclaredSymbols($source);
+
+        expect($symbols)->toBe([
+            'Demo\Models\Box',
+            'Demo\Models\Repo',
+            'Demo\Models\LogTrait',
+            'Demo\Models\Status',
+        ]);
+    });
+
+    test('resolves PSR-4 .tphp files and prefers side-by-side .php when present', function () {
+        $tmpDir = createTempAutoloadDir();
+
+        try {
+            mkdir($tmpDir . '/src/Sub', 0777, true);
+            file_put_contents($tmpDir . '/src/Sub/OnlyTphp.tphp', "<?php\nnamespace Acme\\Sub;\nclass OnlyTphp {}\n");
+            file_put_contents($tmpDir . '/src/Sub/Dual.tphp', "<?php\nnamespace Acme\\Sub;\nclass Dual {}\n");
+            file_put_contents($tmpDir . '/src/Sub/Dual.php', "<?php\nnamespace Acme\\Sub;\nclass Dual {}\n");
+
+            Lang::addPsr4('Acme\\', $tmpDir . '/src');
+
+            expect(Lang::findFile('Acme\\Sub\\OnlyTphp'))->toBe($tmpDir . '/src/Sub/OnlyTphp.tphp')
+                ->and(Lang::findFile('Acme\\Sub\\Dual'))->toBeNull()
+                ->and(Lang::findFile('Acme\\Sub\\Missing'))->toBeNull()
+            ;
+        } finally {
+            removeTempDirRecursive($tmpDir);
+        }
+    });
+
+    test('reads autoload.classmap and autoload-dev.classmap from composer.json and invalidates on mtime change', function () {
+        $tmpDir = createTempAutoloadDir();
+
+        try {
+            mkdir($tmpDir . '/legacy', 0777, true);
+            mkdir($tmpDir . '/dev-fixtures', 0777, true);
+
+            file_put_contents($tmpDir . '/composer.json', (string) json_encode([
+                'autoload' => [
+                    'classmap' => ['legacy'],
+                ],
+                'autoload-dev' => [
+                    'classmap' => ['dev-fixtures/DevHelper.tphp'],
+                ],
+            ]));
+
+            $legacyFile = $tmpDir . '/legacy/CustomNamedFile.tphp';
+            file_put_contents($legacyFile, "<?php\nnamespace Legacy;\nclass FirstClass<T> {}\n");
+
+            $devFile = $tmpDir . '/dev-fixtures/DevHelper.tphp';
+            file_put_contents($devFile, "<?php\nnamespace DevFixtures;\nclass DevHelper {}\n");
+
+            ComposerAutoloadMap::setProjectRoot($tmpDir);
+
+            expect(TphpAutoloader::findFile('Legacy\\FirstClass'))->toBe($legacyFile)
+                ->and(TphpAutoloader::findFile('DevFixtures\\DevHelper'))->toBe($devFile)
+                ->and(TphpAutoloader::findFile('Legacy\\SecondClass'))->toBeNull()
+            ;
+
+            // Modify file with newer mtime and verify cache invalidates
+            file_put_contents($legacyFile, "<?php\nnamespace Legacy;\nclass FirstClass<T> {}\nclass SecondClass {}\n");
+            @touch($legacyFile, time() + 5);
+
+            expect(TphpAutoloader::findFile('Legacy\\SecondClass'))->toBe($legacyFile);
+        } finally {
+            removeTempDirRecursive($tmpDir);
+        }
+    });
+});
