@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace TypePHP\Lang\Internal\Build;
 
 use FilesystemIterator;
+use InvalidArgumentException;
+use RecursiveCallbackFilterIterator;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
@@ -91,6 +93,8 @@ final class Builder
 
     /**
      * Removes generated `.php` artifacts without touching handwritten `.php` files.
+     *
+     * @throws InvalidArgumentException If isolated `$outDirOverride` / `out_dir` points at an unsafe directory
      */
     public static function clean(?string $outDirOverride = null): int
     {
@@ -101,6 +105,8 @@ final class Builder
         $removed = 0;
 
         if ($resolvedOutDir !== null) {
+            self::assertSafeCleanDir($resolvedOutDir, $projectRoot);
+
             if (! is_dir($resolvedOutDir)) {
                 return 0;
             }
@@ -151,42 +157,24 @@ final class Builder
         $paths = Config::getPaths();
         $excludes = Config::getExclude();
 
-        /** @var list<string> $scanRoots */
-        $scanRoots = [];
-        foreach ($paths as $pattern) {
-            $norm = str_replace('\\', '/', trim($pattern));
-            if ($norm === '') {
-                continue;
-            }
-            $isAbs = str_starts_with($norm, '/') || preg_match('#^[a-zA-Z]:/#', $norm) === 1;
-            $full = $isAbs ? $norm : ($root . '/' . ltrim($norm, '/'));
-            $prefix = str_contains($full, '*')
-                ? rtrim(explode('*', $full, 2)[0], '/')
-                : $full;
-
-            if ($prefix !== '' && (is_dir($prefix) || is_file($prefix))) {
-                $scanRoots[] = $prefix;
-            } elseif (is_dir($root)) {
-                $scanRoots[] = $root;
-            }
+        $scanRoots = self::resolveScanRoots($paths, $root);
+        if ($scanRoots === []) {
+            return [];
         }
 
-        if ($scanRoots === [] && is_dir($root)) {
-            $scanRoots[] = $root;
-        }
+        $canonicalOutDir = $resolvedOutDir !== null ? self::canonicalizePath($resolvedOutDir) : null;
 
         /** @var array<string, true> $seen */
         $seen = [];
         /** @var list<string> $matched */
         $matched = [];
 
-        foreach (array_unique($scanRoots) as $scanRoot) {
+        foreach ($scanRoots as $scanRoot) {
             if (is_file($scanRoot)) {
                 if (strtolower(pathinfo($scanRoot, PATHINFO_EXTENSION)) !== 'tphp') {
                     continue;
                 }
-                $real = realpath($scanRoot);
-                $normFile = str_replace('\\', '/', $real !== false ? $real : $scanRoot);
+                $normFile = self::canonicalizePath($scanRoot);
                 if (! isset($seen[$normFile]) && PathMatcher::isPathIncluded($normFile, $paths, $excludes, '', $root)) {
                     $seen[$normFile] = true;
                     $matched[] = $normFile;
@@ -199,22 +187,49 @@ final class Builder
                 continue;
             }
 
-            $iterator = new RecursiveIteratorIterator(
-                new RecursiveDirectoryIterator($scanRoot, FilesystemIterator::SKIP_DOTS),
+            $dirIterator = new RecursiveDirectoryIterator($scanRoot, FilesystemIterator::SKIP_DOTS);
+            $filterIterator = new RecursiveCallbackFilterIterator(
+                $dirIterator,
+                static function (mixed $current) use ($excludes, $root, $canonicalOutDir): bool {
+                    if (! ($current instanceof SplFileInfo)) {
+                        return false;
+                    }
+
+                    if (! $current->isDir()) {
+                        return strtolower($current->getExtension()) === 'tphp';
+                    }
+
+                    if ($current->getFilename() === '.git') {
+                        return false;
+                    }
+
+                    $real = $current->getRealPath();
+                    $normDir = str_replace('\\', '/', $real !== false ? $real : $current->getPathname());
+
+                    if ($canonicalOutDir !== null && ($normDir === $canonicalOutDir || str_starts_with($normDir, $canonicalOutDir . '/'))) {
+                        return false;
+                    }
+
+                    // 2-segment probe prunes only recursive subtree excludes (e.g. `vendor/**`), never shallow `dir/*.tphp`
+                    if ($excludes !== [] && ! PathMatcher::isPathIncluded($normDir . '/__tphp_probe__/__tphp_probe__', ['**'], $excludes, '', $root)) {
+                        return false;
+                    }
+
+                    return true;
+                },
             );
+
+            $iterator = new RecursiveIteratorIterator($filterIterator);
 
             foreach ($iterator as $fileInfo) {
                 if (! ($fileInfo instanceof SplFileInfo) || ! $fileInfo->isFile()) {
-                    continue;
-                }
-                if (strtolower($fileInfo->getExtension()) !== 'tphp') {
                     continue;
                 }
 
                 $real = $fileInfo->getRealPath();
                 $normFile = str_replace('\\', '/', $real !== false ? $real : $fileInfo->getPathname());
 
-                if ($resolvedOutDir !== null && str_starts_with($normFile, $resolvedOutDir . '/')) {
+                if ($canonicalOutDir !== null && str_starts_with($normFile, $canonicalOutDir . '/')) {
                     continue;
                 }
 
@@ -251,6 +266,84 @@ final class Builder
         return rtrim($resolvedOutDir, '/') . '/' . $rel . '.php';
     }
 
+    /**
+     * Resolves existing file or directory roots for configured `paths` globs without falling back
+     * to the project root when a concrete path prefix does not exist.
+     *
+     * @param list<string> $paths
+     *
+     * @return list<string>
+     */
+    private static function resolveScanRoots(array $paths, string $root): array
+    {
+        /** @var list<string> $scanRoots */
+        $scanRoots = [];
+
+        foreach ($paths as $pattern) {
+            $norm = str_replace('\\', '/', trim($pattern));
+            if ($norm === '') {
+                continue;
+            }
+
+            $full = self::isAbsolutePath($norm) ? $norm : ($root . '/' . ltrim($norm, '/'));
+
+            $starPos = strpos($full, '*');
+            if ($starPos === false) {
+                if (is_dir($full) || is_file($full)) {
+                    $scanRoots[] = self::canonicalizePath($full);
+                }
+
+                continue;
+            }
+
+            $beforeStar = substr($full, 0, $starPos);
+            $dirCandidate = str_ends_with($beforeStar, '/')
+                ? rtrim($beforeStar, '/')
+                : \dirname($beforeStar);
+
+            if ($dirCandidate === '') {
+                $dirCandidate = '/';
+            }
+
+            if (is_dir($dirCandidate)) {
+                $scanRoots[] = self::canonicalizePath($dirCandidate);
+            }
+        }
+
+        return array_values(array_unique($scanRoots));
+    }
+
+    /**
+     * Prevents isolated `clean()` from deleting handwritten `.php` files inside the filesystem root,
+     * project root, any parent directory of the project root, `vendor/`, or a configured source root.
+     *
+     * @throws InvalidArgumentException
+     */
+    private static function assertSafeCleanDir(string $resolvedOutDir, string $projectRoot): void
+    {
+        $cleanTarget = self::canonicalizePath($resolvedOutDir);
+        $normRoot = self::canonicalizePath($projectRoot);
+
+        if (self::isFilesystemRoot($cleanTarget)) {
+            throw new InvalidArgumentException("Refusing to clean unsafe output directory '{$resolvedOutDir}': cannot target filesystem root");
+        }
+
+        if ($cleanTarget === $normRoot || str_starts_with($normRoot . '/', $cleanTarget . '/')) {
+            throw new InvalidArgumentException("Refusing to clean unsafe output directory '{$resolvedOutDir}': cannot target project root or a parent directory");
+        }
+
+        $vendorDir = $normRoot . '/vendor';
+        if ($cleanTarget === $vendorDir || str_starts_with($cleanTarget . '/', $vendorDir . '/')) {
+            throw new InvalidArgumentException("Refusing to clean unsafe output directory '{$resolvedOutDir}': cannot target vendor/");
+        }
+
+        foreach (self::resolveScanRoots(Config::getPaths(), $normRoot) as $sourceRoot) {
+            if ($cleanTarget === $sourceRoot || str_starts_with($sourceRoot . '/', $cleanTarget . '/')) {
+                throw new InvalidArgumentException("Refusing to clean unsafe output directory '{$resolvedOutDir}': overlaps configured source directory '{$sourceRoot}'");
+            }
+        }
+    }
+
     private static function resolveOutDir(?string $outDir, string $projectRoot): ?string
     {
         if ($outDir === null || trim($outDir) === '') {
@@ -258,8 +351,48 @@ final class Builder
         }
 
         $norm = rtrim(str_replace('\\', '/', trim($outDir)), '/');
-        $isAbs = str_starts_with($norm, '/') || preg_match('#^[a-zA-Z]:/#', $norm) === 1;
 
-        return $isAbs ? $norm : (rtrim(str_replace('\\', '/', $projectRoot), '/') . '/' . ltrim($norm, '/'));
+        return self::isAbsolutePath($norm)
+            ? $norm
+            : (rtrim(str_replace('\\', '/', $projectRoot), '/') . '/' . ltrim($norm, '/'));
+    }
+
+    private static function isAbsolutePath(string $path): bool
+    {
+        if (str_starts_with($path, '/')) {
+            return true;
+        }
+
+        return \strlen($path) >= 3
+            && ctype_alpha($path[0])
+            && $path[1] === ':'
+            && $path[2] === '/';
+    }
+
+    private static function isFilesystemRoot(string $normalizedPath): bool
+    {
+        if ($normalizedPath === '' || $normalizedPath === '/') {
+            return true;
+        }
+
+        return \strlen($normalizedPath) >= 2
+            && \strlen($normalizedPath) <= 3
+            && ctype_alpha($normalizedPath[0])
+            && $normalizedPath[1] === ':'
+            && (\strlen($normalizedPath) === 2 || $normalizedPath[2] === '/');
+    }
+
+    private static function canonicalizePath(string $path): string
+    {
+        $real = realpath($path);
+        $norm = str_replace('\\', '/', $real !== false ? $real : $path);
+
+        if ($norm === '/') {
+            return '/';
+        }
+
+        $trimmed = rtrim($norm, '/');
+
+        return $trimmed !== '' ? $trimmed : '/';
     }
 }

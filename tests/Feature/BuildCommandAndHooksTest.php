@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use InvalidArgumentException;
 use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
@@ -187,5 +188,103 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
 
         fclose($outStream);
         fclose($errStream);
+    });
+
+    test('findSourceFiles skips non-existent path prefixes and prunes excluded directories without traversing them', function () {
+        $tmpDir = createTempBuildDir();
+        $lockedVendor = $tmpDir . '/vendor/locked';
+
+        try {
+            mkdir($tmpDir . '/src', 0777, true);
+            mkdir($lockedVendor, 0777, true);
+            file_put_contents($tmpDir . '/src/App.tphp', "<?php\nnamespace App;\nclass App {}\n");
+
+            $isNonRootUnix = \DIRECTORY_SEPARATOR !== '\\' && (! \function_exists('posix_geteuid') || posix_geteuid() !== 0);
+            if ($isNonRootUnix) {
+                chmod($lockedVendor, 0000);
+            }
+
+            Config::setProjectRoot($tmpDir);
+
+            // 1. Missing path prefix (`missing/**`) must NOT fall back to walking project root or vendor/
+            Lang::setConfig([
+                'paths' => ['missing/**'],
+                'exclude' => ['vendor/**'],
+            ]);
+            expect(Builder::findSourceFiles())->toBe([]);
+
+            // 2. Wildcard root pattern (`**/*.tphp`) must prune excluded `vendor/**` before opening it
+            Lang::setConfig([
+                'paths' => ['**/*.tphp'],
+                'exclude' => ['vendor/**'],
+            ]);
+            expect(Builder::findSourceFiles())->toBe([$tmpDir . '/src/App.tphp']);
+
+            // 3. Partial-name wildcard prefix (`src/Ap*.tphp`) still resolves parent dir `src/`
+            Lang::setConfig([
+                'paths' => ['src/Ap*.tphp'],
+                'exclude' => ['vendor/**'],
+            ]);
+            expect(Builder::findSourceFiles())->toBe([$tmpDir . '/src/App.tphp']);
+        } finally {
+            if (is_dir($lockedVendor)) {
+                @chmod($lockedVendor, 0777);
+            }
+            removeBuildDirRecursive($tmpDir);
+        }
+    });
+
+    test('clean refuses unsafe --out targets pointing at project root, parent dir, vendor, or source dir', function () {
+        $tmpDir = createTempBuildDir();
+        $projectDir = $tmpDir . '/project';
+
+        try {
+            mkdir($projectDir . '/src', 0777, true);
+            mkdir($projectDir . '/vendor/pkg', 0777, true);
+
+            $parentPhp = $tmpDir . '/outside.php';
+            $rootPhp = $projectDir . '/tphp.php';
+            $srcPhp = $projectDir . '/src/Handwritten.php';
+            $vendorPhp = $projectDir . '/vendor/pkg/Lib.php';
+
+            file_put_contents($parentPhp, "<?php\n// parent\n");
+            file_put_contents($rootPhp, "<?php\nreturn [];\n");
+            file_put_contents($srcPhp, "<?php\nclass Handwritten {}\n");
+            file_put_contents($vendorPhp, "<?php\nclass Lib {}\n");
+
+            Config::setProjectRoot($projectDir);
+            Lang::setConfig([
+                'paths' => ['src/**'],
+                'exclude' => ['vendor/**'],
+            ]);
+
+            foreach (['.', './', '..', 'vendor', 'vendor/pkg', 'src'] as $unsafeOut) {
+                expect(static fn () => Builder::clean($unsafeOut))
+                    ->toThrow(InvalidArgumentException::class, 'Refusing to clean unsafe output directory')
+                ;
+            }
+
+            $outStream = fopen('php://memory', 'r+');
+            $errStream = fopen('php://memory', 'r+');
+            /** @var resource $outStream */
+            /** @var resource $errStream */
+
+            $exitCode = CommandRunner::run(['clean', '--out=.'], $outStream, $errStream);
+            rewind($errStream);
+            $errOutput = (string) stream_get_contents($errStream);
+
+            expect($exitCode)->toBe(1)
+                ->and($errOutput)->toContain('Refusing to clean unsafe output directory')
+                ->and(is_file($parentPhp))->toBeTrue()
+                ->and(is_file($rootPhp))->toBeTrue()
+                ->and(is_file($srcPhp))->toBeTrue()
+                ->and(is_file($vendorPhp))->toBeTrue()
+            ;
+
+            fclose($outStream);
+            fclose($errStream);
+        } finally {
+            removeBuildDirRecursive($tmpDir);
+        }
     });
 });

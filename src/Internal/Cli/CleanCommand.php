@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Internal\Cli;
 
+use Throwable;
 use TypePHP\Internal\Cli\CliFormatter;
 use TypePHP\Lang\Internal\Build\Builder;
 
@@ -43,7 +44,17 @@ final class CleanCommand
             }
         }
 
-        $removed = Builder::clean($outDir);
+        try {
+            $removed = Builder::clean($outDir);
+        } catch (Throwable $e) {
+            fwrite($errorStream, "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Clean Error', 'bold') . "\n\n");
+            fwrite(
+                $errorStream,
+                '  ' . $c('✗', 'red') . ' ' . $e->getMessage() . "\n\n",
+            );
+
+            return 1;
+        }
 
         fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('Clean', 'bold') . "\n\n");
         fwrite(
