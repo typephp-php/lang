@@ -1,3 +1,4 @@
 /vendor/
 /index.tphp
 /build/
+/composer.lock

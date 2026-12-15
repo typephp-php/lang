@@ -101,4 +101,39 @@ describe('DocblockMerger', function () {
             ->and(substr_count($tagOut, "\n"))->toBe(substr_count($tagThenProse, "\n"))
         ;
     });
+
+    test('deduplicates @phpstan-import-type and @psalm-import-type by local alias name without dropping distinct aliases', function () {
+        $src = <<<'PHP'
+<?php
+
+/**
+ * @psalm-import-type UserRow from \App\UserRepository
+ * @psalm-import-type Money from \App\MoneyTypes as Cents
+ */
+class OrderService {}
+PHP;
+
+        $stream = TokenStream::fromSource($src);
+        while (! $stream->eof() && $stream->currentId() !== \T_CLASS) {
+            $stream->advance();
+        }
+        $tok = $stream->current();
+        expect($tok)->not()->toBeNull();
+        /** @var PhpToken $tok */
+        $existingDoc = $stream->findPrecedingDocblock($stream->index());
+
+        $patches = new PatchSet();
+        DocblockMerger::addDocblockPatch($patches, $tok->pos, $existingDoc, [
+            '@phpstan-import-type UserRow from UserRepository',
+            '@phpstan-import-type Money from MoneyTypes as Cents',
+            '@phpstan-import-type Money from MoneyTypes as Price',
+        ]);
+        $out = $patches->apply($src);
+
+        expect(substr_count($out, "\n"))->toBe(substr_count($src, "\n"))
+            ->and($out)->not()->toContain('@phpstan-import-type UserRow from UserRepository')
+            ->and($out)->not()->toContain('@phpstan-import-type Money from MoneyTypes as Cents')
+            ->and($out)->toContain('@phpstan-import-type Money from MoneyTypes as Price')
+        ;
+    });
 });
