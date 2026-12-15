@@ -29,8 +29,14 @@ use TypePHP\Lang\TranspileResult;
  *     source: ?string,
  *     inTypePosition: bool,
  *     typePrefix: string,
+ *     cursorOffset: int,
  *     virtualInsertOffset: ?int,
- *     virtualInsertLength: int
+ *     virtualInsertLength: int,
+ *     probeLine: ?int,
+ *     probeVersion: ?int,
+ *     realLine: int,
+ *     realPrefixStartCol: int,
+ *     realCursorCol: int
  * }
  *
  * @internal
@@ -67,6 +73,8 @@ final class ProxyServer
     private bool $shutdownRequested = false;
 
     private bool $exitRequested = false;
+
+    private bool $pullDiagnosticsActive = false;
 
     /**
      * @param callable(array<string, mixed>): void $sendToClient
@@ -176,6 +184,12 @@ final class ProxyServer
             return;
         }
 
+        if ($method === 'textDocument/diagnostic') {
+            $this->handleDiagnosticPull($msg, $id);
+
+            return;
+        }
+
         // Default pass-through with basic URI rewriting
         if ($id !== null) {
             $this->pendingRequests[$id] = self::emptyPending($method);
@@ -225,6 +239,7 @@ final class ProxyServer
 
         if (\array_key_exists('error', $msg)) {
             ($this->sendToClient)($msg);
+            $this->restoreAfterProbeIfCurrent($pending);
 
             return;
         }
@@ -239,6 +254,7 @@ final class ProxyServer
         if ($pending['method'] === 'textDocument/completion') {
             $msg['result'] = $this->transformCompletionResult($msg['result'] ?? null, $pending);
             ($this->sendToClient)($msg);
+            $this->restoreAfterProbeIfCurrent($pending);
 
             return;
         }
@@ -264,6 +280,13 @@ final class ProxyServer
 
         if ($pending['method'] === 'textDocument/documentSymbol') {
             $msg['result'] = $this->transformDocumentSymbols($msg['result'] ?? null, $pending['sourceMap']);
+            ($this->sendToClient)($msg);
+
+            return;
+        }
+
+        if ($pending['method'] === 'textDocument/diagnostic') {
+            $msg['result'] = $this->transformDiagnosticPullResult($msg['result'] ?? null, $pending);
             ($this->sendToClient)($msg);
 
             return;
@@ -637,54 +660,58 @@ final class ProxyServer
         $activeMap = $doc['result']->sourceMap;
         $usedVirtual = $prep['insertedLength'] > 0;
 
-        if ($usedVirtual) {
-            $virtualRes = Lang::transpileWithMap($prep['source'], $doc['realPath'], tolerant: true, lspMode: true);
-            $activeMap = $virtualRes->sourceMap;
+        if ($prep['inTypePosition']) {
+            $probeSource = $usedVirtual
+                ? CompletionEnricher::neutralizeLine($doc['source'], $line)
+                : $doc['source'];
+            $basePhp = $usedVirtual
+                ? Lang::transpileWithMap($probeSource, $doc['realPath'], tolerant: true, lspMode: true)->code
+                : $doc['result']->code;
 
-            // FIFO: send virtual closed `<...>` buffer, then completion, then restore real buffer
-            $virtualVer = $doc['upstreamVersion'] + 1;
-            $restoreVer = $doc['upstreamVersion'] + 2;
-            $doc['upstreamVersion'] = $restoreVer;
+            $probe = CompletionEnricher::buildTypeProbe($basePhp, $typePrefix);
+            $realPrefixStartPos = self::byteOffsetToUtf16Position(
+                $doc['source'],
+                max(0, $prep['cursorOffset'] - \strlen($typePrefix)),
+            );
+
+            $probeVer = $doc['upstreamVersion'] + 1;
+            $doc['upstreamVersion'] = $probeVer;
             $this->documents[$realUri] = $doc;
 
             ($this->sendToUpstream)([
                 'jsonrpc' => '2.0',
                 'method' => 'textDocument/didChange',
                 'params' => [
-                    'textDocument' => ['uri' => $doc['shadowUri'], 'version' => $virtualVer],
-                    'contentChanges' => [['text' => $virtualRes->code]],
+                    'textDocument' => ['uri' => $doc['shadowUri'], 'version' => $probeVer],
+                    'contentChanges' => [['text' => $probe['code']]],
                 ],
             ]);
 
-            $mappedPos = $activeMap->toGeneratedPosition($line, $char, utf16: true);
             $textDoc['uri'] = $doc['shadowUri'];
             $params['textDocument'] = $textDoc;
-            $params['position'] = ['line' => $mappedPos['line'], 'character' => $mappedPos['column']];
+            $params['position'] = ['line' => $probe['line'], 'character' => $probe['prefixEndCol']];
             $msg['params'] = $params;
 
             if ($id !== null) {
                 $this->pendingRequests[$id] = [
                     'method' => 'textDocument/completion',
                     'realUri' => $realUri,
-                    'sourceMap' => $activeMap,
+                    'sourceMap' => $doc['result']->sourceMap,
                     'source' => $doc['source'],
-                    'inTypePosition' => $prep['inTypePosition'],
+                    'inTypePosition' => true,
                     'typePrefix' => $typePrefix,
-                    'virtualInsertOffset' => $prep['cursorOffset'],
-                    'virtualInsertLength' => $prep['insertedLength'],
+                    'cursorOffset' => $prep['cursorOffset'],
+                    'virtualInsertOffset' => null,
+                    'virtualInsertLength' => 0,
+                    'probeLine' => $probe['line'],
+                    'probeVersion' => $probeVer,
+                    'realLine' => $line,
+                    'realPrefixStartCol' => $realPrefixStartPos['column'],
+                    'realCursorCol' => $char,
                 ];
             }
 
             ($this->sendToUpstream)($msg);
-
-            ($this->sendToUpstream)([
-                'jsonrpc' => '2.0',
-                'method' => 'textDocument/didChange',
-                'params' => [
-                    'textDocument' => ['uri' => $doc['shadowUri'], 'version' => $restoreVer],
-                    'contentChanges' => [['text' => $doc['result']->code]],
-                ],
-            ]);
 
             return;
         }
@@ -703,8 +730,14 @@ final class ProxyServer
                 'source' => $doc['source'],
                 'inTypePosition' => $prep['inTypePosition'],
                 'typePrefix' => $typePrefix,
+                'cursorOffset' => $prep['cursorOffset'],
                 'virtualInsertOffset' => null,
                 'virtualInsertLength' => 0,
+                'probeLine' => null,
+                'probeVersion' => null,
+                'realLine' => $line,
+                'realPrefixStartCol' => $char,
+                'realCursorCol' => $char,
             ];
         }
 
@@ -755,8 +788,14 @@ final class ProxyServer
                 'source' => $doc['source'],
                 'inTypePosition' => false,
                 'typePrefix' => '',
+                'cursorOffset' => 0,
                 'virtualInsertOffset' => null,
                 'virtualInsertLength' => 0,
+                'probeLine' => null,
+                'probeVersion' => null,
+                'realLine' => 0,
+                'realPrefixStartCol' => 0,
+                'realCursorCol' => 0,
             ];
         }
 
@@ -794,8 +833,14 @@ final class ProxyServer
                 'source' => $doc['source'],
                 'inTypePosition' => false,
                 'typePrefix' => '',
+                'cursorOffset' => 0,
                 'virtualInsertOffset' => null,
                 'virtualInsertLength' => 0,
+                'probeLine' => null,
+                'probeVersion' => null,
+                'realLine' => 0,
+                'realPrefixStartCol' => 0,
+                'realCursorCol' => 0,
             ];
         }
 
@@ -849,6 +894,10 @@ final class ProxyServer
 
     private function publishTphpDiagnostics(string $realUri, string $source, TranspileResult $result): void
     {
+        if ($this->pullDiagnosticsActive) {
+            return;
+        }
+
         ($this->sendToClient)([
             'jsonrpc' => '2.0',
             'method' => 'textDocument/publishDiagnostics',
@@ -893,6 +942,14 @@ final class ProxyServer
         $comp['triggerCharacters'] = $triggers;
         $caps['completionProvider'] = $comp;
 
+        if (isset($caps['diagnosticProvider'])) {
+            $this->pullDiagnosticsActive = true;
+            $caps['diagnosticProvider'] = [
+                'interFileDependencies' => false,
+                'workspaceDiagnostics' => false,
+            ];
+        }
+
         // Disable formatting & code actions so upstream never overwrites `.tphp` syntax
         $caps['documentFormattingProvider'] = false;
         $caps['documentRangeFormattingProvider'] = false;
@@ -903,6 +960,87 @@ final class ProxyServer
         $resArr['capabilities'] = $caps;
 
         return $resArr;
+    }
+
+    /**
+     * @param array<string, mixed> $msg
+     */
+    private function handleDiagnosticPull(array $msg, int|string|null $id): void
+    {
+        $this->pullDiagnosticsActive = true;
+
+        $params = self::asArray($msg['params'] ?? null);
+        $textDoc = self::asArray($params['textDocument'] ?? null);
+        $realUri = self::asString($textDoc['uri'] ?? null);
+
+        if ($params === null || $textDoc === null || $realUri === null || ! isset($this->documents[$realUri])) {
+            if ($id !== null) {
+                $this->pendingRequests[$id] = self::emptyPending('textDocument/diagnostic');
+            }
+            ($this->sendToUpstream)($msg);
+
+            return;
+        }
+
+        $doc = $this->documents[$realUri];
+        $textDoc['uri'] = $doc['shadowUri'];
+        $params['textDocument'] = $textDoc;
+        $msg['params'] = $params;
+
+        if ($id !== null) {
+            $this->pendingRequests[$id] = [
+                'method' => 'textDocument/diagnostic',
+                'realUri' => $realUri,
+                'sourceMap' => $doc['result']->sourceMap,
+                'source' => $doc['source'],
+                'inTypePosition' => false,
+                'typePrefix' => '',
+                'cursorOffset' => 0,
+                'virtualInsertOffset' => null,
+                'virtualInsertLength' => 0,
+                'probeLine' => null,
+                'probeVersion' => null,
+                'realLine' => 0,
+                'realPrefixStartCol' => 0,
+                'realCursorCol' => 0,
+            ];
+        }
+
+        ($this->sendToUpstream)($msg);
+    }
+
+    /**
+     * @param PendingRequest $pending
+     */
+    private function transformDiagnosticPullResult(mixed $result, array $pending): mixed
+    {
+        $realUri = $pending['realUri'];
+        if ($realUri === null || ! isset($this->documents[$realUri])) {
+            return $result;
+        }
+
+        $doc = $this->documents[$realUri];
+        $resArr = self::asArray($result);
+        $rawItems = $resArr !== null ? (self::asArray($resArr['items'] ?? null) ?? []) : [];
+
+        /** @var list<array<string, mixed>> $upstreamList */
+        $upstreamList = [];
+        foreach ($rawItems as $item) {
+            $itemArr = self::asArray($item);
+            if ($itemArr !== null) {
+                $upstreamList[] = $itemArr;
+            }
+        }
+
+        return [
+            'kind' => 'full',
+            'items' => DiagnosticFilter::merge(
+                $doc['result']->diagnostics,
+                $doc['source'],
+                $doc['result']->sourceMap,
+                $upstreamList,
+            ),
+        ];
     }
 
     /**
@@ -942,6 +1080,9 @@ final class ProxyServer
 
         foreach ($items as $item) {
             $label = self::asString($item['label'] ?? null);
+            if ($label === '__tphp_type_probe' || $label === '$__tphp') {
+                continue;
+            }
             if ($label !== null) {
                 $seenLabels[$label] = true;
             }
@@ -977,6 +1118,16 @@ final class ProxyServer
             $transformed[] = $item;
         }
 
+        if ($pending['inTypePosition'] && $pending['source'] !== null) {
+            foreach (CompletionEnricher::localTypeSymbolCompletions($pending['source'], $pending['cursorOffset'], $pending['typePrefix']) as $localItem) {
+                $localLabel = self::asString($localItem['label'] ?? null);
+                if ($localLabel !== null && ! isset($seenLabels[$localLabel])) {
+                    $transformed[] = $localItem;
+                    $seenLabels[$localLabel] = true;
+                }
+            }
+        }
+
         if ($pending['inTypePosition']) {
             foreach (CompletionEnricher::builtinTypeCompletionItems($pending['typePrefix']) as $builtinItem) {
                 $kwLabel = self::asString($builtinItem['label'] ?? null);
@@ -1008,6 +1159,18 @@ final class ProxyServer
         $range = self::asArray($textEdit['range'] ?? null);
         if ($range === null) {
             return null;
+        }
+
+        if ($pending['probeLine'] !== null) {
+            $start = self::asArray($range['start'] ?? null);
+            if (self::asInt($start['line'] ?? null) === $pending['probeLine']) {
+                $textEdit['range'] = [
+                    'start' => ['line' => $pending['realLine'], 'character' => $pending['realPrefixStartCol']],
+                    'end' => ['line' => $pending['realLine'], 'character' => $pending['realCursorCol']],
+                ];
+
+                return $textEdit;
+            }
         }
 
         $mappedRange = self::mapRangeToSource($range, $map);
@@ -1234,6 +1397,36 @@ final class ProxyServer
     }
 
     /**
+     * @param PendingRequest $pending
+     */
+    private function restoreAfterProbeIfCurrent(array $pending): void
+    {
+        $realUri = $pending['realUri'];
+        $probeVer = $pending['probeVersion'];
+        if ($realUri === null || $probeVer === null || ! isset($this->documents[$realUri])) {
+            return;
+        }
+
+        $doc = $this->documents[$realUri];
+        if ($doc['upstreamVersion'] !== $probeVer) {
+            return;
+        }
+
+        $restoreVer = $doc['upstreamVersion'] + 1;
+        $doc['upstreamVersion'] = $restoreVer;
+        $this->documents[$realUri] = $doc;
+
+        ($this->sendToUpstream)([
+            'jsonrpc' => '2.0',
+            'method' => 'textDocument/didChange',
+            'params' => [
+                'textDocument' => ['uri' => $doc['shadowUri'], 'version' => $restoreVer],
+                'contentChanges' => [['text' => $doc['result']->code]],
+            ],
+        ]);
+    }
+
+    /**
      * @return PendingRequest
      */
     private static function emptyPending(string $method): array
@@ -1245,8 +1438,14 @@ final class ProxyServer
             'source' => null,
             'inTypePosition' => false,
             'typePrefix' => '',
+            'cursorOffset' => 0,
             'virtualInsertOffset' => null,
             'virtualInsertLength' => 0,
+            'probeLine' => null,
+            'probeVersion' => null,
+            'realLine' => 0,
+            'realPrefixStartCol' => 0,
+            'realCursorCol' => 0,
         ];
     }
 

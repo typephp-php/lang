@@ -161,14 +161,27 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 'code' => 'unused_import',
                 'message' => 'Unused import',
             ],
+            // Upstream undefined variable warning (MUST pass through as yellow severity 2)
+            [
+                'range' => [
+                    'start' => ['line' => $genReturnLine, 'character' => 11],
+                    'end' => ['line' => $genReturnLine, 'character' => 16],
+                ],
+                'severity' => 2,
+                'code' => 'undefined_variable',
+                'message' => 'Undefined variable $missingVar',
+            ],
         ];
 
         $merged = DiagnosticFilter::merge($res->diagnostics, $tphp, $res->sourceMap, $upstream);
 
-        expect($merged)->toHaveCount(1)
+        expect($merged)->toHaveCount(2)
             ->and($merged[0]['source'])->toBe('tphp-php-syntax')
             ->and($merged[0]['message'])->toBe('Expected `;`')
             ->and($merged[0]['range']['start']['line'])->toBe(4)
+            ->and($merged[1]['severity'])->toBe(2)
+            ->and($merged[1]['source'])->toBe('tphp-php')
+            ->and($merged[1]['code'])->toBe('undefined_variable')
         ;
     });
 
@@ -265,11 +278,10 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 ],
             ]);
 
-            expect($upstreamInbox)->toHaveCount(3)
+            expect($upstreamInbox)->toHaveCount(2)
                 ->and($upstreamInbox[0]['method'])->toBe('textDocument/didChange')
-                ->and($upstreamInbox[0]['params']['contentChanges'][0]['text'])->toContain('/** @var Box<Do> */ new Box')
+                ->and($upstreamInbox[0]['params']['contentChanges'][0]['text'])->toContain('function __tphp_type_probe(Do $__tphp): void {}')
                 ->and($upstreamInbox[1]['method'])->toBe('textDocument/completion')
-                ->and($upstreamInbox[2]['method'])->toBe('textDocument/didChange')
             ;
 
             // Simulate upstream returning `Dog` completion item; proxy merges `.tphp` keywords & remaps textEdit
@@ -291,6 +303,10 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                     ],
                 ],
             ]);
+
+            expect($upstreamInbox)->toHaveCount(3)
+                ->and($upstreamInbox[2]['method'])->toBe('textDocument/didChange')
+            ;
 
             $compResponse = end($clientInbox);
             expect($compResponse['id'])->toBe(2)

@@ -98,11 +98,48 @@ final class BackendLocator
      */
     private static function splitCommand(string $cmd): array
     {
-        $parts = preg_split('/\s+/', $cmd);
-        if (! \is_array($parts) || $parts === []) {
-            return [$cmd];
+        /** @var list<string> $parts */
+        $parts = [];
+        $len = \strlen($cmd);
+        $current = '';
+        $inQuote = null;
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $cmd[$i];
+
+            if ($inQuote !== null) {
+                if ($ch === $inQuote) {
+                    $inQuote = null;
+
+                    continue;
+                }
+                $current .= $ch;
+
+                continue;
+            }
+
+            if ($ch === '\'' || $ch === '"') {
+                $inQuote = $ch;
+
+                continue;
+            }
+
+            if ($ch === ' ' || $ch === "\t" || $ch === "\r" || $ch === "\n") {
+                if ($current !== '') {
+                    $parts[] = $current;
+                    $current = '';
+                }
+
+                continue;
+            }
+
+            $current .= $ch;
         }
 
-        return array_values(array_filter($parts, static fn (string $p): bool => $p !== ''));
+        if ($current !== '') {
+            $parts[] = $current;
+        }
+
+        return $parts !== [] ? $parts : [$cmd];
     }
 }

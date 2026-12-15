@@ -5,11 +5,16 @@ declare(strict_types=1);
 namespace TypePHP\Lang\Internal\Lsp;
 
 use TypePHP\Lang\Exception\TranspileError;
+use TypePHP\Lang\Internal\Transpiler\NativeTypeLowerer;
 use TypePHP\Lang\SourceMap;
 
 /**
- * Merges `.tphp` structural diagnostics (`TranspileError`) with syntax-only PHP parse errors
- * from the upstream PHP LSP while dropping all upstream type-inference/semantic diagnostics.
+ * Merges `.tphp` structural diagnostics (`TranspileError`) with syntax-only PHP parse errors (red)
+ * and undefined symbol checks (variables, classes, functions, methods/properties — yellow) from the
+ * upstream PHP LSP while dropping all upstream type-inference diagnostics.
+ *
+ * Magic methods (`__get`, `__set`, `__call`, `__callStatic`) and `@property`/`@method` annotations
+ * are respected natively by `phpantom_lsp`.
  *
  * @internal
  */
@@ -21,6 +26,48 @@ final class DiagnosticFilter
         'parse_error' => true,
         'parse-error' => true,
         'syntax' => true,
+    ];
+
+    private const ALLOWED_UNDEFINED_SYMBOL_CODES = [
+        'undefined_variable' => true,
+        'undefined-variable' => true,
+        'unknown_variable' => true,
+        'unknown-variable' => true,
+        'unknown_class' => true,
+        'unknown-class' => true,
+        'undefined_class' => true,
+        'undefined-class' => true,
+        'unknown_function' => true,
+        'unknown-function' => true,
+        'undefined_function' => true,
+        'undefined-function' => true,
+        'unknown_member' => true,
+        'unknown-member' => true,
+        'undefined_member' => true,
+        'undefined-member' => true,
+        'unknown_method' => true,
+        'unknown-method' => true,
+        'undefined_method' => true,
+        'undefined-method' => true,
+        'unknown_property' => true,
+        'unknown-property' => true,
+        'undefined_property' => true,
+        'undefined-property' => true,
+    ];
+
+    private const EXTRA_TPHP_KEYWORDS = [
+        'truthy' => true,
+        'falsy' => true,
+        'falsey' => true,
+        'new' => true,
+    ];
+
+    private const SYMBOL_INTRO_WORDS = [
+        'class' => true,
+        'interface' => true,
+        'trait' => true,
+        'enum' => true,
+        'type' => true,
     ];
 
     /**
@@ -48,7 +95,7 @@ final class DiagnosticFilter
                     'start' => ['line' => $lineIdx, 'character' => $startCol],
                     'end' => ['line' => $lineIdx, 'character' => $endCol],
                 ],
-                'severity' => 1, // Error
+                'severity' => 1, // Error (red)
                 'source' => 'tphp',
                 'code' => 'tphp_syntax_error',
                 'message' => $error->getMessage(),
@@ -59,8 +106,9 @@ final class DiagnosticFilter
     }
 
     /**
-     * Filters upstream LSP diagnostics down to pure PHP syntax/parse errors only, remaps
-     * their ranges back into `.tphp` UTF-16 coordinates, and merges them with `.tphp` errors.
+     * Filters upstream LSP diagnostics down to pure PHP syntax errors (red) and undefined
+     * symbols (variables, classes, functions, methods/properties — yellow), remaps their ranges
+     * back into `.tphp` UTF-16 coordinates, and merges them with `.tphp` structural errors.
      *
      * @param list<TranspileError> $tphpErrors
      * @param list<array<string, mixed>> $upstreamDiagnostics
@@ -75,16 +123,19 @@ final class DiagnosticFilter
     ): array {
         $merged = self::fromTranspileErrors($tphpErrors, $source);
 
-        /** @var array<int, true> $tphpErrorLines */
-        $tphpErrorLines = [];
-        foreach ($merged as $diag) {
-            if (\is_array($diag['range'] ?? null) && \is_array($diag['range']['start'] ?? null) && \is_int($diag['range']['start']['line'] ?? null)) {
-                $tphpErrorLines[$diag['range']['start']['line']] = true;
-            }
+        // Suppress cascade PHP parser noise while `.tphp` has active structural errors
+        if ($tphpErrors !== []) {
+            return $merged;
         }
 
         foreach ($upstreamDiagnostics as $diag) {
-            if (! self::isSyntaxOnlyDiagnostic($diag)) {
+            $kind = self::classifyUpstreamDiagnostic($diag);
+            if ($kind === null) {
+                continue;
+            }
+
+            $message = \is_string($diag['message'] ?? null) ? $diag['message'] : '';
+            if (self::isSyntheticOrTphpKeywordFalsePositive($kind, $message)) {
                 continue;
             }
 
@@ -93,18 +144,25 @@ final class DiagnosticFilter
                 continue;
             }
 
-            $mappedLine = $mappedRange['start']['line'];
-            if (isset($tphpErrorLines[$mappedLine])) {
+            if ($kind === 'undefined_symbol') {
+                $code = \is_string($diag['code'] ?? null) ? $diag['code'] : 'undefined_symbol';
+                $merged[] = [
+                    'range' => $mappedRange,
+                    'severity' => 2, // Warning (yellow squiggly)
+                    'source' => 'tphp-php',
+                    'code' => $code,
+                    'message' => $message !== '' ? $message : 'Undefined symbol',
+                ];
+
                 continue;
             }
 
-            $message = \is_string($diag['message'] ?? null) ? $diag['message'] : 'PHP syntax error';
             $merged[] = [
                 'range' => $mappedRange,
-                'severity' => 1,
+                'severity' => 1, // Error (red squiggly)
                 'source' => 'tphp-php-syntax',
                 'code' => 'syntax_error',
-                'message' => $message,
+                'message' => $message !== '' ? $message : 'PHP syntax error',
             ];
         }
 
@@ -113,38 +171,135 @@ final class DiagnosticFilter
 
     /**
      * @param array<string, mixed> $diag
+     *
+     * @return 'syntax'|'undefined_symbol'|null
      */
-    public static function isSyntaxOnlyDiagnostic(array $diag): bool
+    public static function classifyUpstreamDiagnostic(array $diag): ?string
     {
-        $severity = $diag['severity'] ?? 1;
-        if (\is_int($severity) && $severity !== 1) {
-            return false;
+        $code = $diag['code'] ?? null;
+        $lowerCode = \is_string($code) ? strtolower($code) : null;
+        $message = $diag['message'] ?? null;
+        $lowerMsg = \is_string($message) ? strtolower($message) : '';
+
+        if (
+            ($lowerCode !== null && isset(self::ALLOWED_UNDEFINED_SYMBOL_CODES[$lowerCode]))
+            || str_contains($lowerMsg, 'undefined variable')
+        ) {
+            return 'undefined_symbol';
         }
 
-        $code = $diag['code'] ?? null;
-        if (\is_string($code) && isset(self::ALLOWED_UPSTREAM_SYNTAX_CODES[strtolower($code)])) {
-            return true;
+        $severity = $diag['severity'] ?? 1;
+        if (\is_int($severity) && $severity !== 1) {
+            return null;
+        }
+
+        if ($lowerCode !== null && isset(self::ALLOWED_UPSTREAM_SYNTAX_CODES[$lowerCode])) {
+            return 'syntax';
         }
 
         $source = $diag['source'] ?? null;
         if (\is_string($source) && (stripos($source, 'syntax') !== false || stripos($source, 'parser') !== false)) {
+            return 'syntax';
+        }
+
+        if ($code === null && $lowerMsg !== '') {
+            if (
+                str_contains($lowerMsg, 'syntax error')
+                || str_contains($lowerMsg, 'parse error')
+                || str_contains($lowerMsg, 'unexpected token')
+                || str_contains($lowerMsg, 'unexpected end of file')
+                || str_contains($lowerMsg, 'expected `;`')
+                || str_contains($lowerMsg, "expected ';'")
+            ) {
+                return 'syntax';
+            }
+        }
+
+        return null;
+    }
+
+    private static function isSyntheticOrTphpKeywordFalsePositive(string $kind, string $message): bool
+    {
+        if (str_contains($message, '$__tphp') || str_contains($message, '__tphp_type_probe')) {
             return true;
         }
 
-        // Fallback for parsers that report syntax errors without a `code` field
-        $message = $diag['message'] ?? null;
-        if ($code === null && \is_string($message)) {
-            $lower = strtolower($message);
+        if ($kind !== 'undefined_symbol') {
+            return false;
+        }
 
-            return str_contains($lower, 'syntax error')
-                || str_contains($lower, 'parse error')
-                || str_contains($lower, 'unexpected token')
-                || str_contains($lower, 'unexpected end of file')
-                || str_contains($lower, 'expected `;`')
-                || str_contains($lower, 'expected \';\'');
+        foreach (self::extractMentionedTypeSymbols($message) as $symbol) {
+            $clean = ltrim($symbol, '\\');
+            $lower = strtolower($clean);
+            if ($clean !== '' && (NativeTypeLowerer::isKnownHyphenatedType($clean) || isset(self::EXTRA_TPHP_KEYWORDS[$lower]))) {
+                return true;
+            }
         }
 
         return false;
+    }
+
+    /**
+     * Extracts quoted (`'foo'` / `` `foo` ``) or keyword-introduced (`Class Foo`, `Type foo`)
+     * symbol names from an upstream diagnostic message without regex.
+     *
+     * @return list<string>
+     */
+    private static function extractMentionedTypeSymbols(string $message): array
+    {
+        /** @var list<string> $symbols */
+        $symbols = [];
+        $len = \strlen($message);
+
+        // 1. Extract `'symbol'` and `` `symbol` `` spans
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $message[$i];
+            if ($ch !== '\'' && $ch !== '`') {
+                continue;
+            }
+            $end = strpos($message, $ch, $i + 1);
+            if ($end === false) {
+                break;
+            }
+            $candidate = substr($message, $i + 1, $end - $i - 1);
+            if ($candidate !== '' && self::isTypeSymbolChars($candidate)) {
+                $symbols[] = $candidate;
+            }
+            $i = $end;
+        }
+
+        // 2. Extract word immediately following `Class` / `Interface` / `Trait` / `Enum` / `Type`
+        $words = explode(' ', str_replace(["\t", "\r", "\n"], ' ', $message));
+        $wordCount = \count($words);
+        for ($i = 0; $i < $wordCount - 1; $i++) {
+            $lower = strtolower(trim($words[$i], ".,:;()'\"`"));
+            if (! isset(self::SYMBOL_INTRO_WORDS[$lower])) {
+                continue;
+            }
+            $next = trim($words[$i + 1], ".,:;()'\"`");
+            if ($next !== '' && self::isTypeSymbolChars($next)) {
+                $symbols[] = $next;
+            }
+        }
+
+        return $symbols;
+    }
+
+    private static function isTypeSymbolChars(string $text): bool
+    {
+        $len = \strlen($text);
+        if ($len === 0) {
+            return false;
+        }
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $text[$i];
+            if (! (ctype_alnum($ch) || $ch === '_' || $ch === '\\' || $ch === '-')) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

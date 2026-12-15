@@ -113,7 +113,7 @@ final class JsonRpcTransport
 
     private static function parseContentLength(string $headerBlock): ?int
     {
-        foreach (preg_split('/\r?\n/', $headerBlock) ?: [] as $line) {
+        foreach (explode("\n", str_replace("\r\n", "\n", $headerBlock)) as $line) {
             if (stripos($line, 'Content-Length:') === 0) {
                 $val = trim(substr($line, 15));
                 if (ctype_digit($val)) {

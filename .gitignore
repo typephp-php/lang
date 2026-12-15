@@ -4,3 +4,4 @@
 /composer.lock
 /.idea/
 /.vscode/
+/editors/textmate/node_modules/

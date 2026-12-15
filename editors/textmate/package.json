@@ -1,8 +1,8 @@
 {
   "name": "typephp-lang",
   "displayName": "TypePHP (.tphp)",
-  "description": "Syntax highlighting and language configuration for TypePHP (.tphp) files.",
-  "version": "0.1.0",
+  "description": "Syntax highlighting, structural linting, and LSP autocompletion (including generics) for TypePHP (.tphp) files.",
+  "version": "0.1.1",
   "publisher": "typephp",
   "license": "MIT",
   "engines": {
@@ -11,6 +11,17 @@
   "categories": [
     "Programming Languages"
   ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onLanguage:tphp",
+    "onCommand:typephp.restartServer"
+  ],
+  "main": "./extension.js",
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
   "contributes": {
     "languages": [
       {
@@ -36,6 +47,47 @@
         "scopeName": "text.html.tphp",
         "path": "./syntaxes/tphp.tmLanguage.json"
       }
-    ]
+    ],
+    "commands": [
+      {
+        "command": "typephp.restartServer",
+        "title": "TypePHP: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "TypePHP",
+      "properties": {
+        "typephp.lsp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable the TypePHP (.tphp) language server."
+        },
+        "typephp.lsp.phpPath": {
+          "type": "string",
+          "default": "php",
+          "description": "Path to the PHP 8.2+ executable used to run `tphp lsp`."
+        },
+        "typephp.lsp.tphpPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional explicit path to the `tphp` CLI script. When empty, searches `<workspace>/bin/tphp`, `<workspace>/vendor/bin/tphp`, `~/.local/bin/tphp`, and PATH."
+        },
+        "typephp.lsp.backendPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional explicit path to the upstream PHP LSP binary (e.g. `phpantom_lsp`). Passed via `--backend=...`."
+        },
+        "typephp.lsp.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Traces communication between VS Code and the TypePHP language server."
+        }
+      }
+    }
   }
 }

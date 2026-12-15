@@ -1951,6 +1951,11 @@ final class Transpiler
                 throw new TranspileError('Unclosed generic template declaration `<...>`', $stream->sourceFile(), $openLine);
             }
 
+            $currAbort = $stream->current();
+            if ($currAbort !== null && (TokenStream::isOpenBrace($currAbort) || $currAbort->text === ';')) {
+                throw new TranspileError('Unclosed generic template declaration `<...>`', $stream->sourceFile(), $openLine);
+            }
+
             throw new TranspileError('Expected `,` or `>` in template declaration', $stream->sourceFile(), $stream->currentLine());
         }
 

@@ -58,6 +58,8 @@ final class LspCommand
             return 1;
         }
 
+        @ini_set('display_errors', '0');
+
         return ProxyServer::runStdio($backendCommand, $shadowDir);
     }
 }

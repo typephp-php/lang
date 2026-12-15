@@ -177,6 +177,76 @@ TPHP;
 
             expect($defUri)->toBe(UriMapper::pathToUri($projectRoot . '/tests/Fixtures/Generics/Box.tphp'));
 
+            // 4b. Typing `$box = new Box<D|` completes `Dog` via the type probe
+            $boxProbeSource = str_replace("\$box = new Box<Dog>(new Dog('Rex'));", '$box = new Box<D', $runnerSource);
+
+            JsonRpcTransport::write($pipes[0], [
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didChange',
+                'params' => [
+                    'textDocument' => ['uri' => $runnerUri, 'version' => 2],
+                    'contentChanges' => [['text' => $boxProbeSource]],
+                ],
+            ]);
+
+            JsonRpcTransport::write($pipes[0], [
+                'jsonrpc' => '2.0',
+                'id' => 5,
+                'method' => 'textDocument/completion',
+                'params' => [
+                    'textDocument' => ['uri' => $runnerUri],
+                    'position' => ['line' => 8, 'character' => 24],
+                ],
+            ]);
+
+            $boxCompRes = lspIntegrationReadUntil($pipes[1], $transport, static fn (array $m): bool => ($m['id'] ?? null) === 5);
+            expect($boxCompRes)->not()->toBeNull();
+
+            $boxRawItems = $boxCompRes['result']['items'] ?? $boxCompRes['result'] ?? [];
+            $boxLabels = \is_array($boxRawItems) ? array_column($boxRawItems, 'label') : [];
+            expect($boxLabels)->toContain('Dog');
+
+            // Restore the original Runner buffer
+            JsonRpcTransport::write($pipes[0], [
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didChange',
+                'params' => [
+                    'textDocument' => ['uri' => $runnerUri, 'version' => 3],
+                    'contentChanges' => [['text' => $runnerSource]],
+                ],
+            ]);
+
+            // 4c. Undefined variable surfaces as a yellow warning (severity 2) via pull diagnostics
+            $undefSource = str_replace('return $box->get()->name;', "\$missingVar;\n        return \$box->get()->name;", $runnerSource);
+
+            JsonRpcTransport::write($pipes[0], [
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didChange',
+                'params' => [
+                    'textDocument' => ['uri' => $runnerUri, 'version' => 4],
+                    'contentChanges' => [['text' => $undefSource]],
+                ],
+            ]);
+
+            JsonRpcTransport::write($pipes[0], [
+                'jsonrpc' => '2.0',
+                'id' => 6,
+                'method' => 'textDocument/diagnostic',
+                'params' => [
+                    'textDocument' => ['uri' => $runnerUri],
+                ],
+            ]);
+
+            $diagRes = lspIntegrationReadUntil($pipes[1], $transport, static fn (array $m): bool => ($m['id'] ?? null) === 6);
+            expect($diagRes)->not()->toBeNull();
+
+            $diagItems = $diagRes['result']['items'] ?? [];
+            $diagCodes = \is_array($diagItems) ? array_column($diagItems, 'code') : [];
+            $diagSeverities = \is_array($diagItems) ? array_column($diagItems, 'severity') : [];
+            expect($diagCodes)->toContain('unknown_variable')
+                ->and($diagSeverities)->toContain(2)
+            ;
+
             // 5. Clean shutdown
             JsonRpcTransport::write($pipes[0], ['jsonrpc' => '2.0', 'id' => 4, 'method' => 'shutdown', 'params' => null]);
             lspIntegrationReadUntil($pipes[1], $transport, static fn (array $m): bool => ($m['id'] ?? null) === 4, 2.0);
