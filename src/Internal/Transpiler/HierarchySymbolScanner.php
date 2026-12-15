@@ -16,6 +16,14 @@ use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
  * same-file declarations, loaded Reflection symbols, and disk `.tphp`/`.php` files (without autoloading)
  * so multi-level overrides stay compatible with PHP 8.2–8.4+ variance rules.
  *
+ * @phpstan-type ClassMeta array{
+ *     parents: list<string>,
+ *     methods: array<string, list<bool>>,
+ *     invariantProps: array<string, 'untyped'|'mixed'>,
+ *     inheritedGenericArgs: array<string, true>
+ * }
+ * @phpstan-type FileClassMap array<string, ClassMeta>
+ *
  * @internal
  */
 final class HierarchySymbolScanner
@@ -39,7 +47,7 @@ final class HierarchySymbolScanner
     ];
 
     /**
-     * @var array<string, array{mtime: int, classes: array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}>}>
+     * @var array<string, array{mtime: int, classes: FileClassMap}>
      */
     private static array $diskFileCache = [];
 
@@ -53,7 +61,7 @@ final class HierarchySymbolScanner
      * that are `mixed` or untyped in any ancestor, along with any unresolved inherited generic arg types.
      *
      * @param list<string> $directParents
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * @param FileClassMap $fileClasses
      *
      * @return array{erasedIndices: array<int, true>, hasUnresolvedAncestor: bool, fallbackGenericArgs: array<string, true>}
      */
@@ -113,21 +121,25 @@ final class HierarchySymbolScanner
     }
 
     /**
-     * Returns true if any ancestor class/interface/trait declares `$propName` as an invariant
-     * `mixed`/untyped property (either unhooked or with a `set` hook).
+     * Returns `'untyped'` if any ancestor declares `$propName` without a native type,
+     * `'mixed'` if any ancestor declares `$propName` as an invariant `mixed`/template property
+     * (static, unhooked instance, or PHP 8.4 hooked with `set`), or `null` otherwise.
      *
      * @param list<string> $directParents
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * @param FileClassMap $fileClasses
+     *
+     * @return 'untyped'|'mixed'|null
      */
-    public static function isPropertyInvariantMixed(
+    public static function resolvePropertyInvariance(
         array $directParents,
         string $propName,
         array $fileClasses,
-    ): bool {
+    ): ?string {
         if ($directParents === []) {
-            return false;
+            return null;
         }
 
+        $foundMixed = false;
         /** @var array<string, true> $visited */
         $visited = [];
         $queue = $directParents;
@@ -146,8 +158,12 @@ final class HierarchySymbolScanner
                 continue;
             }
 
-            if (isset($meta['invariantMixedProps'][$propName])) {
-                return true;
+            $propKind = $meta['invariantProps'][$propName] ?? null;
+            if ($propKind === 'untyped') {
+                return 'untyped';
+            }
+            if ($propKind === 'mixed') {
+                $foundMixed = true;
             }
 
             foreach ($meta['parents'] as $grandParent) {
@@ -155,7 +171,24 @@ final class HierarchySymbolScanner
             }
         }
 
-        return false;
+        return $foundMixed ? 'mixed' : null;
+    }
+
+    /**
+     * Pre-scans all classlike declarations in an already-tokenized stream without mutating
+     * the stream position (enables same-file forward-declared inheritance resolution).
+     *
+     * @return FileClassMap
+     */
+    public static function extractClassesFromStream(TokenStream $stream): array
+    {
+        $cp = $stream->checkpoint();
+
+        try {
+            return self::scanClassesFromStream($stream);
+        } finally {
+            $stream->rollback($cp);
+        }
     }
 
     /**
@@ -370,9 +403,9 @@ final class HierarchySymbolScanner
     }
 
     /**
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * @param FileClassMap $fileClasses
      *
-     * @return array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}|null
+     * @return ClassMeta|null
      */
     private static function resolveClassMeta(string $fqcn, array $fileClasses): ?array
     {
@@ -403,7 +436,7 @@ final class HierarchySymbolScanner
     }
 
     /**
-     * @return array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}|null
+     * @return ClassMeta|null
      */
     private static function inspectLoadedReflection(string $fqcn): ?array
     {
@@ -442,35 +475,38 @@ final class HierarchySymbolScanner
             $methods[strtolower($method->getName())] = $paramFlags;
         }
 
-        /** @var array<string, true> $invariantMixedProps */
-        $invariantMixedProps = [];
+        /** @var array<string, 'untyped'|'mixed'> $invariantProps */
+        $invariantProps = [];
         foreach ($ref->getProperties() as $prop) {
-            if ($prop->isStatic() || $prop->getDeclaringClass()->getName() !== $ref->getName()) {
+            if ($prop->getDeclaringClass()->getName() !== $ref->getName()) {
                 continue;
             }
             $pType = $prop->getType();
-            $isMixedOrUntyped = $pType === null
-                || ($pType instanceof ReflectionNamedType && $pType->getName() === 'mixed');
-            if (! $isMixedOrUntyped) {
+            if ($pType === null) {
+                $invariantProps[$prop->getName()] = 'untyped';
+
+                continue;
+            }
+            if (! ($pType instanceof ReflectionNamedType && $pType->getName() === 'mixed')) {
                 continue;
             }
 
             $isGetOnly = false;
-            if (\PHP_VERSION_ID >= 80400 && method_exists($prop, 'getHooks')) {
+            if (! $prop->isStatic() && \PHP_VERSION_ID >= 80400 && method_exists($prop, 'getHooks')) {
                 /** @var array<string, mixed> $hooks */
                 $hooks = $prop->getHooks();
                 $isGetOnly = $hooks !== [] && ! isset($hooks['set']);
             }
 
             if (! $isGetOnly) {
-                $invariantMixedProps[$prop->getName()] = true;
+                $invariantProps[$prop->getName()] = 'mixed';
             }
         }
 
         return [
             'parents' => $parents,
             'methods' => $methods,
-            'invariantMixedProps' => $invariantMixedProps,
+            'invariantProps' => $invariantProps,
             'inheritedGenericArgs' => [],
         ];
     }
@@ -495,7 +531,7 @@ final class HierarchySymbolScanner
     }
 
     /**
-     * @return array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}>
+     * @return FileClassMap
      */
     private static function scanDiskFile(string $filePath): array
     {
@@ -517,7 +553,7 @@ final class HierarchySymbolScanner
             return [];
         }
 
-        $classes = self::extractClassesFromSource($source, $normPath);
+        $classes = self::scanClassesFromStream(TokenStream::fromSource($source, $normPath));
         self::$diskFileCache[$normPath] = [
             'mtime' => $mtimeInt,
             'classes' => $classes,
@@ -527,15 +563,14 @@ final class HierarchySymbolScanner
     }
 
     /**
-     * Lightweight token scan of an external `.tphp`/`.php` file extracting class/interface/trait
-     * inheritance links, method parameter `mixed`/untyped flags, and invariant `mixed` properties.
+     * Lightweight token scan extracting class/interface/trait/enum inheritance links,
+     * method parameter `mixed`/untyped flags, and invariant `untyped`/`mixed` properties.
      *
-     * @return array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}>
+     * @return FileClassMap
      */
-    private static function extractClassesFromSource(string $source, string $filePath): array
+    private static function scanClassesFromStream(TokenStream $stream): array
     {
-        $stream = TokenStream::fromSource($source, $filePath);
-        /** @var array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $classes */
+        /** @var FileClassMap $classes */
         $classes = [];
 
         $namespace = '';
@@ -659,17 +694,17 @@ final class HierarchySymbolScanner
 
                 /** @var array<string, list<bool>> $methods */
                 $methods = [];
-                /** @var array<string, true> $invariantMixedProps */
-                $invariantMixedProps = [];
+                /** @var array<string, 'untyped'|'mixed'> $invariantProps */
+                $invariantProps = [];
                 $openBrace = $stream->current();
                 if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
-                    self::scanClassBodySignatures($stream, $namespace, $useImports, $classTemplates, $parents, $methods, $invariantMixedProps);
+                    self::scanClassBodySignatures($stream, $namespace, $useImports, $classTemplates, $parents, $methods, $invariantProps);
                 }
 
                 $classes[$lowerFqcn] = [
                     'parents' => $parents,
                     'methods' => $methods,
-                    'invariantMixedProps' => $invariantMixedProps,
+                    'invariantProps' => $invariantProps,
                     'inheritedGenericArgs' => $inheritedGenericArgs,
                 ];
 
@@ -687,7 +722,7 @@ final class HierarchySymbolScanner
      * @param array<string, true> $classTemplates
      * @param list<string> $parents
      * @param array<string, list<bool>> $methods
-     * @param array<string, true> $invariantMixedProps
+     * @param array<string, 'untyped'|'mixed'> $invariantProps
      */
     private static function scanClassBodySignatures(
         TokenStream $stream,
@@ -696,7 +731,7 @@ final class HierarchySymbolScanner
         array $classTemplates,
         array &$parents,
         array &$methods,
-        array &$invariantMixedProps,
+        array &$invariantProps,
     ): void {
         $stream->advance(); // `{`
         $depth = 1;
@@ -760,14 +795,10 @@ final class HierarchySymbolScanner
             }
 
             if ($depth === 1 && self::isClassMemberModifier($tok) && $stream->rawPeek(1)?->text !== '-') {
-                $isStatic = false;
                 while (true) {
                     $mTok = $stream->current();
                     if ($mTok === null || ! self::isClassMemberModifier($mTok) || $stream->rawPeek(1)?->text === '-') {
                         break;
-                    }
-                    if ($mTok->id === \T_STATIC) {
-                        $isStatic = true;
                     }
                     $stream->advance();
                     $stream->skipTrivia();
@@ -783,7 +814,11 @@ final class HierarchySymbolScanner
                 }
 
                 if ($afterMods->id === \T_FUNCTION) {
+                    $beforeIdx = $stream->index();
                     self::parseMethodSignatureIntoMap($stream, $classTemplates, $methods);
+                    if ($stream->index() === $beforeIdx) {
+                        $stream->advance();
+                    }
 
                     continue;
                 }
@@ -799,8 +834,12 @@ final class HierarchySymbolScanner
                     continue;
                 }
 
-                if (! $isStatic && ! isset(self::CLASSLIKE_IDS[$afterMods->id])) {
-                    self::parsePropertySignatureIntoMap($stream, $classTemplates, $invariantMixedProps);
+                if (! isset(self::CLASSLIKE_IDS[$afterMods->id])) {
+                    $beforeIdx = $stream->index();
+                    self::parsePropertySignatureIntoMap($stream, $classTemplates, $invariantProps);
+                    if ($stream->index() === $beforeIdx) {
+                        $stream->advance();
+                    }
 
                     continue;
                 }
@@ -809,7 +848,11 @@ final class HierarchySymbolScanner
             }
 
             if ($depth === 1 && $tok->id === \T_FUNCTION) {
+                $beforeIdx = $stream->index();
                 self::parseMethodSignatureIntoMap($stream, $classTemplates, $methods);
+                if ($stream->index() === $beforeIdx) {
+                    $stream->advance();
+                }
 
                 continue;
             }
@@ -854,12 +897,12 @@ final class HierarchySymbolScanner
 
     /**
      * @param array<string, true> $classTemplates
-     * @param array<string, true> $invariantMixedProps
+     * @param array<string, 'untyped'|'mixed'> $invariantProps
      */
     private static function parsePropertySignatureIntoMap(
         TokenStream $stream,
         array $classTemplates,
-        array &$invariantMixedProps,
+        array &$invariantProps,
     ): void {
         $propType = null;
         $curr = $stream->current();
@@ -931,10 +974,13 @@ final class HierarchySymbolScanner
             $stream->advance();
         }
 
-        $isMixedOrUntyped = $propType === null || $propType->nativePhpType === 'mixed';
-        if ($isMixedOrUntyped && (! $hasHooks || $hasSet)) {
+        if ($propType === null) {
             foreach ($propNames as $pName) {
-                $invariantMixedProps[$pName] = true;
+                $invariantProps[$pName] = 'untyped';
+            }
+        } elseif ($propType->nativePhpType === 'mixed' && (! $hasHooks || $hasSet)) {
+            foreach ($propNames as $pName) {
+                $invariantProps[$pName] = 'mixed';
             }
         }
     }

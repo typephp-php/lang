@@ -33,7 +33,8 @@ final class ShimInstaller
     }
 
     /**
-     * Installs the `tphp` shim into all suitable user-writable PATH directories.
+     * Idempotently installs the `tphp` shim into suitable user-writable PATH directories
+     * without mutating shell rc files or project `vendor/bin/` files.
      *
      * @return list<string> Installed shim file paths
      */
@@ -49,14 +50,11 @@ final class ShimInstaller
         }
 
         $normalizedBin = str_replace('\\', '/', $realBin);
-        @chmod($realBin, 0755);
-
-        $repoRoot = \dirname($normalizedBin, 2);
-        $localVendorBinShim = $repoRoot . '/vendor/bin/tphp';
-        if (is_file($repoRoot . '/bin/tphp') && is_file($localVendorBinShim) && ! is_link($localVendorBinShim)) {
-            @unlink($localVendorBinShim);
+        if (\DIRECTORY_SEPARATOR !== '\\' && ! is_executable($realBin)) {
+            @chmod($realBin, 0755);
         }
 
+        $repoRoot = \dirname($normalizedBin, 2);
         $isWindows = \DIRECTORY_SEPARATOR === '\\';
         $targetDirs = self::resolveCandidateBinDirs($isWindows, $repoRoot);
         /** @var list<string> $installed */
@@ -75,25 +73,44 @@ final class ShimInstaller
 
             $unixTarget = rtrim(str_replace('\\', '/', $dir), '/') . '/tphp';
             if ($unixTarget !== $normalizedBin) {
-                if (@file_put_contents($unixTarget, $unixShim) !== false) {
-                    @chmod($unixTarget, 0755);
+                if (self::writeIdempotent($unixTarget, $unixShim, executable: ! $isWindows)) {
                     $installed[] = $unixTarget;
                 }
             }
 
             if ($isWindows) {
                 $batTarget = rtrim(str_replace('\\', '/', $dir), '/') . '/tphp.bat';
-                if (@file_put_contents($batTarget, $windowsBat) !== false) {
+                if (self::writeIdempotent($batTarget, $windowsBat, executable: false)) {
                     $installed[] = $batTarget;
                 }
             }
         }
 
-        if (! $isWindows) {
-            self::ensureUnixLocalBinInShellRc();
+        return $installed;
+    }
+
+    /**
+     * Writes `$contents` to `$target` only if the file is missing or differs from `$contents`.
+     */
+    private static function writeIdempotent(string $target, string $contents, bool $executable): bool
+    {
+        if (is_file($target) && @file_get_contents($target) === $contents) {
+            if ($executable && ! is_executable($target)) {
+                @chmod($target, 0755);
+            }
+
+            return true;
         }
 
-        return $installed;
+        if (@file_put_contents($target, $contents) === false) {
+            return false;
+        }
+
+        if ($executable) {
+            @chmod($target, 0755);
+        }
+
+        return true;
     }
 
     /**
@@ -216,40 +233,5 @@ PHP;
     private static function buildWindowsBatShim(): string
     {
         return "@ECHO OFF\r\nphp \"%~dp0tphp\" %*\r\n";
-    }
-
-    private static function ensureUnixLocalBinInShellRc(): void
-    {
-        if (
-            filter_var(getenv('TPHP_NO_SHIM'), \FILTER_VALIDATE_BOOLEAN)
-            || filter_var(getenv('CI'), \FILTER_VALIDATE_BOOLEAN)
-        ) {
-            return;
-        }
-
-        $home = getenv('HOME');
-        if (! \is_string($home) || $home === '') {
-            return;
-        }
-
-        $normHome = rtrim(str_replace('\\', '/', $home), '/');
-        $localBin = $normHome . '/.local/bin';
-        $pathEnv = (string) getenv('PATH');
-
-        if (str_contains($pathEnv, $localBin)) {
-            return;
-        }
-
-        $exportLine = 'export PATH="$HOME/.local/bin:$PATH"';
-        foreach (['.bashrc', '.zshrc'] as $rcName) {
-            $rcFile = $normHome . '/' . $rcName;
-            if (! is_file($rcFile) || ! is_writable($rcFile)) {
-                continue;
-            }
-            $contents = @file_get_contents($rcFile);
-            if ($contents !== false && ! str_contains($contents, '.local/bin')) {
-                @file_put_contents($rcFile, rtrim($contents, "\r\n") . "\n\n# Added by TypePHP Lang (tphp)\n" . $exportLine . "\n");
-            }
-        }
     }
 }

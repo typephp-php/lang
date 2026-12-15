@@ -6,7 +6,7 @@ namespace TypePHP\Lang;
 
 /**
  * Bidirectional byte-offset and 0-based LSP (line, column) mapper between `.tphp` source
- * and transpiled PHP output.
+ * and transpiled PHP output, supporting both UTF-8 byte columns and UTF-16 LSP code units.
  */
 final class SourceMap
 {
@@ -28,8 +28,8 @@ final class SourceMap
      * @param list<array{srcStart: int, srcEnd: int, genStart: int, genEnd: int}> $segments
      */
     private function __construct(
-        string $source,
-        string $generated,
+        private readonly string $source,
+        private readonly string $generated,
         private readonly array $segments,
     ) {
         $this->sourceLength = \strlen($source);
@@ -138,12 +138,12 @@ final class SourceMap
      *
      * @return array{line: int, column: int}
      */
-    public function toGeneratedPosition(int $line, int $column): array
+    public function toGeneratedPosition(int $line, int $column, bool $utf16 = false): array
     {
-        $srcOffset = self::positionToOffset($this->sourceLineStarts, $this->sourceLength, $line, $column);
+        $srcOffset = self::positionToOffset($this->source, $this->sourceLineStarts, $this->sourceLength, $line, $column, $utf16);
         $genOffset = $this->toGeneratedOffset($srcOffset);
 
-        return self::offsetToPosition($this->generatedLineStarts, $genOffset);
+        return self::offsetToPosition($this->generated, $this->generatedLineStarts, $genOffset, $utf16);
     }
 
     /**
@@ -151,12 +151,12 @@ final class SourceMap
      *
      * @return array{line: int, column: int}
      */
-    public function toSourcePosition(int $line, int $column): array
+    public function toSourcePosition(int $line, int $column, bool $utf16 = false): array
     {
-        $genOffset = self::positionToOffset($this->generatedLineStarts, $this->generatedLength, $line, $column);
+        $genOffset = self::positionToOffset($this->generated, $this->generatedLineStarts, $this->generatedLength, $line, $column, $utf16);
         $srcOffset = $this->toSourceOffset($genOffset);
 
-        return self::offsetToPosition($this->sourceLineStarts, $srcOffset);
+        return self::offsetToPosition($this->source, $this->sourceLineStarts, $srcOffset, $utf16);
     }
 
     /**
@@ -179,8 +179,14 @@ final class SourceMap
     /**
      * @param list<int> $lineStarts
      */
-    private static function positionToOffset(array $lineStarts, int $totalLength, int $line, int $column): int
-    {
+    private static function positionToOffset(
+        string $text,
+        array $lineStarts,
+        int $totalLength,
+        int $line,
+        int $column,
+        bool $utf16,
+    ): int {
         $lineCount = \count($lineStarts);
         if ($line < 0) {
             return 0;
@@ -193,7 +199,49 @@ final class SourceMap
         $nextLineStart = $line + 1 < $lineCount ? $lineStarts[$line + 1] : $totalLength;
         $clampedCol = max(0, $column);
 
-        return min($lineStart + $clampedCol, $nextLineStart);
+        if (! $utf16) {
+            return min($lineStart + $clampedCol, $nextLineStart);
+        }
+
+        $lineEnd = $nextLineStart;
+        if ($lineEnd > $lineStart && $text[$lineEnd - 1] === "\n") {
+            $lineEnd--;
+        }
+        if ($lineEnd > $lineStart && $text[$lineEnd - 1] === "\r") {
+            $lineEnd--;
+        }
+
+        $pos = $lineStart;
+        $units = 0;
+
+        while ($pos < $lineEnd && $units < $clampedCol) {
+            $byte = \ord($text[$pos]);
+            if ($byte < 0x80) {
+                $charBytes = 1;
+                $charUnits = 1;
+            } elseif (($byte & 0xE0) === 0xC0) {
+                $charBytes = 2;
+                $charUnits = 1;
+            } elseif (($byte & 0xF0) === 0xE0) {
+                $charBytes = 3;
+                $charUnits = 1;
+            } elseif (($byte & 0xF8) === 0xF0) {
+                $charBytes = 4;
+                $charUnits = 2;
+            } else {
+                $charBytes = 1;
+                $charUnits = 1;
+            }
+
+            if ($units + $charUnits > $clampedCol) {
+                break;
+            }
+
+            $pos = min($lineEnd, $pos + $charBytes);
+            $units += $charUnits;
+        }
+
+        return $pos;
     }
 
     /**
@@ -201,8 +249,12 @@ final class SourceMap
      *
      * @return array{line: int, column: int}
      */
-    private static function offsetToPosition(array $lineStarts, int $offset): array
-    {
+    private static function offsetToPosition(
+        string $text,
+        array $lineStarts,
+        int $offset,
+        bool $utf16,
+    ): array {
         $low = 0;
         $high = \count($lineStarts) - 1;
 
@@ -215,9 +267,41 @@ final class SourceMap
             }
         }
 
+        $lineStart = $lineStarts[$low];
+
+        if (! $utf16) {
+            return [
+                'line' => $low,
+                'column' => max(0, $offset - $lineStart),
+            ];
+        }
+
+        $pos = $lineStart;
+        $units = 0;
+
+        while ($pos < $offset) {
+            $byte = \ord($text[$pos]);
+            if ($byte < 0x80) {
+                $pos += 1;
+                $units += 1;
+            } elseif (($byte & 0xE0) === 0xC0) {
+                $pos += 2;
+                $units += 1;
+            } elseif (($byte & 0xF0) === 0xE0) {
+                $pos += 3;
+                $units += 1;
+            } elseif (($byte & 0xF8) === 0xF0) {
+                $pos += 4;
+                $units += 2;
+            } else {
+                $pos += 1;
+                $units += 1;
+            }
+        }
+
         return [
             'line' => $low,
-            'column' => max(0, $offset - $lineStarts[$low]),
+            'column' => $units,
         ];
     }
 }

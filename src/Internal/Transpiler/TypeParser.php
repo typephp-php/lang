@@ -531,13 +531,13 @@ final class TypeParser
             $stream->advance(); // consume `=>`
             $stream->skipTrivia();
 
-            $returnType = self::parsePrimary($stream, $templates, $aliasNativeTypes, false, true, $deferUnknownError, $deferredError);
+            $returnType = self::parseUnion($stream, $templates, $aliasNativeTypes, false, true, $deferUnknownError, $deferredError);
             if ($returnType === null) {
                 throw new TranspileError('Expected return type after `=>`', $stream->sourceFile(), $stream->currentLine());
             }
 
             return [
-                'phpDoc' => 'Closure(' . $innerName . '): ' . $returnType['phpDoc'],
+                'phpDoc' => 'Closure(' . $innerName . '): ' . self::formatArrowReturnPhpDoc($returnType['phpDoc']),
                 'native' => '\Closure',
                 'isRich' => true,
                 'endOffset' => $returnType['endOffset'],
@@ -883,13 +883,13 @@ final class TypeParser
         $stream->advance(); // consume `=>`
         $stream->skipTrivia();
 
-        $returnType = self::parsePrimary($stream, $templates, $aliasNativeTypes, false, true, $deferUnknownError, $deferredError);
+        $returnType = self::parseUnion($stream, $templates, $aliasNativeTypes, false, true, $deferUnknownError, $deferredError);
         if ($returnType === null) {
             throw new TranspileError('Expected return type after `=>`', $stream->sourceFile(), $stream->currentLine());
         }
 
         return [
-            'phpDoc' => 'Closure(' . implode(', ', $params['params']) . '): ' . $returnType['phpDoc'],
+            'phpDoc' => 'Closure(' . implode(', ', $params['params']) . '): ' . self::formatArrowReturnPhpDoc($returnType['phpDoc']),
             'native' => '\Closure',
             'isRich' => true,
             'endOffset' => $returnType['endOffset'],
@@ -1402,5 +1402,56 @@ final class TypeParser
             : "Unknown type '{$name}'";
 
         return new TranspileError($message, $file, $line);
+    }
+
+    private static function formatArrowReturnPhpDoc(string $returnPhpDoc): string
+    {
+        $len = \strlen($returnPhpDoc);
+        $paren = 0;
+        $brace = 0;
+        $bracket = 0;
+        $angle = 0;
+        $inQuote = null;
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $returnPhpDoc[$i];
+
+            if ($inQuote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i++;
+
+                    continue;
+                }
+                if ($ch === $inQuote) {
+                    $inQuote = null;
+                }
+
+                continue;
+            }
+
+            if ($ch === '\'' || $ch === '"') {
+                $inQuote = $ch;
+            } elseif ($ch === '(') {
+                $paren++;
+            } elseif ($ch === ')' && $paren > 0) {
+                $paren--;
+            } elseif ($ch === '{') {
+                $brace++;
+            } elseif ($ch === '}' && $brace > 0) {
+                $brace--;
+            } elseif ($ch === '[') {
+                $bracket++;
+            } elseif ($ch === ']' && $bracket > 0) {
+                $bracket--;
+            } elseif ($ch === '<') {
+                $angle++;
+            } elseif ($ch === '>' && $angle > 0) {
+                $angle--;
+            } elseif (($ch === '|' || $ch === '&') && $paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                return '(' . $returnPhpDoc . ')';
+            }
+        }
+
+        return $returnPhpDoc;
     }
 }

@@ -144,7 +144,15 @@ final class ComposerAutoloadMap
         foreach (self::collectClassMapPaths() as $scanTarget) {
             $scanned = ClassMapScanner::scanPath($scanTarget);
             if (isset($scanned[$lowerFqcn])) {
-                return $scanned[$lowerFqcn];
+                $tphpFile = $scanned[$lowerFqcn];
+                if (str_ends_with(strtolower($tphpFile), '.tphp')) {
+                    $siblingPhp = substr($tphpFile, 0, -5) . '.php';
+                    if (is_file($siblingPhp)) {
+                        return null;
+                    }
+                }
+
+                return $tphpFile;
             }
         }
 

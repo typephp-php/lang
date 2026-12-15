@@ -13,7 +13,7 @@ use TypePHP\Lang\TranspileResult;
  * Structural Phase 1 transpiler converting .tphp source into valid PHP 8.2+ with squished PHPDocs
  * and exact 1-to-1 line preservation.
  *
- * @phpstan-type FileClassMap array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}>
+ * @phpstan-type FileClassMap array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}>
  *
  * @internal
  */
@@ -35,6 +35,24 @@ final class Transpiler
         \T_INTERFACE => true,
         \T_TRAIT => true,
         \T_ENUM => true,
+    ];
+
+    private const CAST_TOKENS = [
+        \T_INT_CAST => true,
+        \T_STRING_CAST => true,
+        \T_BOOL_CAST => true,
+        \T_DOUBLE_CAST => true,
+        \T_ARRAY_CAST => true,
+        \T_OBJECT_CAST => true,
+        \T_UNSET_CAST => true,
+    ];
+
+    private const CONTROL_PAREN_TOKENS = [
+        \T_IF => true,
+        \T_ELSEIF => true,
+        \T_WHILE => true,
+        \T_FOR => true,
+        \T_FOREACH => true,
     ];
 
     private const DISALLOWED_LOCAL_TYPE_STARTERS = [
@@ -126,8 +144,8 @@ final class Transpiler
         $namespace = '';
         /** @var array<string, string> $useImports */
         $useImports = [];
-        /** @var array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses */
-        $fileClasses = [];
+        /** @var array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses */
+        $fileClasses = HierarchySymbolScanner::extractClassesFromStream($stream);
 
         self::scanBlock(
             stream: $stream,
@@ -183,7 +201,7 @@ final class Transpiler
             /** @var array<string, string> $useImports */
             $useImports = [];
             /** @var FileClassMap $fileClasses */
-            $fileClasses = [];
+            $fileClasses = HierarchySymbolScanner::extractClassesFromStream($stream);
 
             self::scanBlock(
                 stream: $stream,
@@ -220,10 +238,10 @@ final class Transpiler
      * @param list<string> $enclosingHeaderTags
      * @param array<string, true> $inheritedGenericArgTypes
      * @param array<string, string> $useImports
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses
      * @param list<string> $classParents
      * @param array<string, list<bool>> $classMethodMap
-     * @param array<string, true> $classPropMap
+     * @param array<string, 'untyped'|'mixed'> $classPropMap
      * @param bool $hasThisScope
      */
     private static function scanBlock(
@@ -246,6 +264,8 @@ final class Transpiler
         $nl = self::detectNewline($stream);
         $atStatementStart = true;
         $expectingCaseColon = false;
+        $expectingControlParen = false;
+        $controlParenDepth = 0;
         $pendingAttrStartIdx = null;
         $pendingAttrStartOffset = null;
 
@@ -334,6 +354,63 @@ final class Transpiler
                 $atStatementStart = true;
 
                 continue;
+            }
+
+            if ($atStatementStart && ($tok->id === \T_ELSE || $tok->id === \T_DO)) {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($tok->id === \T_ELSE && $stream->currentText() === ':') {
+                    $stream->advance();
+                }
+                $atStatementStart = true;
+
+                continue;
+            }
+
+            if ($atStatementStart && isset(self::CONTROL_PAREN_TOKENS[$tok->id])) {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+                $expectingControlParen = true;
+                $stream->advance();
+                $atStatementStart = false;
+
+                continue;
+            }
+
+            if ($expectingControlParen) {
+                $expectingControlParen = false;
+                if ($tok->text === '(') {
+                    $controlParenDepth = 1;
+                    $stream->advance();
+                    $atStatementStart = false;
+
+                    continue;
+                }
+            } elseif ($controlParenDepth > 0) {
+                if ($tok->text === '(') {
+                    $controlParenDepth++;
+                    $stream->advance();
+                    $atStatementStart = false;
+
+                    continue;
+                }
+                if ($tok->text === ')') {
+                    $controlParenDepth--;
+                    $stream->advance();
+                    if ($controlParenDepth === 0) {
+                        $stream->skipTrivia();
+                        if ($stream->currentText() === ':') {
+                            $stream->advance();
+                        }
+                        $atStatementStart = true;
+                    } else {
+                        $atStatementStart = false;
+                    }
+
+                    continue;
+                }
             }
 
             $stmtStartIdx = $stream->index();
@@ -517,6 +594,8 @@ final class Transpiler
                 self::recoverFromError($stream, $stmtStartIdx);
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
+                $expectingControlParen = false;
+                $controlParenDepth = 0;
                 $atStatementStart = true;
 
                 continue;
@@ -537,7 +616,7 @@ final class Transpiler
      * @param array<string, string> $aliasNativeTypes
      * @param list<string> $enclosingHeaderTags
      * @param array<string, string> $useImports
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses
      */
     private static function scanArrowBody(
         TokenStream $stream,
@@ -746,10 +825,10 @@ final class Transpiler
      * @param list<string> $enclosingHeaderTags
      * @param array<string, true> $inheritedGenericArgTypes
      * @param array<string, string> $useImports
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses
      * @param list<string> $classParents
      * @param array<string, list<bool>> $classMethodMap
-     * @param array<string, true> $classPropMap
+     * @param array<string, 'untyped'|'mixed'> $classPropMap
      * @param bool $hasThisScope
      */
     private static function tryProcessDeclaration(
@@ -883,6 +962,8 @@ final class Transpiler
         if ($hasModifiers && $scopeKind === 'classlike') {
             if ($targetTok->id === \T_VARIABLE) {
                 // Untyped property (`public $x`)
+                $classPropMap[ltrim($targetTok->text, '$')] = 'untyped';
+
                 return false;
             }
 
@@ -908,7 +989,7 @@ final class Transpiler
      * @param array<string, true> $outerTemplates
      * @param array<string, string> $outerAliases
      * @param array<string, string> $useImports
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses
      */
     private static function processClassLike(
         TokenStream $stream,
@@ -941,7 +1022,7 @@ final class Transpiler
         $classParents = [];
         /** @var array<string, list<bool>> $classMethods */
         $classMethods = [];
-        /** @var array<string, true> $classProps */
+        /** @var array<string, 'untyped'|'mixed'> $classProps */
         $classProps = [];
 
         // Parse optional class template declarations: `<covariant T of Animal = Dog>`
@@ -1039,10 +1120,16 @@ final class Transpiler
             );
         }
 
-        $fileClasses[strtolower($classFqcn)] = [
+        $lowerFqcn = strtolower($classFqcn);
+        $existingMeta = $fileClasses[$lowerFqcn] ?? null;
+        $mergedProps = $existingMeta !== null
+            ? [...$existingMeta['invariantProps'], ...$classProps]
+            : $classProps;
+
+        $fileClasses[$lowerFqcn] = [
             'parents' => $classParents,
             'methods' => $classMethods,
-            'invariantMixedProps' => $classProps,
+            'invariantProps' => $mergedProps,
             'inheritedGenericArgs' => $inheritedGenericArgTypes,
         ];
 
@@ -1250,7 +1337,7 @@ final class Transpiler
      * @param array<string, string> $useImports
      * @param array<string, true> $inheritedGenericArgTypes
      * @param list<string> $classParents
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses
      * @param array<string, list<bool>> $classMethodMap
      */
     private static function processFunctionOrMethod(
@@ -2104,8 +2191,8 @@ final class Transpiler
      * @param array<string, string> $aliasNativeTypes
      * @param array<string, string> $useImports
      * @param list<string> $classParents
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
-     * @param array<string, true> $classPropMap
+     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * @param array<string, 'untyped'|'mixed'> $classPropMap
      */
     private static function tryProcessTypedProperty(
         TokenStream $stream,
@@ -2136,19 +2223,24 @@ final class Transpiler
         /** @var list<string> $propNames */
         $propNames = [ltrim($firstVarTok->text, '$')];
 
-        $forceEraseToMixed = $classParents !== [] && HierarchySymbolScanner::isPropertyInvariantMixed(
-            $classParents,
-            $propNames[0],
-            $fileClasses,
-        );
+        $propInvariance = $classParents !== []
+            ? HierarchySymbolScanner::resolvePropertyInvariance($classParents, $propNames[0], $fileClasses)
+            : null;
 
-        $emittedNative = $forceEraseToMixed ? 'mixed' : $propType->nativePhpType;
+        $emittedNative = match ($propInvariance) {
+            'untyped' => '',
+            'mixed' => 'mixed',
+            default => $propType->nativePhpType,
+        };
 
-        if ($forceEraseToMixed || $propType->isRich) {
+        if ($propInvariance === 'untyped') {
+            self::replacePreservingLines($stream, $patches, $propType->startOffset, $firstVarTok->pos, '', $nl);
+            DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, ['@var ' . $propType->phpDocType]);
+        } elseif ($propInvariance === 'mixed' || $propType->isRich) {
             if ($emittedNative !== $propType->phpDocType) {
                 self::replacePreservingLines($stream, $patches, $propType->startOffset, $propType->endOffset, $emittedNative, $nl);
             }
-            if ($forceEraseToMixed && $propType->phpDocType !== 'mixed') {
+            if ($propInvariance === 'mixed' && $propType->phpDocType !== 'mixed') {
                 DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, ['@var ' . $propType->phpDocType]);
             } elseif ($propType->isRich) {
                 DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, ['@var ' . $propType->phpDocType]);
@@ -2189,7 +2281,7 @@ final class Transpiler
             }
             if ($t->id === \ord('{') && ! $seenEquals) {
                 $hasHooks = true;
-                self::processPropertyHooks($stream, $patches, $templates, $aliasNativeTypes, $nl, $forceEraseToMixed, $hasSetHook, $namespace, $useImports, $fileClasses);
+                self::processPropertyHooks($stream, $patches, $templates, $aliasNativeTypes, $nl, $propInvariance !== null, $hasSetHook, $namespace, $useImports, $fileClasses);
 
                 break;
             }
@@ -2218,7 +2310,7 @@ final class Transpiler
                 }
                 if ($t->id === \ord('{')) {
                     $hasHooks = true;
-                    self::processPropertyHooks($stream, $patches, $templates, $aliasNativeTypes, $nl, $forceEraseToMixed, $hasSetHook, $namespace, $useImports, $fileClasses);
+                    self::processPropertyHooks($stream, $patches, $templates, $aliasNativeTypes, $nl, $propInvariance !== null, $hasSetHook, $namespace, $useImports, $fileClasses);
 
                     break;
                 }
@@ -2232,9 +2324,13 @@ final class Transpiler
             $stream->advance();
         }
 
-        if ($emittedNative === 'mixed' && (! $hasHooks || $hasSetHook)) {
+        if ($emittedNative === '') {
             foreach ($propNames as $pName) {
-                $classPropMap[$pName] = true;
+                $classPropMap[$pName] = 'untyped';
+            }
+        } elseif ($emittedNative === 'mixed' && (! $hasHooks || $hasSetHook)) {
+            foreach ($propNames as $pName) {
+                $classPropMap[$pName] = 'mixed';
             }
         }
 
@@ -2575,6 +2671,16 @@ final class Transpiler
             return false;
         }
 
+        // Never treat standalone PHP casts (`(int) $x;`, `(int) $x = $raw;`) as typed local declarations
+        if (
+            isset(self::CAST_TOKENS[$firstTok->id])
+            && $localType->endOffset === $firstTok->pos + \strlen($firstTok->text)
+        ) {
+            $stream->rollback($startCp);
+
+            return false;
+        }
+
         $stream->skipTrivia();
         $varTok = $stream->current();
         if ($varTok === null || $varTok->id !== \T_VARIABLE || $varTok->text === '$this') {
@@ -2591,18 +2697,6 @@ final class Transpiler
 
         // Uninitialized typed local declaration (`int $number;` or `int $a, $b;`)
         if ($nextText === ';' || $nextText === ',') {
-            if (
-                str_starts_with($localType->phpDocType, '(')
-                && ! str_contains($localType->phpDocType, '=>')
-                && ! str_contains($localType->phpDocType, '|')
-                && ! str_contains($localType->phpDocType, '&')
-                && ! str_contains($localType->phpDocType, '?')
-            ) {
-                $stream->rollback($startCp);
-
-                return false;
-            }
-
             /** @var list<string> $varNames */
             $varNames = [$varTok->text];
 
