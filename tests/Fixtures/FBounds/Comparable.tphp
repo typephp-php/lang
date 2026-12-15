@@ -1,0 +1,8 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\FBounds;
+
+interface Comparable<T of Comparable<T>>
+{
+    public function compareTo(T $other): int;
+}

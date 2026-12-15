@@ -1,0 +1,15 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Php84;
+
+class IntCell implements MutableBox<int>
+{
+    private int $raw = 0;
+
+    public int $value {
+        get => $this->raw;
+        set(int $v) {
+            $this->raw = $v;
+        }
+    }
+}

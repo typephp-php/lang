@@ -1,0 +1,16 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Typestate;
+
+class Session<TState of 'guest'|'auth' = 'guest'>
+{
+    public function login(): $this mutates <'auth'>
+    {
+        return $this;
+    }
+
+    public static function requireAuth(Session<'auth'> $session): string
+    {
+        return 'authorized';
+    }
+}

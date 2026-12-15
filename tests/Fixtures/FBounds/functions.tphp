@@ -1,0 +1,18 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\FBounds;
+
+function acceptNestedInts(Collection<Collection<int>> $matrix): Collection<Collection<int>>
+{
+    return $matrix;
+}
+
+function acceptTripleInts(Collection<Collection<Collection<positive-int>>> $cube): Collection<Collection<Collection<positive-int>>>
+{
+    return $cube;
+}
+
+function pickMax<T of Comparable<T>>(T $a, T $b): T
+{
+    return $a->compareTo($b) >= 0 ? $a : $b;
+}

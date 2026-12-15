@@ -1,0 +1,8 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Standalone;
+
+function doublePositive(positive-int $n): positive-int
+{
+    return $n * 2;
+}

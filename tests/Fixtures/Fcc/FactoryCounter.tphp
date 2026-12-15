@@ -1,0 +1,20 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Fcc;
+
+class FactoryCounter
+{
+    public static int $calls = 0;
+
+    /**
+     * @template T
+     * @param T $val
+     * @return Box<T>
+     */
+    public static function makeBox<T>(T $val): Box<T>
+    {
+        self::$calls++;
+
+        return new Box<T>($val);
+    }
+}

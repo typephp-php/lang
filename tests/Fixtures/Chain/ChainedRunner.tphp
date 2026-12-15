@@ -1,0 +1,21 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Chain;
+
+class ChainedRunner
+{
+    public static function validChainedNew(): ?Dog
+    {
+        return new Box<Dog>(new Dog())->get();
+    }
+
+    public static function failChainedNewWrongItem(): void
+    {
+        new Box<Dog>()->add(new Car());
+    }
+
+    public static function failChainedEmptyBoxWrongItem(): void
+    {
+        emptyBox<Dog>()->add(new Car());
+    }
+}

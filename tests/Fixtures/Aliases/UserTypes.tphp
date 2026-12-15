@@ -1,0 +1,9 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Aliases;
+
+class UserTypes
+{
+    type UserId = positive-int;
+    type UserRow = array{id: UserId, name: non-empty-string};
+}

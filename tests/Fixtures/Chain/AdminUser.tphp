@@ -1,0 +1,16 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Chain;
+
+class AdminUser extends User
+{
+    public function compareTo(User $other): int
+    {
+        return ($this->score <=> $other->score) * 2;
+    }
+
+    public function setLevel(positive-int $level): int
+    {
+        return $level;
+    }
+}

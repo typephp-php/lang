@@ -1,0 +1,27 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Php85;
+
+use TypePHP\Lang\Tests\Fixtures\Fcc\Box;
+
+use function TypePHP\Lang\Tests\Fixtures\Fcc\id;
+
+class PipeRunner
+{
+    public static function runValid(): int
+    {
+        $v = ' 42 '
+            |> trim(...)
+            |> toPositiveInt(...)
+            |> id<positive-int>(...);
+
+        return new Box<positive-int>($v) |> consumeBox(...);
+    }
+
+    public static function failInvalidPipe(): int
+    {
+        return '-7'
+            |> toPositiveInt(...)
+            |> id<positive-int>(...);
+    }
+}

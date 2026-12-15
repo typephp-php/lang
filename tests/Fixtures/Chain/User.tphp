@@ -1,0 +1,13 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Chain;
+
+class User implements Comparable<User>
+{
+    public function __construct(public int $score) {}
+
+    public function compareTo(User $other): int
+    {
+        return $this->score <=> $other->score;
+    }
+}

@@ -1,0 +1,25 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\FBounds;
+
+abstract class FluentEntity<T of FluentEntity<T>>
+{
+    public list<T> $related = [];
+
+    public static function create(): static
+    {
+        return new static();
+    }
+
+    public function link(T $peer): static
+    {
+        $this->related[] = $peer;
+
+        return $this;
+    }
+
+    public function duplicate(): static
+    {
+        return clone $this;
+    }
+}

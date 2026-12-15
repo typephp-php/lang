@@ -1,0 +1,5 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\FBounds;
+
+class FiberEdge extends Edge<RouterNode, FiberEdge> {}

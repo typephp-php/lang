@@ -1,0 +1,15 @@
+<?php
+
+namespace Demo;
+
+class User {}
+class Product {}
+
+class Collection<T>
+{
+    public function add(T $item): void {}
+}
+
+$users = new Collection<User>();
+$users->add(new User());
+$users->add(new Product());

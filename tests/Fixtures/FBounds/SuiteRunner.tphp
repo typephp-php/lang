@@ -1,0 +1,120 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\FBounds;
+
+use RuntimeException;
+use TypePHP\TypePHP;
+
+class SuiteRunner
+{
+    public static function runAssertions(): void
+    {
+        // 1a. Bitwise >> stays intact
+        if ((32 >> 2) !== 8) {
+            throw new RuntimeException('Bitwise shift corrupted');
+        }
+
+        // 1b. Double nested Collection<Collection<int>>
+        $inner = new Collection<int>();
+        $inner->add(42);
+        $outer = new Collection<Collection<int>>();
+        $outer->add($inner);
+        $returned = acceptNestedInts($outer);
+        if (TypePHP::getGenericType($returned) !== Collection::class . '<int>' || $returned->first()->first() !== 42) {
+            throw new RuntimeException('Unexpected nested generic type: ' . (string) TypePHP::getGenericType($returned));
+        }
+
+        // 1d. Triple nested Collection<Collection<Collection<positive-int>>>
+        $l1 = new Collection<positive-int>();
+        $l1->add(7);
+        $l2 = new Collection<Collection<positive-int>>();
+        $l2->add($l1);
+        $l3 = new Collection<Collection<Collection<positive-int>>>();
+        $l3->add($l2);
+        acceptTripleInts($l3);
+
+        // 2a & 2c. F-bound pickMax & SortedBox<User>
+        $best = pickMax(new User('Alice', 10), new User('Bob', 25));
+        if ($best->name !== 'Bob') {
+            throw new RuntimeException('Unexpected winner');
+        }
+        $box = new SortedBox<User>();
+        $box->add(new User('Alice', 10));
+
+        // 3a. Mutually recursive CityNode <-> RoadEdge & Graph
+        $manila = new CityNode('Manila');
+        $cebu = new CityNode('Cebu');
+        $road = new RoadEdge($manila, $cebu);
+        $manila->connect($road);
+        $graph = new Graph<CityNode, RoadEdge>();
+        $graph->addNode($manila);
+        $graph->addEdge($road);
+
+        // 4a. FluentEntity static + clone
+        $cloned = Order::create()->link(Order::create())->duplicate();
+        if (! ($cloned instanceof Order)) {
+            throw new RuntimeException('Expected Order');
+        }
+    }
+
+    public static function failNestedStringInIntMatrix(): void
+    {
+        $outer = new Collection<Collection<int>>();
+        $outer->add(new Collection<string>());
+    }
+
+    public static function failTripleNegativeInt(): void
+    {
+        $l1 = new Collection<positive-int>();
+        $l1->add(-5);
+    }
+
+    public static function failTripleMiddleInt(): void
+    {
+        $l3 = new Collection<Collection<Collection<positive-int>>>();
+        $l3->add(new Collection<Collection<int>>());
+    }
+
+    public static function failPickMaxMismatched(): void
+    {
+        pickMax(new User('Alice', 10), new Product(50));
+    }
+
+    public static function failSortedBoxWrongItem(): void
+    {
+        $box = new SortedBox<User>();
+        $box->add(new Product(10));
+    }
+
+    public static function failSortedBoxCar(): void
+    {
+        new SortedBox<Car>();
+    }
+
+    public static function failSortedBoxImposter(): void
+    {
+        new SortedBox<Imposter>();
+    }
+
+    public static function failForeignEdge(): void
+    {
+        $manila = new CityNode('Manila');
+        $manila->connect(new FiberEdge(new RouterNode('10.0.0.1'), new RouterNode('10.0.0.2')));
+    }
+
+    public static function failWrongTargetNode(): void
+    {
+        new RoadEdge(new CityNode('Manila'), new RouterNode('10.0.0.1'));
+    }
+
+    public static function failMismatchedGraphPair(): void
+    {
+        new Graph<CityNode, FiberEdge>();
+    }
+
+    public static function failClonedOrderLinkInvoice(): void
+    {
+        $cloned = Order::create()->duplicate();
+        $cloned->link(Invoice::create());
+    }
+}

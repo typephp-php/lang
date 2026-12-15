@@ -1,0 +1,79 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Fcc;
+
+use Closure;
+use RuntimeException;
+
+class FccRunner
+{
+    public static function run(): void
+    {
+        FactoryCounter::$calls = 0;
+
+        // Direct FCC & typed Closure local FCC
+        Closure $idPos = id<positive-int>(...);
+        if ($idPos(42) !== 42) {
+            throw new RuntimeException('Expected 42');
+        }
+
+        // Static method FCC
+        $makeStrBox = Box::create<string>(...);
+        $strBox = $makeStrBox('hello');
+        if ($strBox->value !== 'hello') {
+            throw new RuntimeException('Expected hello');
+        }
+
+        // Complex receiver FCC evaluates makeBox() only ONCE at FCC creation time
+        $mapFn = FactoryCounter::makeBox<int>(10)->map<non-empty-string>(...);
+        if (FactoryCounter::$calls !== 1) {
+            throw new RuntimeException('Receiver should be evaluated once');
+        }
+        $res1 = $mapFn(fn (int $n): string => 'n=' . $n);
+        $res2 = $mapFn(fn (int $n): string => 'm=' . $n);
+        if ($res1 !== 'n=10' || $res2 !== 'm=10' || FactoryCounter::$calls !== 1) {
+            throw new RuntimeException('Receiver re-evaluated on invocation');
+        }
+
+        $instanceRes = (new self())->runInstanceFcc();
+        if ($instanceRes !== 'ok!') {
+            throw new RuntimeException('Expected ok!');
+        }
+    }
+
+    private function formatStep<R>(non-empty-string $prefix, (non-empty-string) => R $fn): R
+    {
+        return $fn($prefix);
+    }
+
+    public function runInstanceFcc(): string
+    {
+        $f = $this->formatStep<non-empty-string>(...);
+
+        return $f('ok', fn (string $s): string => $s . '!');
+    }
+
+    public static function failDirectFccNegativeInt(): void
+    {
+        $idPos = id<positive-int>(...);
+        $idPos(-5);
+    }
+
+    public static function failDirectFccWrongType(): void
+    {
+        $idPos = id<positive-int>(...);
+        $idPos('abc');
+    }
+
+    public static function failStaticFccEmptyString(): void
+    {
+        $makeStrBox = Box::create<non-empty-string>(...);
+        $makeStrBox('');
+    }
+
+    public static function failComplexReceiverFccEmptyReturn(): void
+    {
+        $mapFn = FactoryCounter::makeBox<int>(10)->map<non-empty-string>(...);
+        $mapFn(fn (int $n): string => '');
+    }
+}

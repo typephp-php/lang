@@ -1,0 +1,12 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Chain;
+
+/**
+ * @template T
+ * @return Box<T>
+ */
+function emptyBox<T>(): Box<T>
+{
+    return new Box<T>();
+}

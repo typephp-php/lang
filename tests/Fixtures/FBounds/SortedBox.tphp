@@ -1,0 +1,13 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\FBounds;
+
+class SortedBox<T of Comparable<T>>
+{
+    public list<T> $items = [];
+
+    public function add(T $item): void
+    {
+        $this->items[] = $item;
+    }
+}

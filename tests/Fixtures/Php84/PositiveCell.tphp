@@ -1,0 +1,15 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Php84;
+
+class PositiveCell extends IntCell
+{
+    private int $posRaw = 1;
+
+    public positive-int $value {
+        get => $this->posRaw;
+        set(positive-int $v) {
+            $this->posRaw = $v;
+        }
+    }
+}

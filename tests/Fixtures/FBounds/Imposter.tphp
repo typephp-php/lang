@@ -1,0 +1,11 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\FBounds;
+
+class Imposter implements Comparable<User>
+{
+    public function compareTo(User $other): int
+    {
+        return 0;
+    }
+}

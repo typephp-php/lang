@@ -1,0 +1,5 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\FBounds;
+
+class RoadEdge extends Edge<CityNode, RoadEdge> {}

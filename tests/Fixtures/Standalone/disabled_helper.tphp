@@ -1,0 +1,8 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Standalone;
+
+function acceptPositive(positive-int $n): int
+{
+    return $n;
+}

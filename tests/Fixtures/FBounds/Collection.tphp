@@ -1,0 +1,18 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\FBounds;
+
+class Collection<T>
+{
+    public list<T> $items = [];
+
+    public function add(T $item): void
+    {
+        $this->items[] = $item;
+    }
+
+    public function first(): T
+    {
+        return $this->items[0];
+    }
+}

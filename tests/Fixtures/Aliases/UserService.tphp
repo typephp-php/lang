@@ -1,0 +1,13 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Aliases;
+
+class UserService
+{
+    import type { UserId, UserRow } from UserTypes;
+
+    public static function build(UserId $id, non-empty-string $name): UserRow
+    {
+        return ['id' => $id, 'name' => $name];
+    }
+}

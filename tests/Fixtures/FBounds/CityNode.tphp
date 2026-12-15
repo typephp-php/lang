@@ -1,0 +1,8 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\FBounds;
+
+class CityNode extends Node<CityNode, RoadEdge>
+{
+    public function __construct(public string $name) {}
+}

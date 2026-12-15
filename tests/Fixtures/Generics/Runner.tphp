@@ -1,0 +1,31 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Generics;
+
+class Runner
+{
+    public static function makeDogBox(): Box<Dog>
+    {
+        $box = new Box<Dog>(new Dog('Rex'));
+
+        return $box;
+    }
+
+    public static function acceptAnimalBox(Box<Animal> $box): non-empty-string
+    {
+        return $box->map<non-empty-string>(fn (Animal $a): string => $a->name);
+    }
+
+    public static function acceptDogBox(Box<Dog> $box): string
+    {
+        return $box->get()->name;
+    }
+
+    public static function parsePositive(non-empty-string $raw, out positive-int &$outId): array{id: positive-int, raw: non-empty-string}
+    {
+        positive-int $parsed = (int) $raw;
+        $outId = $parsed;
+
+        return ['id' => $parsed, 'raw' => $raw];
+    }
+}

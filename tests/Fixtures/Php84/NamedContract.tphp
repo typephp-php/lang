@@ -1,0 +1,8 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Php84;
+
+interface NamedContract
+{
+    public non-empty-string $name { get; set; }
+}

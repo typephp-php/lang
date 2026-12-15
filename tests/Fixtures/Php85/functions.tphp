@@ -1,0 +1,15 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Php85;
+
+use TypePHP\Lang\Tests\Fixtures\Fcc\Box;
+
+function toPositiveInt(string $raw): positive-int
+{
+    return (int) $raw;
+}
+
+function consumeBox(Box<positive-int> $box): positive-int
+{
+    return $box->value;
+}

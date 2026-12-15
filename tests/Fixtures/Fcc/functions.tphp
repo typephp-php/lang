@@ -1,0 +1,8 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Fcc;
+
+function id<T>(T $x): T
+{
+    return $x;
+}

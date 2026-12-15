@@ -1,0 +1,13 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\FBounds;
+
+class Product implements Comparable<Product>
+{
+    public function __construct(public int $price) {}
+
+    public function compareTo(Product $other): int
+    {
+        return $this->price <=> $other->price;
+    }
+}

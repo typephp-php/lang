@@ -1,0 +1,19 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\FBounds;
+
+class Graph<N of Node<N, E>, E of Edge<N, E>>
+{
+    public list<N> $nodes = [];
+    public list<E> $edges = [];
+
+    public function addNode(N $node): void
+    {
+        $this->nodes[] = $node;
+    }
+
+    public function addEdge(E $edge): void
+    {
+        $this->edges[] = $edge;
+    }
+}

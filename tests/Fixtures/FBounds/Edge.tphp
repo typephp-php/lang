@@ -1,0 +1,8 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\FBounds;
+
+abstract class Edge<N of Node<N, E>, E of Edge<N, E>>
+{
+    public function __construct(public N $from, public N $to) {}
+}

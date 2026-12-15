@@ -1,0 +1,23 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Fcc;
+
+class Box<T>
+{
+    public function __construct(public T $value) {}
+
+    /**
+     * @template R
+     * @param callable(T): R $fn
+     * @return R
+     */
+    public function map<R>((T) => R $fn): R
+    {
+        return $fn($this->value);
+    }
+
+    public static function create<U>(U $v): Box<U>
+    {
+        return new Box<U>($v);
+    }
+}

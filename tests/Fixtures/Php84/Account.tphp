@@ -1,0 +1,15 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Php84;
+
+class Account implements NamedContract
+{
+    private string $rawName = 'Anon';
+
+    public string $name {
+        get => $this->rawName;
+        set(string $v) {
+            $this->rawName = trim($v);
+        }
+    }
+}

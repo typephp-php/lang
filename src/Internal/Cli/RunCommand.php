@@ -153,7 +153,11 @@ final class RunCommand
 
             if (
                 ($frameFile !== '' && PathMatcher::isLibraryInternal($frameFile))
-                || str_starts_with($frameClass, 'TypePHP\\')
+                || str_starts_with($frameClass, 'TypePHP\\Internal\\')
+                || str_starts_with($frameClass, 'TypePHP\\Lang\\Internal\\')
+                || str_starts_with($frameClass, 'TypePHP\\Exception\\')
+                || $frameClass === TypePHP::class
+                || $frameClass === Lang::class
             ) {
                 continue;
             }

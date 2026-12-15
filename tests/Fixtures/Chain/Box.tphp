@@ -1,0 +1,25 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Chain;
+
+class Box<T>
+{
+    public list<T> $items = [];
+
+    public function __construct(?T $initial = null)
+    {
+        if ($initial !== null) {
+            $this->items[] = $initial;
+        }
+    }
+
+    public function add(T $item): void
+    {
+        $this->items[] = $item;
+    }
+
+    public function get(): ?T
+    {
+        return $this->items[0] ?? null;
+    }
+}

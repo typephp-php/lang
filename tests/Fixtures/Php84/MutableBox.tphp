@@ -1,0 +1,8 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Php84;
+
+interface MutableBox<T>
+{
+    public T $value { get; set; }
+}

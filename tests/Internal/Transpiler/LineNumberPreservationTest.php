@@ -21,48 +21,9 @@ function findLineContaining(string $code, string $needle): int
 
 describe('LineNumberPreservation (Phase 1 -> Phase 2)', function () {
     test('preserves exact 1-to-1 line numbers across Phase 1 Transpiler and Phase 2 TypePHP StreamWrapper', function () {
-        $tphp = <<<'TPHP'
-<?php
-
-namespace App\Pipeline;
-
-#[Entity]
-class OrderPipeline<
-    covariant TState of 'draft'|'paid' = 'draft'
-> extends BasePipeline<
-    TState
-> implements Countable {
-    use AuditTrait<TState>;
-
-    type OrderId = positive-int;
-    type Payload = array{
-        id: OrderId,
-        tags: list<non-empty-string>,
-    };
-
-    public array{
-        count: non-negative-int,
-        active: bool,
-    } $stats;
-
-    public function __construct(
-        public positive-int $limit,
-        public callable(int): void $hook,
-    ) {}
-
-    public function pay(OrderId $id, Payload $data, out positive-int &$receipt): $this mutates <'paid'>
-    {
-        positive-int $fee = 5;
-        $box = new Box<OrderId>($id);
-        Box<OrderId> $copy = emptyBox<OrderId>();
-        $mapped = $box->map<non-empty-string>(fn (int $n): string => (string) $n);
-        $receipt = $id + $fee;
-
-        return $this;
-    }
-}
-TPHP;
-        $phase1 = Transpiler::transpile($tphp, 'src/OrderPipeline.tphp');
+        $fixturePath = __DIR__ . '/../../Fixtures/Transpiler/OrderPipeline.tphp';
+        $tphp = (string) file_get_contents($fixturePath);
+        $phase1 = Transpiler::transpile($tphp, $fixturePath);
 
         $phase1Ast = StreamWrapper::getParser()->parse($phase1);
         expect($phase1Ast)->not()->toBeNull()
@@ -82,7 +43,7 @@ TPHP;
         ;
 
         $landmarks = [
-            'namespace App\Pipeline;',
+            'namespace TypePHP\Lang\Tests\Fixtures\Transpiler;',
             'class OrderPipeline',
             'use AuditTrait',
             '$stats;',

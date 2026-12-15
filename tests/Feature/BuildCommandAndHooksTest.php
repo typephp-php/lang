@@ -168,48 +168,24 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
     });
 
     test('tphp run executes a .tphp script via JIT and formats .tphp stack traces on TypeError', function () {
-        $tmpDir = createTempBuildDir();
-        $ns = 'TphpCli_' . bin2hex(random_bytes(3));
+        $scriptFile = str_replace('\\', '/', (string) realpath(__DIR__ . '/../Fixtures/Cli/playground.tphp'));
 
-        try {
-            $scriptFile = $tmpDir . '/playground.tphp';
-            file_put_contents($scriptFile, <<<TPHP
-<?php
+        $outStream = fopen('php://memory', 'r+');
+        $errStream = fopen('php://memory', 'r+');
+        /** @var resource $outStream */
+        /** @var resource $errStream */
 
-namespace {$ns};
+        $exitCode = CommandRunner::run(['run', $scriptFile], $outStream, $errStream);
+        rewind($errStream);
+        $errOutput = (string) stream_get_contents($errStream);
 
-class User {}
-class Product {}
+        expect($exitCode)->toBe(255)
+            ->and($errOutput)->toContain('Fatal error: Uncaught TypePHP\Exception\TypeError:')
+            ->and($errOutput)->toContain('playground.tphp on line 15')
+            ->and($errOutput)->toContain('playground.tphp(15): Demo\Collection->add(Demo\Product)')
+        ;
 
-class Collection<T>
-{
-    public function add(T \$item): void {}
-}
-
-\$users = new Collection<User>();
-\$users->add(new User());
-\$users->add(new Product());
-TPHP);
-
-            $outStream = fopen('php://memory', 'r+');
-            $errStream = fopen('php://memory', 'r+');
-            /** @var resource $outStream */
-            /** @var resource $errStream */
-
-            $exitCode = CommandRunner::run(['run', $scriptFile], $outStream, $errStream);
-            rewind($errStream);
-            $errOutput = (string) stream_get_contents($errStream);
-
-            expect($exitCode)->toBe(255)
-                ->and($errOutput)->toContain('Fatal error: Uncaught TypePHP\Exception\TypeError:')
-                ->and($errOutput)->toContain('playground.tphp on line 15')
-                ->and($errOutput)->toContain('playground.tphp(15): ' . $ns . '\\Collection->add(' . $ns . '\\Product)')
-            ;
-
-            fclose($outStream);
-            fclose($errStream);
-        } finally {
-            removeBuildDirRecursive($tmpDir);
-        }
+        fclose($outStream);
+        fclose($errStream);
     });
 });

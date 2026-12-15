@@ -1,0 +1,20 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Generics;
+
+class Box<covariant T of Animal>
+{
+    public function __construct(
+        private T $item,
+    ) {}
+
+    public function get(): T
+    {
+        return $this->item;
+    }
+
+    public function map<R>((T) => R $fn): R
+    {
+        return $fn($this->item);
+    }
+}

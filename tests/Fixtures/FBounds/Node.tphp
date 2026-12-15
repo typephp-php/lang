@@ -1,0 +1,13 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\FBounds;
+
+abstract class Node<N of Node<N, E>, E of Edge<N, E>>
+{
+    public list<E> $edges = [];
+
+    public function connect(E $edge): void
+    {
+        $this->edges[] = $edge;
+    }
+}
