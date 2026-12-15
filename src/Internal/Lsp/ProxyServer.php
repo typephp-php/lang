@@ -1,0 +1,1380 @@
+<?php
+
+declare(strict_types=1);
+
+namespace TypePHP\Lang\Internal\Lsp;
+
+use Closure;
+use TypePHP\Lang\Lang;
+use TypePHP\Lang\SourceMap;
+use TypePHP\Lang\TranspileResult;
+
+/**
+ * Thin Volar-style LSP proxy bridging `.tphp` editors (VS Code / PhpStorm) to an upstream PHP LSP
+ * (`phpantom_lsp`), providing autocompletion (including generics), navigation, and `.tphp` + PHP syntax linting
+ * with zero static type-inference false positives.
+ *
+ * @phpstan-type DocumentState array{
+ *     realUri: string,
+ *     shadowUri: string,
+ *     realPath: string,
+ *     source: string,
+ *     result: TranspileResult,
+ *     upstreamVersion: int
+ * }
+ * @phpstan-type PendingRequest array{
+ *     method: string,
+ *     realUri: ?string,
+ *     sourceMap: ?SourceMap,
+ *     source: ?string,
+ *     inTypePosition: bool,
+ *     typePrefix: string,
+ *     virtualInsertOffset: ?int,
+ *     virtualInsertLength: int
+ * }
+ *
+ * @internal
+ */
+final class ProxyServer
+{
+    /**
+     * @var Closure(array<string, mixed>): void
+     */
+    private Closure $sendToClient;
+
+    /**
+     * @var Closure(array<string, mixed>): void
+     */
+    private Closure $sendToUpstream;
+
+    private ?ShadowWorkspace $workspace = null;
+
+    /**
+     * @var array<string, DocumentState> Keyed by real `.tphp` URI
+     */
+    private array $documents = [];
+
+    /**
+     * @var array<string, string> shadowUri => realUri
+     */
+    private array $shadowToReal = [];
+
+    /**
+     * @var array<int|string, PendingRequest>
+     */
+    private array $pendingRequests = [];
+
+    private bool $shutdownRequested = false;
+
+    private bool $exitRequested = false;
+
+    /**
+     * @param callable(array<string, mixed>): void $sendToClient
+     * @param callable(array<string, mixed>): void $sendToUpstream
+     */
+    public function __construct(
+        callable $sendToClient,
+        callable $sendToUpstream,
+        ?ShadowWorkspace $workspace = null,
+    ) {
+        $this->sendToClient = Closure::fromCallable($sendToClient);
+        $this->sendToUpstream = Closure::fromCallable($sendToUpstream);
+        $this->workspace = $workspace;
+    }
+
+    public function shouldExit(): bool
+    {
+        return $this->exitRequested;
+    }
+
+    /**
+     * Handles an incoming JSON-RPC message from the editor client (VS Code / PhpStorm).
+     *
+     * @param array<string, mixed> $msg
+     */
+    public function handleClientMessage(array $msg): void
+    {
+        $method = self::asString($msg['method'] ?? null);
+        $id = self::asId($msg['id'] ?? null);
+
+        if ($method === null) {
+            // Client response to an upstream server->client request
+            ($this->sendToUpstream)($msg);
+
+            return;
+        }
+
+        if ($method === 'exit') {
+            $this->exitRequested = true;
+            ($this->sendToUpstream)($msg);
+
+            return;
+        }
+
+        if ($method === 'shutdown') {
+            $this->shutdownRequested = true;
+            if ($id !== null) {
+                $this->pendingRequests[$id] = self::emptyPending('shutdown');
+            }
+            ($this->sendToUpstream)($msg);
+
+            return;
+        }
+
+        if ($method === 'initialize') {
+            $this->handleInitialize($msg, $id);
+
+            return;
+        }
+
+        if ($method === 'textDocument/didOpen') {
+            $this->handleDidOpen($msg);
+
+            return;
+        }
+
+        if ($method === 'textDocument/didChange') {
+            $this->handleDidChange($msg);
+
+            return;
+        }
+
+        if ($method === 'textDocument/didSave') {
+            $this->handleDidSave($msg);
+
+            return;
+        }
+
+        if ($method === 'textDocument/didClose') {
+            $this->handleDidClose($msg);
+
+            return;
+        }
+
+        if ($method === 'textDocument/completion') {
+            $this->handleCompletion($msg, $id);
+
+            return;
+        }
+
+        if (
+            $method === 'textDocument/hover'
+            || $method === 'textDocument/definition'
+            || $method === 'textDocument/typeDefinition'
+            || $method === 'textDocument/implementation'
+            || $method === 'textDocument/references'
+            || $method === 'textDocument/signatureHelp'
+        ) {
+            $this->handlePositionRequest($msg, $method, $id);
+
+            return;
+        }
+
+        if ($method === 'textDocument/documentSymbol') {
+            $this->handleDocumentSymbol($msg, $id);
+
+            return;
+        }
+
+        // Default pass-through with basic URI rewriting
+        if ($id !== null) {
+            $this->pendingRequests[$id] = self::emptyPending($method);
+        }
+        ($this->sendToUpstream)($msg);
+    }
+
+    /**
+     * Handles an incoming JSON-RPC message from the upstream PHP LSP (`phpantom_lsp`).
+     *
+     * @param array<string, mixed> $msg
+     */
+    public function handleUpstreamMessage(array $msg): void
+    {
+        $method = self::asString($msg['method'] ?? null);
+        $id = self::asId($msg['id'] ?? null);
+
+        // Upstream notification
+        if ($method !== null && $id === null) {
+            if ($method === 'textDocument/publishDiagnostics') {
+                $this->handleUpstreamDiagnostics($msg);
+
+                return;
+            }
+
+            ($this->sendToClient)($msg);
+
+            return;
+        }
+
+        // Upstream server->client request
+        if ($method !== null && $id !== null) {
+            ($this->sendToClient)($msg);
+
+            return;
+        }
+
+        // Upstream response to a client->server request
+        if ($id === null || ! isset($this->pendingRequests[$id])) {
+            ($this->sendToClient)($msg);
+
+            return;
+        }
+
+        $pending = $this->pendingRequests[$id];
+        unset($this->pendingRequests[$id]);
+
+        if (\array_key_exists('error', $msg)) {
+            ($this->sendToClient)($msg);
+
+            return;
+        }
+
+        if ($pending['method'] === 'initialize') {
+            $msg['result'] = $this->filterInitializeResult($msg['result'] ?? null);
+            ($this->sendToClient)($msg);
+
+            return;
+        }
+
+        if ($pending['method'] === 'textDocument/completion') {
+            $msg['result'] = $this->transformCompletionResult($msg['result'] ?? null, $pending);
+            ($this->sendToClient)($msg);
+
+            return;
+        }
+
+        if ($pending['method'] === 'textDocument/hover') {
+            $msg['result'] = $this->transformHoverResult($msg['result'] ?? null, $pending['sourceMap']);
+            ($this->sendToClient)($msg);
+
+            return;
+        }
+
+        if (
+            $pending['method'] === 'textDocument/definition'
+            || $pending['method'] === 'textDocument/typeDefinition'
+            || $pending['method'] === 'textDocument/implementation'
+            || $pending['method'] === 'textDocument/references'
+        ) {
+            $msg['result'] = $this->transformLocationsResult($msg['result'] ?? null);
+            ($this->sendToClient)($msg);
+
+            return;
+        }
+
+        if ($pending['method'] === 'textDocument/documentSymbol') {
+            $msg['result'] = $this->transformDocumentSymbols($msg['result'] ?? null, $pending['sourceMap']);
+            ($this->sendToClient)($msg);
+
+            return;
+        }
+
+        ($this->sendToClient)($msg);
+    }
+
+    /**
+     * Runs the proxy over live `STDIN`/`STDOUT` coupled to an upstream LSP process command.
+     *
+     * @param list<string> $backendCommand
+     */
+    public static function runStdio(array $backendCommand, ?string $shadowRootOverride = null): int
+    {
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+
+        $proc = @proc_open($backendCommand, $descriptors, $pipes);
+        if (! \is_resource($proc)) {
+            fwrite(\STDERR, 'Error: Failed to start upstream LSP backend: ' . implode(' ', $backendCommand) . "\n");
+
+            return 1;
+        }
+
+        $upStdin = $pipes[0];
+        $upStdout = $pipes[1];
+        $upStderr = $pipes[2];
+
+        stream_set_blocking(\STDIN, false);
+        stream_set_blocking($upStdout, false);
+        stream_set_blocking($upStderr, false);
+
+        $clientTransport = new JsonRpcTransport();
+        $upstreamTransport = new JsonRpcTransport();
+
+        $workspace = $shadowRootOverride !== null
+            ? new ShadowWorkspace(getcwd() ?: '.', $shadowRootOverride)
+            : null;
+
+        $proxy = new self(
+            sendToClient: static function (array $msg): void {
+                JsonRpcTransport::write(\STDOUT, $msg);
+            },
+            sendToUpstream: static function (array $msg) use ($upStdin): void {
+                JsonRpcTransport::write($upStdin, $msg);
+            },
+            workspace: $workspace,
+        );
+
+        while (! $proxy->shouldExit()) {
+            $read = [];
+            if (! feof(\STDIN)) {
+                $read[] = \STDIN;
+            }
+            if (! feof($upStdout)) {
+                $read[] = $upStdout;
+            }
+            if (! feof($upStderr)) {
+                $read[] = $upStderr;
+            }
+
+            if ($read === []) {
+                break;
+            }
+
+            $write = null;
+            $except = null;
+            $changed = @stream_select($read, $write, $except, 0, 200_000);
+            if ($changed === false) {
+                break;
+            }
+
+            if ($changed === 0) {
+                $status = proc_get_status($proc);
+                if (! $status['running'] && feof($upStdout)) {
+                    break;
+                }
+
+                continue;
+            }
+
+            foreach ($read as $stream) {
+                $chunk = @fread($stream, 65536);
+                if (! \is_string($chunk) || $chunk === '') {
+                    continue;
+                }
+
+                if ($stream === \STDIN) {
+                    $clientTransport->feed($chunk);
+                    while (($msg = $clientTransport->popMessage()) !== null) {
+                        $proxy->handleClientMessage($msg);
+                    }
+                } elseif ($stream === $upStdout) {
+                    $upstreamTransport->feed($chunk);
+                    while (($msg = $upstreamTransport->popMessage()) !== null) {
+                        $proxy->handleUpstreamMessage($msg);
+                    }
+                } elseif ($stream === $upStderr) {
+                    // Forward backend stderr safely to stderr (never corrupt stdout JSON-RPC)
+                    @fwrite(\STDERR, $chunk);
+                }
+            }
+        }
+
+        @fclose($upStdin);
+        @fclose($upStdout);
+        @fclose($upStderr);
+
+        $status = proc_get_status($proc);
+        if ($status['running']) {
+            @proc_terminate($proc);
+        }
+        @proc_close($proc);
+
+        return $proxy->shutdownRequested ? 0 : 0;
+    }
+
+    /**
+     * @param array<string, mixed> $msg
+     */
+    private function handleInitialize(array $msg, int|string|null $id): void
+    {
+        $params = self::asArray($msg['params'] ?? null) ?? [];
+
+        if ($this->workspace === null) {
+            $rootPath = $this->extractRootPath($params);
+            $this->workspace = new ShadowWorkspace($rootPath);
+        }
+
+        $this->workspace->syncAll();
+        $mapper = $this->workspace->uriMapper();
+
+        $params['rootUri'] = $mapper->shadowRootUri();
+        $params['rootPath'] = $mapper->shadowRoot();
+
+        $folders = self::asArray($params['workspaceFolders'] ?? null);
+        if ($folders !== null) {
+            $rewrittenFolders = [];
+            foreach ($folders as $folder) {
+                $fArr = self::asArray($folder);
+                if ($fArr === null) {
+                    continue;
+                }
+                $fUri = self::asString($fArr['uri'] ?? null);
+                if ($fUri !== null) {
+                    $fArr['uri'] = $mapper->toShadowUri($fUri);
+                }
+                $rewrittenFolders[] = $fArr;
+            }
+            $params['workspaceFolders'] = $rewrittenFolders;
+        }
+
+        $msg['params'] = $params;
+        if ($id !== null) {
+            $this->pendingRequests[$id] = self::emptyPending('initialize');
+        }
+
+        ($this->sendToUpstream)($msg);
+    }
+
+    /**
+     * @param array<string, mixed> $msg
+     */
+    private function handleDidOpen(array $msg): void
+    {
+        $params = self::asArray($msg['params'] ?? null);
+        $textDoc = self::asArray($params['textDocument'] ?? null);
+        $realUri = self::asString($textDoc['uri'] ?? null);
+        $text = self::asString($textDoc['text'] ?? null);
+
+        if ($params === null || $textDoc === null || $realUri === null || $text === null) {
+            ($this->sendToUpstream)($msg);
+
+            return;
+        }
+
+        $realPath = UriMapper::uriToPath($realUri);
+        if ($realPath === null || ! UriMapper::isTphpPath($realPath)) {
+            ($this->sendToUpstream)($msg);
+
+            return;
+        }
+
+        $workspace = $this->ensureWorkspaceForPath($realPath);
+        $result = Lang::transpileWithMap($text, $realPath, tolerant: true, lspMode: true);
+        $shadowPath = $workspace->writeShadowFile($realPath, $result->code);
+        $shadowUri = UriMapper::pathToUri($shadowPath);
+
+        $this->documents[$realUri] = [
+            'realUri' => $realUri,
+            'shadowUri' => $shadowUri,
+            'realPath' => $realPath,
+            'source' => $text,
+            'result' => $result,
+            'upstreamVersion' => 1,
+        ];
+        $this->shadowToReal[$shadowUri] = $realUri;
+
+        $textDoc['uri'] = $shadowUri;
+        $textDoc['languageId'] = 'php';
+        $textDoc['version'] = 1;
+        $textDoc['text'] = $result->code;
+        $params['textDocument'] = $textDoc;
+        $msg['params'] = $params;
+
+        ($this->sendToUpstream)($msg);
+        $this->publishTphpDiagnostics($realUri, $text, $result);
+    }
+
+    /**
+     * @param array<string, mixed> $msg
+     */
+    private function handleDidChange(array $msg): void
+    {
+        $params = self::asArray($msg['params'] ?? null);
+        $textDoc = self::asArray($params['textDocument'] ?? null);
+        $changes = self::asArray($params['contentChanges'] ?? null);
+        $realUri = self::asString($textDoc['uri'] ?? null);
+
+        if ($params === null || $textDoc === null || $changes === null || $realUri === null || ! isset($this->documents[$realUri])) {
+            ($this->sendToUpstream)($msg);
+
+            return;
+        }
+
+        $doc = $this->documents[$realUri];
+        $newSource = $doc['source'];
+
+        foreach ($changes as $change) {
+            $cArr = self::asArray($change);
+            if ($cArr === null) {
+                continue;
+            }
+            $cText = self::asString($cArr['text'] ?? null);
+            if ($cText === null) {
+                continue;
+            }
+            if (! isset($cArr['range'])) {
+                $newSource = $cText;
+            } else {
+                $newSource = self::applyIncrementalChange($newSource, $cArr['range'], $cText);
+            }
+        }
+
+        $result = Lang::transpileWithMap($newSource, $doc['realPath'], tolerant: true, lspMode: true);
+        $nextVersion = $doc['upstreamVersion'] + 1;
+
+        $doc['source'] = $newSource;
+        $doc['result'] = $result;
+        $doc['upstreamVersion'] = $nextVersion;
+        $this->documents[$realUri] = $doc;
+
+        ($this->sendToUpstream)([
+            'jsonrpc' => '2.0',
+            'method' => 'textDocument/didChange',
+            'params' => [
+                'textDocument' => [
+                    'uri' => $doc['shadowUri'],
+                    'version' => $nextVersion,
+                ],
+                'contentChanges' => [
+                    ['text' => $result->code],
+                ],
+            ],
+        ]);
+
+        $this->publishTphpDiagnostics($realUri, $newSource, $result);
+    }
+
+    /**
+     * @param array<string, mixed> $msg
+     */
+    private function handleDidSave(array $msg): void
+    {
+        $params = self::asArray($msg['params'] ?? null);
+        $textDoc = self::asArray($params['textDocument'] ?? null);
+        $realUri = self::asString($textDoc['uri'] ?? null);
+
+        if ($params === null || $textDoc === null || $realUri === null || ! isset($this->documents[$realUri])) {
+            ($this->sendToUpstream)($msg);
+
+            return;
+        }
+
+        $doc = $this->documents[$realUri];
+        $savedText = self::asString($params['text'] ?? null);
+        if ($savedText !== null && $savedText !== $doc['source']) {
+            $doc['source'] = $savedText;
+            $doc['result'] = Lang::transpileWithMap($savedText, $doc['realPath'], tolerant: true, lspMode: true);
+            $this->documents[$realUri] = $doc;
+        }
+
+        if ($this->workspace !== null) {
+            $this->workspace->writeShadowFile($doc['realPath'], $doc['result']->code);
+        }
+
+        $textDoc['uri'] = $doc['shadowUri'];
+        $params['textDocument'] = $textDoc;
+        if (\array_key_exists('text', $params)) {
+            $params['text'] = $doc['result']->code;
+        }
+        $msg['params'] = $params;
+
+        ($this->sendToUpstream)($msg);
+    }
+
+    /**
+     * @param array<string, mixed> $msg
+     */
+    private function handleDidClose(array $msg): void
+    {
+        $params = self::asArray($msg['params'] ?? null);
+        $textDoc = self::asArray($params['textDocument'] ?? null);
+        $realUri = self::asString($textDoc['uri'] ?? null);
+
+        if ($params === null || $textDoc === null || $realUri === null || ! isset($this->documents[$realUri])) {
+            ($this->sendToUpstream)($msg);
+
+            return;
+        }
+
+        $doc = $this->documents[$realUri];
+        unset($this->documents[$realUri], $this->shadowToReal[$doc['shadowUri']]);
+
+        $textDoc['uri'] = $doc['shadowUri'];
+        $params['textDocument'] = $textDoc;
+        $msg['params'] = $params;
+
+        ($this->sendToUpstream)($msg);
+    }
+
+    /**
+     * @param array<string, mixed> $msg
+     */
+    private function handleCompletion(array $msg, int|string|null $id): void
+    {
+        $params = self::asArray($msg['params'] ?? null);
+        $textDoc = self::asArray($params['textDocument'] ?? null);
+        $position = self::asArray($params['position'] ?? null);
+        $realUri = self::asString($textDoc['uri'] ?? null);
+        $line = self::asInt($position['line'] ?? null);
+        $char = self::asInt($position['character'] ?? null);
+
+        if (
+            $params === null
+            || $textDoc === null
+            || $position === null
+            || $realUri === null
+            || $line === null
+            || $char === null
+            || ! isset($this->documents[$realUri])
+        ) {
+            if ($id !== null) {
+                $this->pendingRequests[$id] = self::emptyPending('textDocument/completion');
+            }
+            ($this->sendToUpstream)($msg);
+
+            return;
+        }
+
+        $doc = $this->documents[$realUri];
+        $prep = CompletionEnricher::prepareForCompletion($doc['source'], $line, $char);
+        $typePrefix = $prep['inTypePosition']
+            ? CompletionEnricher::extractTypePrefix($doc['source'], $prep['cursorOffset'])
+            : '';
+
+        $activeMap = $doc['result']->sourceMap;
+        $usedVirtual = $prep['insertedLength'] > 0;
+
+        if ($usedVirtual) {
+            $virtualRes = Lang::transpileWithMap($prep['source'], $doc['realPath'], tolerant: true, lspMode: true);
+            $activeMap = $virtualRes->sourceMap;
+
+            // FIFO: send virtual closed `<...>` buffer, then completion, then restore real buffer
+            $virtualVer = $doc['upstreamVersion'] + 1;
+            $restoreVer = $doc['upstreamVersion'] + 2;
+            $doc['upstreamVersion'] = $restoreVer;
+            $this->documents[$realUri] = $doc;
+
+            ($this->sendToUpstream)([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didChange',
+                'params' => [
+                    'textDocument' => ['uri' => $doc['shadowUri'], 'version' => $virtualVer],
+                    'contentChanges' => [['text' => $virtualRes->code]],
+                ],
+            ]);
+
+            $mappedPos = $activeMap->toGeneratedPosition($line, $char, utf16: true);
+            $textDoc['uri'] = $doc['shadowUri'];
+            $params['textDocument'] = $textDoc;
+            $params['position'] = ['line' => $mappedPos['line'], 'character' => $mappedPos['column']];
+            $msg['params'] = $params;
+
+            if ($id !== null) {
+                $this->pendingRequests[$id] = [
+                    'method' => 'textDocument/completion',
+                    'realUri' => $realUri,
+                    'sourceMap' => $activeMap,
+                    'source' => $doc['source'],
+                    'inTypePosition' => $prep['inTypePosition'],
+                    'typePrefix' => $typePrefix,
+                    'virtualInsertOffset' => $prep['cursorOffset'],
+                    'virtualInsertLength' => $prep['insertedLength'],
+                ];
+            }
+
+            ($this->sendToUpstream)($msg);
+
+            ($this->sendToUpstream)([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didChange',
+                'params' => [
+                    'textDocument' => ['uri' => $doc['shadowUri'], 'version' => $restoreVer],
+                    'contentChanges' => [['text' => $doc['result']->code]],
+                ],
+            ]);
+
+            return;
+        }
+
+        $mappedPos = $activeMap->toGeneratedPosition($line, $char, utf16: true);
+        $textDoc['uri'] = $doc['shadowUri'];
+        $params['textDocument'] = $textDoc;
+        $params['position'] = ['line' => $mappedPos['line'], 'character' => $mappedPos['column']];
+        $msg['params'] = $params;
+
+        if ($id !== null) {
+            $this->pendingRequests[$id] = [
+                'method' => 'textDocument/completion',
+                'realUri' => $realUri,
+                'sourceMap' => $activeMap,
+                'source' => $doc['source'],
+                'inTypePosition' => $prep['inTypePosition'],
+                'typePrefix' => $typePrefix,
+                'virtualInsertOffset' => null,
+                'virtualInsertLength' => 0,
+            ];
+        }
+
+        ($this->sendToUpstream)($msg);
+    }
+
+    /**
+     * @param array<string, mixed> $msg
+     */
+    private function handlePositionRequest(array $msg, string $method, int|string|null $id): void
+    {
+        $params = self::asArray($msg['params'] ?? null);
+        $textDoc = self::asArray($params['textDocument'] ?? null);
+        $position = self::asArray($params['position'] ?? null);
+        $realUri = self::asString($textDoc['uri'] ?? null);
+        $line = self::asInt($position['line'] ?? null);
+        $char = self::asInt($position['character'] ?? null);
+
+        if (
+            $params === null
+            || $textDoc === null
+            || $position === null
+            || $realUri === null
+            || $line === null
+            || $char === null
+            || ! isset($this->documents[$realUri])
+        ) {
+            if ($id !== null) {
+                $this->pendingRequests[$id] = self::emptyPending($method);
+            }
+            ($this->sendToUpstream)($msg);
+
+            return;
+        }
+
+        $doc = $this->documents[$realUri];
+        $mappedPos = $doc['result']->sourceMap->toGeneratedPosition($line, $char, utf16: true);
+        $textDoc['uri'] = $doc['shadowUri'];
+        $params['textDocument'] = $textDoc;
+        $params['position'] = ['line' => $mappedPos['line'], 'character' => $mappedPos['column']];
+        $msg['params'] = $params;
+
+        if ($id !== null) {
+            $this->pendingRequests[$id] = [
+                'method' => $method,
+                'realUri' => $realUri,
+                'sourceMap' => $doc['result']->sourceMap,
+                'source' => $doc['source'],
+                'inTypePosition' => false,
+                'typePrefix' => '',
+                'virtualInsertOffset' => null,
+                'virtualInsertLength' => 0,
+            ];
+        }
+
+        ($this->sendToUpstream)($msg);
+    }
+
+    /**
+     * @param array<string, mixed> $msg
+     */
+    private function handleDocumentSymbol(array $msg, int|string|null $id): void
+    {
+        $params = self::asArray($msg['params'] ?? null);
+        $textDoc = self::asArray($params['textDocument'] ?? null);
+        $realUri = self::asString($textDoc['uri'] ?? null);
+
+        if ($params === null || $textDoc === null || $realUri === null || ! isset($this->documents[$realUri])) {
+            if ($id !== null) {
+                $this->pendingRequests[$id] = self::emptyPending('textDocument/documentSymbol');
+            }
+            ($this->sendToUpstream)($msg);
+
+            return;
+        }
+
+        $doc = $this->documents[$realUri];
+        $textDoc['uri'] = $doc['shadowUri'];
+        $params['textDocument'] = $textDoc;
+        $msg['params'] = $params;
+
+        if ($id !== null) {
+            $this->pendingRequests[$id] = [
+                'method' => 'textDocument/documentSymbol',
+                'realUri' => $realUri,
+                'sourceMap' => $doc['result']->sourceMap,
+                'source' => $doc['source'],
+                'inTypePosition' => false,
+                'typePrefix' => '',
+                'virtualInsertOffset' => null,
+                'virtualInsertLength' => 0,
+            ];
+        }
+
+        ($this->sendToUpstream)($msg);
+    }
+
+    /**
+     * @param array<string, mixed> $msg
+     */
+    private function handleUpstreamDiagnostics(array $msg): void
+    {
+        $params = self::asArray($msg['params'] ?? null);
+        $shadowUri = self::asString($params['uri'] ?? null);
+        if ($params === null || $shadowUri === null) {
+            return;
+        }
+
+        $realUri = $this->shadowToReal[$shadowUri] ?? null;
+        if ($realUri === null || ! isset($this->documents[$realUri])) {
+            // Suppress diagnostics for non-open or shadow-only files
+            return;
+        }
+
+        $doc = $this->documents[$realUri];
+        $rawUpstream = self::asArray($params['diagnostics'] ?? null) ?? [];
+        /** @var list<array<string, mixed>> $upstreamList */
+        $upstreamList = [];
+        foreach ($rawUpstream as $item) {
+            $itemArr = self::asArray($item);
+            if ($itemArr !== null) {
+                $upstreamList[] = $itemArr;
+            }
+        }
+
+        $merged = DiagnosticFilter::merge(
+            $doc['result']->diagnostics,
+            $doc['source'],
+            $doc['result']->sourceMap,
+            $upstreamList,
+        );
+
+        ($this->sendToClient)([
+            'jsonrpc' => '2.0',
+            'method' => 'textDocument/publishDiagnostics',
+            'params' => [
+                'uri' => $realUri,
+                'diagnostics' => $merged,
+            ],
+        ]);
+    }
+
+    private function publishTphpDiagnostics(string $realUri, string $source, TranspileResult $result): void
+    {
+        ($this->sendToClient)([
+            'jsonrpc' => '2.0',
+            'method' => 'textDocument/publishDiagnostics',
+            'params' => [
+                'uri' => $realUri,
+                'diagnostics' => DiagnosticFilter::fromTranspileErrors($result->diagnostics, $source),
+            ],
+        ]);
+    }
+
+    private function filterInitializeResult(mixed $result): mixed
+    {
+        $resArr = self::asArray($result);
+        if ($resArr === null) {
+            return $result;
+        }
+
+        $caps = self::asArray($resArr['capabilities'] ?? null) ?? [];
+
+        // Enforce Full text sync so our transpiler always has complete source cleanly
+        $caps['textDocumentSync'] = [
+            'openClose' => true,
+            'change' => 1, // Full
+            'save' => ['includeText' => true],
+        ];
+
+        // Add `<` as a completion trigger character for generics (`new Box<|`, `emptyBox<|`)
+        $comp = self::asArray($caps['completionProvider'] ?? null) ?? [];
+        $triggers = [];
+        if (\is_array($comp['triggerCharacters'] ?? null)) {
+            foreach ($comp['triggerCharacters'] as $ch) {
+                if (\is_string($ch)) {
+                    $triggers[] = $ch;
+                }
+            }
+        }
+        foreach (['>', ':', '$', '\\', '<', '@'] as $requiredTrigger) {
+            if (! \in_array($requiredTrigger, $triggers, true)) {
+                $triggers[] = $requiredTrigger;
+            }
+        }
+        $comp['triggerCharacters'] = $triggers;
+        $caps['completionProvider'] = $comp;
+
+        // Disable formatting & code actions so upstream never overwrites `.tphp` syntax
+        $caps['documentFormattingProvider'] = false;
+        $caps['documentRangeFormattingProvider'] = false;
+        unset($caps['documentOnTypeFormattingProvider']);
+        $caps['codeActionProvider'] = false;
+        $caps['renameProvider'] = false;
+
+        $resArr['capabilities'] = $caps;
+
+        return $resArr;
+    }
+
+    /**
+     * @param PendingRequest $pending
+     */
+    private function transformCompletionResult(mixed $result, array $pending): mixed
+    {
+        $isIncomplete = false;
+        /** @var list<array<string, mixed>> $items */
+        $items = [];
+        $wasListObject = false;
+
+        if (\is_array($result)) {
+            if (\array_key_exists('items', $result) && \is_array($result['items'])) {
+                $wasListObject = true;
+                $isIncomplete = (bool) ($result['isIncomplete'] ?? false);
+                foreach ($result['items'] as $rawItem) {
+                    $itemArr = self::asArray($rawItem);
+                    if ($itemArr !== null) {
+                        $items[] = $itemArr;
+                    }
+                }
+            } else {
+                foreach ($result as $rawItem) {
+                    $itemArr = self::asArray($rawItem);
+                    if ($itemArr !== null) {
+                        $items[] = $itemArr;
+                    }
+                }
+            }
+        }
+
+        $map = $pending['sourceMap'];
+        $transformed = [];
+        /** @var array<string, true> $seenLabels */
+        $seenLabels = [];
+
+        foreach ($items as $item) {
+            $label = self::asString($item['label'] ?? null);
+            if ($label !== null) {
+                $seenLabels[$label] = true;
+            }
+
+            if ($map !== null) {
+                $textEdit = self::asArray($item['textEdit'] ?? null);
+                if ($textEdit !== null) {
+                    $mappedEdit = $this->mapTextEditToSource($textEdit, $map, $pending);
+                    if ($mappedEdit !== null) {
+                        $item['textEdit'] = $mappedEdit;
+                    } else {
+                        unset($item['textEdit']);
+                    }
+                }
+
+                $additional = self::asArray($item['additionalTextEdits'] ?? null);
+                if ($additional !== null) {
+                    $mappedAdditional = [];
+                    foreach ($additional as $addEdit) {
+                        $addArr = self::asArray($addEdit);
+                        if ($addArr === null) {
+                            continue;
+                        }
+                        $mappedAdd = $this->mapTextEditToSource($addArr, $map, $pending);
+                        if ($mappedAdd !== null) {
+                            $mappedAdditional[] = $mappedAdd;
+                        }
+                    }
+                    $item['additionalTextEdits'] = $mappedAdditional;
+                }
+            }
+
+            $transformed[] = $item;
+        }
+
+        if ($pending['inTypePosition']) {
+            foreach (CompletionEnricher::builtinTypeCompletionItems($pending['typePrefix']) as $builtinItem) {
+                $kwLabel = self::asString($builtinItem['label'] ?? null);
+                if ($kwLabel !== null && ! isset($seenLabels[$kwLabel])) {
+                    $transformed[] = $builtinItem;
+                    $seenLabels[$kwLabel] = true;
+                }
+            }
+        }
+
+        if ($wasListObject) {
+            return [
+                'isIncomplete' => $isIncomplete,
+                'items' => $transformed,
+            ];
+        }
+
+        return $transformed;
+    }
+
+    /**
+     * @param array<string, mixed> $textEdit
+     * @param PendingRequest $pending
+     *
+     * @return array<string, mixed>|null
+     */
+    private function mapTextEditToSource(array $textEdit, SourceMap $map, array $pending): ?array
+    {
+        $range = self::asArray($textEdit['range'] ?? null);
+        if ($range === null) {
+            return null;
+        }
+
+        $mappedRange = self::mapRangeToSource($range, $map);
+        if ($mappedRange === null) {
+            return null;
+        }
+
+        // If a virtual `>` or `mixed>` was inserted at the cursor during completion,
+        // ensure the mapped edit range never extends past the real cursor into inserted bytes
+        if ($pending['virtualInsertOffset'] !== null && $pending['source'] !== null) {
+            $cursorOffset = $pending['virtualInsertOffset'];
+            $endOffset = CompletionEnricher::utf16PositionToByteOffset(
+                $pending['source'],
+                $mappedRange['end']['line'],
+                $mappedRange['end']['character'],
+            );
+            if ($endOffset > $cursorOffset) {
+                $clamped = $map->toSourcePosition($mappedRange['start']['line'], $mappedRange['start']['character'], utf16: true);
+                // Recompute real cursor (line, utf16Col) from `$cursorOffset`
+                $realCursorPos = self::byteOffsetToUtf16Position($pending['source'], $cursorOffset);
+                $mappedRange['end'] = ['line' => $realCursorPos['line'], 'character' => $realCursorPos['column']];
+                if (
+                    $mappedRange['start']['line'] > $mappedRange['end']['line']
+                    || ($mappedRange['start']['line'] === $mappedRange['end']['line'] && $mappedRange['start']['character'] > $mappedRange['end']['character'])
+                ) {
+                    $mappedRange['start'] = $mappedRange['end'];
+                }
+                unset($clamped);
+            }
+        }
+
+        $textEdit['range'] = $mappedRange;
+
+        return $textEdit;
+    }
+
+    private function transformHoverResult(mixed $result, ?SourceMap $map): mixed
+    {
+        $resArr = self::asArray($result);
+        if ($resArr === null || $map === null) {
+            return $result;
+        }
+
+        if (isset($resArr['range'])) {
+            $mapped = self::mapRangeToSource(self::asArray($resArr['range']), $map);
+            if ($mapped !== null) {
+                $resArr['range'] = $mapped;
+            }
+        }
+
+        return $resArr;
+    }
+
+    private function transformLocationsResult(mixed $result): mixed
+    {
+        if (! \is_array($result)) {
+            return $result;
+        }
+
+        // Single Location (`{uri, range}`)
+        $resultArr = self::asArray($result);
+        if ($resultArr !== null && isset($resultArr['uri']) && \is_string($resultArr['uri'])) {
+            return $this->mapLocation($resultArr);
+        }
+
+        // List of Location or LocationLink
+        $out = [];
+        foreach ($result as $entry) {
+            $entryArr = self::asArray($entry);
+            if ($entryArr === null) {
+                continue;
+            }
+            $out[] = $this->mapLocation($entryArr);
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param array<string, mixed> $loc
+     *
+     * @return array<string, mixed>
+     */
+    private function mapLocation(array $loc): array
+    {
+        if (isset($loc['uri']) && \is_string($loc['uri'])) {
+            $shadowUri = $loc['uri'];
+            $realUri = $this->resolveRealUri($shadowUri);
+            $loc['uri'] = $realUri;
+            $targetMap = $this->getSourceMapForUri($realUri);
+            if ($targetMap !== null && isset($loc['range'])) {
+                $mapped = self::mapRangeToSource(self::asArray($loc['range']), $targetMap);
+                if ($mapped !== null) {
+                    $loc['range'] = $mapped;
+                }
+            }
+        }
+
+        if (isset($loc['targetUri']) && \is_string($loc['targetUri'])) {
+            $realTarget = $this->resolveRealUri($loc['targetUri']);
+            $loc['targetUri'] = $realTarget;
+            $targetMap = $this->getSourceMapForUri($realTarget);
+            if ($targetMap !== null) {
+                foreach (['targetRange', 'targetSelectionRange'] as $rangeKey) {
+                    if (isset($loc[$rangeKey])) {
+                        $mapped = self::mapRangeToSource(self::asArray($loc[$rangeKey]), $targetMap);
+                        if ($mapped !== null) {
+                            $loc[$rangeKey] = $mapped;
+                        }
+                    }
+                }
+            }
+        }
+
+        return $loc;
+    }
+
+    private function transformDocumentSymbols(mixed $result, ?SourceMap $map): mixed
+    {
+        if (! \is_array($result) || $map === null) {
+            return $result;
+        }
+
+        $out = [];
+        foreach ($result as $sym) {
+            $symArr = self::asArray($sym);
+            if ($symArr === null) {
+                continue;
+            }
+
+            foreach (['range', 'selectionRange'] as $key) {
+                if (isset($symArr[$key])) {
+                    $mapped = self::mapRangeToSource(self::asArray($symArr[$key]), $map);
+                    if ($mapped !== null) {
+                        $symArr[$key] = $mapped;
+                    }
+                }
+            }
+
+            $symLoc = self::asArray($symArr['location'] ?? null);
+            if ($symLoc !== null) {
+                $symArr['location'] = $this->mapLocation($symLoc);
+            }
+
+            if (isset($symArr['children']) && \is_array($symArr['children'])) {
+                $symArr['children'] = $this->transformDocumentSymbols($symArr['children'], $map);
+            }
+
+            $out[] = $symArr;
+        }
+
+        return $out;
+    }
+
+    private function resolveRealUri(string $shadowUri): string
+    {
+        if (isset($this->shadowToReal[$shadowUri])) {
+            return $this->shadowToReal[$shadowUri];
+        }
+
+        if ($this->workspace !== null) {
+            return $this->workspace->uriMapper()->toRealUri($shadowUri);
+        }
+
+        return $shadowUri;
+    }
+
+    private function getSourceMapForUri(string $realUri): ?SourceMap
+    {
+        if (isset($this->documents[$realUri])) {
+            return $this->documents[$realUri]['result']->sourceMap;
+        }
+
+        $path = UriMapper::uriToPath($realUri);
+        if ($path !== null && UriMapper::isTphpPath($path) && is_file($path)) {
+            $src = @file_get_contents($path);
+            if ($src !== false) {
+                return Lang::transpileWithMap($src, $path, tolerant: true, lspMode: true)->sourceMap;
+            }
+        }
+
+        return null;
+    }
+
+    private function ensureWorkspaceForPath(string $realPath): ShadowWorkspace
+    {
+        if ($this->workspace === null) {
+            $this->workspace = new ShadowWorkspace(\dirname($realPath));
+        }
+
+        return $this->workspace;
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    private function extractRootPath(array $params): string
+    {
+        $rootUri = self::asString($params['rootUri'] ?? null);
+        if ($rootUri !== null) {
+            $path = UriMapper::uriToPath($rootUri);
+            if ($path !== null) {
+                return $path;
+            }
+        }
+
+        $folders = self::asArray($params['workspaceFolders'] ?? null);
+        if ($folders !== null && isset($folders[0]) && \is_array($folders[0])) {
+            $firstUri = self::asString($folders[0]['uri'] ?? null);
+            if ($firstUri !== null) {
+                $path = UriMapper::uriToPath($firstUri);
+                if ($path !== null) {
+                    return $path;
+                }
+            }
+        }
+
+        $rootPath = self::asString($params['rootPath'] ?? null);
+        if ($rootPath !== null && $rootPath !== '') {
+            return $rootPath;
+        }
+
+        return getcwd() ?: '.';
+    }
+
+    /**
+     * @return PendingRequest
+     */
+    private static function emptyPending(string $method): array
+    {
+        return [
+            'method' => $method,
+            'realUri' => null,
+            'sourceMap' => null,
+            'source' => null,
+            'inTypePosition' => false,
+            'typePrefix' => '',
+            'virtualInsertOffset' => null,
+            'virtualInsertLength' => 0,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed>|null $range
+     *
+     * @return array{start: array{line: int, character: int}, end: array{line: int, character: int}}|null
+     */
+    private static function mapRangeToSource(?array $range, SourceMap $map): ?array
+    {
+        if ($range === null) {
+            return null;
+        }
+
+        $start = self::asArray($range['start'] ?? null);
+        $end = self::asArray($range['end'] ?? null);
+        if ($start === null || $end === null) {
+            return null;
+        }
+
+        $sLine = self::asInt($start['line'] ?? null);
+        $sChar = self::asInt($start['character'] ?? null);
+        $eLine = self::asInt($end['line'] ?? null);
+        $eChar = self::asInt($end['character'] ?? null);
+
+        if ($sLine === null || $sChar === null || $eLine === null || $eChar === null) {
+            return null;
+        }
+
+        $mappedStart = $map->toSourcePosition($sLine, $sChar, utf16: true);
+        $mappedEnd = $map->toSourcePosition($eLine, $eChar, utf16: true);
+
+        return [
+            'start' => ['line' => $mappedStart['line'], 'character' => $mappedStart['column']],
+            'end' => ['line' => $mappedEnd['line'], 'character' => $mappedEnd['column']],
+        ];
+    }
+
+    private static function applyIncrementalChange(string $source, mixed $range, string $replacement): string
+    {
+        $rArr = self::asArray($range);
+        if ($rArr === null) {
+            return $replacement;
+        }
+
+        $start = self::asArray($rArr['start'] ?? null);
+        $end = self::asArray($rArr['end'] ?? null);
+        if ($start === null || $end === null) {
+            return $replacement;
+        }
+
+        $sLine = self::asInt($start['line'] ?? null);
+        $sChar = self::asInt($start['character'] ?? null);
+        $eLine = self::asInt($end['line'] ?? null);
+        $eChar = self::asInt($end['character'] ?? null);
+
+        if ($sLine === null || $sChar === null || $eLine === null || $eChar === null) {
+            return $replacement;
+        }
+
+        $startOff = CompletionEnricher::utf16PositionToByteOffset($source, $sLine, $sChar);
+        $endOff = CompletionEnricher::utf16PositionToByteOffset($source, $eLine, $eChar);
+
+        return substr($source, 0, $startOff) . $replacement . substr($source, $endOff);
+    }
+
+    /**
+     * @return array{line: int, column: int}
+     */
+    private static function byteOffsetToUtf16Position(string $source, int $byteOffset): array
+    {
+        $clamped = max(0, min($byteOffset, \strlen($source)));
+        $prefix = substr($source, 0, $clamped);
+        $line = substr_count($prefix, "\n");
+        $lastNl = strrpos($prefix, "\n");
+        $lineStart = $lastNl !== false ? $lastNl + 1 : 0;
+
+        $pos = $lineStart;
+        $units = 0;
+
+        while ($pos < $clamped) {
+            $byte = \ord($source[$pos]);
+            if ($byte < 0x80) {
+                $pos += 1;
+                $units += 1;
+            } elseif (($byte & 0xE0) === 0xC0) {
+                $pos += 2;
+                $units += 1;
+            } elseif (($byte & 0xF0) === 0xE0) {
+                $pos += 3;
+                $units += 1;
+            } elseif (($byte & 0xF8) === 0xF0) {
+                $pos += 4;
+                $units += 2;
+            } else {
+                $pos += 1;
+                $units += 1;
+            }
+        }
+
+        return ['line' => $line, 'column' => $units];
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private static function asArray(mixed $value): ?array
+    {
+        if (! \is_array($value)) {
+            return null;
+        }
+
+        /** @var array<string, mixed> $value */
+        return $value;
+    }
+
+    private static function asString(mixed $value): ?string
+    {
+        return \is_string($value) ? $value : null;
+    }
+
+    private static function asInt(mixed $value): ?int
+    {
+        return \is_int($value) ? $value : null;
+    }
+
+    private static function asId(mixed $value): int|string|null
+    {
+        return (\is_int($value) || \is_string($value)) ? $value : null;
+    }
+}

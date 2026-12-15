@@ -17,6 +17,7 @@ final class CommandRunner
         'build',
         'clean',
         'run',
+        'lsp',
         'help',
     ];
 
@@ -54,6 +55,10 @@ final class CommandRunner
             return (new RunCommand())->execute($args, $outputStream, $errorStream);
         }
 
+        if ($firstArg === 'lsp') {
+            return (new LspCommand())->execute($args, $errorStream);
+        }
+
         $hasFileExtension = str_contains(basename($firstArg), '.');
         if (is_file($firstArg) || $hasFileExtension) {
             return (new RunCommand())->execute($args, $outputStream, $errorStream);
@@ -85,6 +90,7 @@ final class CommandRunner
         fwrite($outputStream, '    ' . $c('build', 'green') . " [--out=dir] [--force]  Compile .tphp files to .php and run after_build hooks\n");
         fwrite($outputStream, '    ' . $c('clean', 'green') . " [--out=dir]            Remove generated .php build artifacts\n");
         fwrite($outputStream, '    ' . $c('run', 'green') . " <script.tphp>            Execute a .tphp script via JIT with TypePHP\n");
+        fwrite($outputStream, '    ' . $c('lsp', 'green') . " [--backend=cmd]         Start the .tphp Language Server proxy (stdio)\n");
         fwrite($outputStream, '    ' . $c('help', 'green') . "                         Display this help menu\n\n");
     }
 }

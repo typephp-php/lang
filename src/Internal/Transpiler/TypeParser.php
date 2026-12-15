@@ -154,7 +154,14 @@ final class TypeParser
             $abortTok = $stream->current();
             if (
                 $abortTok !== null
-                && (isset(self::GENERIC_ABORT_TOKENS[$abortTok->id]) || $abortTok->text === ';' || TokenStream::isCloseBrace($abortTok))
+                && (
+                    $abortTok->text === ';'
+                    || TokenStream::isCloseBrace($abortTok)
+                    || (
+                        isset(self::GENERIC_ABORT_TOKENS[$abortTok->id])
+                        && ! self::looksLikeGenericTypePrefix($stream)
+                    )
+                )
             ) {
                 throw new TranspileError('Unclosed generic argument list `<...>`', $stream->sourceFile(), $openLine);
             }
@@ -1402,6 +1409,22 @@ final class TypeParser
             : "Unknown type '{$name}'";
 
         return new TranspileError($message, $file, $line);
+    }
+
+    private static function looksLikeGenericTypePrefix(TokenStream $stream): bool
+    {
+        $next = $stream->peekSignificant(1);
+        if ($next === null) {
+            return false;
+        }
+
+        return $next->text === '>'
+            || $next->id === \T_SR
+            || $next->text === ','
+            || $next->text === '|'
+            || $next->text === '&'
+            || $next->text === '<'
+            || $next->text === '[';
     }
 
     private static function formatArrowReturnPhpDoc(string $returnPhpDoc): string
