@@ -39,6 +39,10 @@ final class ShimInstaller
      */
     public static function install(?string $binSourcePath = null): array
     {
+        if (filter_var(getenv('TPHP_NO_SHIM'), \FILTER_VALIDATE_BOOLEAN)) {
+            return [];
+        }
+
         $realBin = realpath($binSourcePath ?? (__DIR__ . '/../../../bin/tphp'));
         if ($realBin === false || ! is_file($realBin)) {
             return [];
@@ -216,6 +220,13 @@ PHP;
 
     private static function ensureUnixLocalBinInShellRc(): void
     {
+        if (
+            filter_var(getenv('TPHP_NO_SHIM'), \FILTER_VALIDATE_BOOLEAN)
+            || filter_var(getenv('CI'), \FILTER_VALIDATE_BOOLEAN)
+        ) {
+            return;
+        }
+
         $home = getenv('HOME');
         if (! \is_string($home) || $home === '') {
             return;

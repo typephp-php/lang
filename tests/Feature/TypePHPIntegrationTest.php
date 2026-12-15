@@ -633,4 +633,147 @@ TPHP);
             removeIntegrationDir($tmpDir);
         }
     });
+
+    test('enforces chained new Box<T>()->..., chained fn<T>()->..., and multi-file multi-level subclass overrides at runtime', function () {
+        $tmpDir = createIntegrationFixtureDir();
+        $ns = 'TphpChain_' . bin2hex(random_bytes(3));
+
+        try {
+            file_put_contents($tmpDir . '/Chainables.tphp', <<<TPHP
+<?php
+
+namespace {$ns};
+
+class Dog {}
+class Car {}
+
+class Box<T>
+{
+    public list<T> \$items = [];
+
+    public function __construct(?T \$initial = null)
+    {
+        if (\$initial !== null) {
+            \$this->items[] = \$initial;
+        }
+    }
+
+    public function add(T \$item): void
+    {
+        \$this->items[] = \$item;
+    }
+
+    public function get(): ?T
+    {
+        return \$this->items[0] ?? null;
+    }
+}
+
+/**
+ * @template T
+ * @return Box<T>
+ */
+function emptyBox<T>(): Box<T>
+{
+    return new Box<T>();
+}
+
+class ChainedRunner
+{
+    public static function validChainedNew(): ?Dog
+    {
+        return new Box<Dog>(new Dog())->get();
+    }
+
+    public static function failChainedNewWrongItem(): void
+    {
+        new Box<Dog>()->add(new Car());
+    }
+
+    public static function failChainedEmptyBoxWrongItem(): void
+    {
+        emptyBox<Dog>()->add(new Car());
+    }
+}
+TPHP);
+
+            // Multi-file Comparable<T> -> User -> AdminUser
+            file_put_contents($tmpDir . '/Comparable.tphp', <<<TPHP
+<?php
+
+namespace {$ns};
+
+interface Comparable<T of Comparable<T>>
+{
+    public function compareTo(T \$other): int;
+}
+TPHP);
+
+            file_put_contents($tmpDir . '/User.tphp', <<<TPHP
+<?php
+
+namespace {$ns};
+
+class User implements Comparable<User>
+{
+    public function __construct(public int \$score) {}
+
+    public function compareTo(User \$other): int
+    {
+        return \$this->score <=> \$other->score;
+    }
+}
+TPHP);
+
+            file_put_contents($tmpDir . '/AdminUser.tphp', <<<TPHP
+<?php
+
+namespace {$ns};
+
+class AdminUser extends User
+{
+    public function compareTo(User \$other): int
+    {
+        return (\$this->score <=> \$other->score) * 2;
+    }
+
+    public function setLevel(positive-int \$level): int
+    {
+        return \$level;
+    }
+}
+TPHP);
+
+            Lang::addPsr4($ns . '\\', $tmpDir);
+            TypePHP::setConfig([
+                'include' => [$tmpDir . '/**'],
+                'cache' => false,
+            ]);
+            Lang::boot();
+
+            require_once $tmpDir . '/Chainables.tphp';
+
+            /** @var class-string $runnerClass */
+            $runnerClass = $ns . '\\ChainedRunner';
+            /** @var class-string $dogClass */
+            $dogClass = $ns . '\\Dog';
+            /** @var class-string $adminClass */
+            $adminClass = $ns . '\\AdminUser';
+            /** @var class-string $userClass */
+            $userClass = $ns . '\\User';
+
+            expect($runnerClass::validChainedNew())->toBeInstanceOf($dogClass);
+            expect(static fn () => $runnerClass::failChainedNewWrongItem())->toThrow(TypePHPTypeError::class);
+            expect(static fn () => $runnerClass::failChainedEmptyBoxWrongItem())->toThrow(TypePHPTypeError::class);
+
+            $admin = new $adminClass(10);
+            $user = new $userClass(5);
+            expect($admin->compareTo($user))->toBe(2)
+                ->and($admin->setLevel(3))->toBe(3)
+            ;
+            expect(static fn () => $admin->setLevel(-1))->toThrow(TypePHPTypeError::class);
+        } finally {
+            removeIntegrationDir($tmpDir);
+        }
+    });
 });

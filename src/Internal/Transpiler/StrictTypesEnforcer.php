@@ -76,7 +76,9 @@ final class StrictTypesEnforcer
             if ($firstOpenTag !== null && ! $hasLeadingHtml && ! $hasStrictTypesOne) {
                 $tagText = $firstOpenTag->text;
                 // `T_OPEN_TAG` starts with `<?php` (5 bytes) followed by trailing space/newline (if any).
-                $trailing = substr($tagText, 5);
+                $trailing = strncasecmp($tagText, '<?php', 5) === 0
+                    ? substr($tagText, 5)
+                    : substr($tagText, 2);
                 $replacement = ($trailing === '')
                     ? '<?php declare(strict_types=1); '
                     : '<?php declare(strict_types=1);' . $trailing;

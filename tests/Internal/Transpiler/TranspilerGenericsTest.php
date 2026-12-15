@@ -297,4 +297,72 @@ TPHP;
             ->and($php)->toContain('/** @var static-closure */ public \Closure $cb;')
         ;
     });
+
+    test('transpiles non-promoted typed property defaults including new Box<T>(), anonymous classes, and backed hooks', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+class Container
+{
+    public Box<int> $box = new Box<int>(1);
+    public object $anon = new class extends Box<Dog> {};
+    public non-empty-string $label = 'init' {
+        set(non-empty-string $v) {
+            $this->label = $v;
+        }
+    }
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/PropDefaults.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('/** @var Box<int> */ public Box $box = /** @var Box<int> */ new Box(1);')
+            ->and($php)->toContain('/** @extends Box<Dog> */ new class extends Box {};')
+            ->and($php)->toContain('/** @var non-empty-string */ public string $label = \'init\' {')
+            ->and($php)->toContain('set(string $v)')
+        ;
+    });
+
+    test('erases parameter types on multi-level subclasses overriding generic methods while keeping non-overriding methods native', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+interface Comparable<T of Comparable<T>>
+{
+    public function compareTo(T $other): int;
+}
+
+class User implements Comparable<User>
+{
+    public function compareTo(User $other): int
+    {
+        return 0;
+    }
+
+    public function addFriend(User $friend): void {}
+}
+
+class AdminUser extends User
+{
+    public function compareTo(User $other): int
+    {
+        return 1;
+    }
+
+    public function setRole(non-empty-string $role): void {}
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/MultiLevel.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('class User implements Comparable')
+            ->and($php)->toContain('public function addFriend(User $friend): void {}')
+            ->and($php)->toContain('/** @param User $other */ public function compareTo(mixed $other): int')
+            ->and($php)->toContain('/** @param non-empty-string $role */ public function setRole(string $role): void {}')
+        ;
+
+        expect(substr_count($php, '/** @param User $other */ public function compareTo(mixed $other): int'))->toBe(2);
+    });
 });

@@ -81,4 +81,14 @@ describe('StrictTypesEnforcer', function () {
             ;
         }
     });
+
+    test('preserves uppercase <?PHP and short <? open tags without losing trailing newline', function () {
+        $upper = "<?PHP\n\nclass Box {}\n";
+        expect(enforceStrictTypes($upper))->toBe("<?php declare(strict_types=1);\n\nclass Box {}\n");
+
+        if (filter_var(\ini_get('short_open_tag'), \FILTER_VALIDATE_BOOLEAN)) {
+            $short = "<?\n\nclass Box {}\n";
+            expect(enforceStrictTypes($short))->toBe("<?php declare(strict_types=1);\n\nclass Box {}\n");
+        }
+    });
 });

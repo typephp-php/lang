@@ -28,7 +28,7 @@ TPHP;
             ->and($php)->toContain('/** @var positive-int $x */ $x = 1;')
             ->and($php)->toContain('/** @var Box<int> $b */ $b = new Box(1);')
             ->and($php)->toContain('/** @var Box<int> $c */ $c = new Box(1);')
-            ->and($php)->toContain('$d = /** @var Box<int> */ new Box(1)->unwrap();')
+            ->and($php)->toContain('$d = (/** @var Box<int> */ new Box(1))->unwrap();')
             ->and($php)->toContain('foo(/** @var Box<int> */ new Box(1));')
             ->and($php)->toContain('/** @var Box<int> */ new Box;')
             ->and($php)->toContain('/** @var Box<int> $nested */ $nested = new Box(/** @var Inner<non-empty-string> */ new Inner(\'ok\'));')
@@ -210,6 +210,31 @@ TPHP;
             ->and($validOut)->toContain('/** @var interface-string $iface */ $iface = Countable::class;')
             ->and($validOut)->toContain('/** @var static-closure $cb */ $cb = static fn () => 1;')
             ->and($validOut)->toContain('return-FOO;')
+        ;
+    });
+
+    test('parenthesizes dereferenced generic new and direct calls so Phase 2 attaches contracts to the inner node', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function run(Closure $make): void
+{
+    $a = new Box<Dog>(new Dog('Rex'))->get();
+    $b = new Box<int>->unwrap();
+    $c = (new Box<int>(1))->unwrap();
+    emptyBox<Dog>()->add(new Car());
+    $make<Dog>()->add(new Car());
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/Chained.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('$a = (/** @var Box<Dog> */ new Box(new Dog(\'Rex\')))->get();')
+            ->and($php)->toContain('$b = (/** @var Box<int> */ new Box)->unwrap();')
+            ->and($php)->toContain('$c = (/** @var Box<int> */ new Box(1))->unwrap();')
+            ->and($php)->toContain('(/** @template-bind <Dog> */ emptyBox())->add(new Car());')
+            ->and($php)->toContain('(/** @template-bind <Dog> */ $make())->add(new Car());')
         ;
     });
 });

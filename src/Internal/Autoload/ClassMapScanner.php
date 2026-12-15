@@ -147,7 +147,7 @@ final class ClassMapScanner
         $mtimeInt = $mtime !== false ? $mtime : 0;
 
         if (isset(self::$fileCache[$normFile]) && self::$fileCache[$normFile]['mtime'] === $mtimeInt) {
-            return self::indexList($selfClasses = self::$fileCache[$normFile]['classes'], $normFile);
+            return self::indexList(self::$fileCache[$normFile]['classes'], $normFile);
         }
 
         $source = @file_get_contents($normFile);
