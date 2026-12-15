@@ -6,6 +6,11 @@
     "tphp"
   ],
   "injections": {
+    "L:text.html.tphp source.php -comment -string": {
+      "patterns": [
+        { "include": "#tphp-injections" }
+      ]
+    },
     "text.html.tphp - (meta.embedded | meta.tag), L:((text.html.tphp meta.tag) - (meta.embedded.block.php | meta.embedded.line.php))": {
       "patterns": [
         { "include": "#php-tag" }
@@ -40,7 +45,7 @@
             "1": { "name": "source.php" }
           },
           "patterns": [
-            { "include": "source.php" }
+            { "include": "#tphp-php-body" }
           ]
         },
         {
@@ -56,8 +61,683 @@
             "1": { "name": "source.php" }
           },
           "patterns": [
+            { "include": "#tphp-php-body" }
+          ]
+        }
+      ]
+    },
+    "tphp-php-body": {
+      "patterns": [
+        { "include": "#tphp-comments-and-strings" },
+        { "include": "#tphp-injections" },
+        { "include": "#tphp-property-declaration" },
+        { "include": "#tphp-property-access" },
+        { "include": "#tphp-block" },
+        { "include": "source.php" }
+      ]
+    },
+    "tphp-comments-and-strings": {
+      "patterns": [
+        {
+          "name": "comment.block.documentation.phpdoc.php",
+          "begin": "/\\*\\*(?!/)",
+          "end": "\\*/",
+          "patterns": [
+            {
+              "name": "keyword.other.phpdoc.php",
+              "match": "@[a-zA-Z0-9_-]+"
+            }
+          ]
+        },
+        {
+          "name": "comment.block.php",
+          "begin": "/\\*",
+          "end": "\\*/"
+        },
+        {
+          "name": "comment.line.double-slash.php",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.line.number-sign.php",
+          "match": "#(?!\\[).*$"
+        },
+        {
+          "name": "string.unquoted.nowdoc.php",
+          "begin": "<<<\\s*'([a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\x80-\\xff]*)'\\s*$",
+          "end": "^\\s*\\1\\b"
+        },
+        {
+          "name": "string.unquoted.heredoc.php",
+          "begin": "<<<\\s*([a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\x80-\\xff]*)\\s*$",
+          "end": "^\\s*\\1\\b",
+          "patterns": [
+            { "include": "#tphp-string-interpolation" }
+          ]
+        },
+        {
+          "name": "string.quoted.single.php",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            { "name": "constant.character.escape.php", "match": "\\\\['\\\\]" }
+          ]
+        },
+        {
+          "name": "string.quoted.double.php",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.php", "match": "\\\\." },
+            { "include": "#tphp-string-interpolation" }
+          ]
+        }
+      ]
+    },
+    "tphp-string-interpolation": {
+      "patterns": [
+        {
+          "begin": "\\{\\$",
+          "beginCaptures": {
+            "0": { "name": "punctuation.definition.variable.php" }
+          },
+          "end": "\\}",
+          "patterns": [
+            { "include": "#tphp-property-access" },
             { "include": "source.php" }
           ]
+        },
+        {
+          "name": "variable.other.php",
+          "match": "\\$[a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\x80-\\xff]*"
+        }
+      ]
+    },
+    "tphp-block": {
+      "begin": "\\{",
+      "beginCaptures": {
+        "0": { "name": "punctuation.section.scope.begin.php" }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.section.scope.end.php" }
+      },
+      "patterns": [
+        { "include": "#tphp-php-body" }
+      ]
+    },
+    "tphp-property-access": {
+      "match": "(->|\\?->)([a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\x80-\\xff]*)(?!\\s*[<\\(])",
+      "captures": {
+        "1": { "name": "keyword.operator.class.php" },
+        "2": { "name": "variable.other.property.php" }
+      }
+    },
+    "tphp-property-declaration": {
+      "name": "meta.property.tphp",
+      "begin": "\\b((?:(?:public|protected|private|var|readonly|final|abstract)(?:\\(\\s*set\\s*\\))?\\s+)+(?:static\\s+)?)(?!function\\b|fn\\b|const\\b|class\\b|interface\\b|trait\\b|enum\\b)",
+      "beginCaptures": {
+        "1": {
+          "patterns": [
+            {
+              "match": "\\b(public|protected|private)(?:\\(\\s*(set)\\s*\\))?\\b",
+              "captures": {
+                "1": { "name": "storage.modifier.php" },
+                "2": { "name": "storage.modifier.php" }
+              }
+            },
+            {
+              "name": "storage.modifier.php",
+              "match": "\\b(static|readonly|final|abstract|var)\\b"
+            }
+          ]
+        }
+      },
+      "end": "(?=[;=\\{])",
+      "patterns": [
+        { "include": "#tphp-arrow-callable-type" },
+        { "include": "#tphp-shape" },
+        {
+          "name": "variable.other.property.php",
+          "match": "\\$[a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\x80-\\xff]*"
+        },
+        { "include": "#tphp-type-expr" }
+      ]
+    },
+    "tphp-injections": {
+      "patterns": [
+        { "include": "#tphp-pipe-operator" },
+        { "include": "#tphp-import-type" },
+        { "include": "#tphp-type-alias" },
+        { "include": "#tphp-mutates" },
+        { "include": "#tphp-property-hooks" },
+        { "include": "#tphp-out-param" },
+        { "include": "#tphp-shorthand-generic-arrow" },
+        { "include": "#tphp-function-declaration" },
+        { "include": "#tphp-classlike-declaration" },
+        { "include": "#tphp-closure-generics" },
+        { "include": "#tphp-arrow-callable-type" },
+        { "include": "#tphp-shape" },
+        { "include": "#tphp-builtin-generic-types" },
+        { "include": "#tphp-builtin-refinements" },
+        { "include": "#tphp-typed-local-scalar" },
+        { "include": "#tphp-closure-call-generics" },
+        { "include": "#tphp-member-call-generics" },
+        { "include": "#tphp-nullsafe-call-generics" },
+        { "include": "#tphp-direct-call-generics" },
+        { "include": "#tphp-attached-generics" }
+      ]
+    },
+    "tphp-pipe-operator": {
+      "name": "keyword.control.pipe.tphp",
+      "match": "\\|>"
+    },
+    "tphp-import-type": {
+      "name": "meta.import-type.tphp",
+      "begin": "(?:^|(?<=[;{}]))\\s*\\b(import)\\b\\s+\\b(type)\\b(?=\\s*(?:\\{|[a-zA-Z_\\x80-\\xff]))",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.import.tphp" },
+        "2": { "name": "storage.type.alias.tphp" }
+      },
+      "end": ";",
+      "endCaptures": {
+        "0": { "name": "punctuation.terminator.expression.tphp" }
+      },
+      "patterns": [
+        {
+          "name": "keyword.control.import.tphp",
+          "match": "\\b(from|as)\\b"
+        },
+        {
+          "name": "storage.type.function.tphp",
+          "match": "\\b(function)\\b"
+        },
+        {
+          "name": "punctuation.separator.inheritance.tphp",
+          "match": "::"
+        },
+        {
+          "name": "punctuation.section.braces.tphp",
+          "match": "[{}]"
+        },
+        {
+          "name": "punctuation.separator.delimiter.tphp",
+          "match": ","
+        },
+        {
+          "name": "entity.name.type.alias.tphp",
+          "match": "[a-zA-Z_\\\\\\x80-\\xff][a-zA-Z0-9_\\\\\\x80-\\xff]*"
+        }
+      ]
+    },
+    "tphp-type-alias": {
+      "name": "meta.type-alias.tphp",
+      "begin": "(?:^|(?<=[;{}]))\\s*\\b(type)\\b\\s+([a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\x80-\\xff]*)(?=\\s*(?:<|=))",
+      "beginCaptures": {
+        "1": { "name": "storage.type.alias.tphp" },
+        "2": { "name": "entity.name.type.alias.tphp" }
+      },
+      "end": ";",
+      "endCaptures": {
+        "0": { "name": "punctuation.terminator.expression.tphp" }
+      },
+      "patterns": [
+        { "include": "#tphp-template-params" },
+        {
+          "name": "keyword.operator.assignment.tphp",
+          "match": "="
+        },
+        { "include": "#tphp-type-expr" }
+      ]
+    },
+    "tphp-mutates": {
+      "name": "meta.typestate.mutates.tphp",
+      "begin": "(?<!function\\s)(?<!->)(?<!::)\\b(mutates)\\b(?=\\s*(?:<|\\())",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.mutates.tphp" }
+      },
+      "end": "(?=[;{])",
+      "patterns": [
+        { "include": "#tphp-type-arguments" },
+        { "include": "#tphp-type-expr" }
+      ]
+    },
+    "tphp-property-hooks": {
+      "patterns": [
+        {
+          "name": "meta.property.hook.set.tphp",
+          "begin": "(?:^|(?<=[;{}]))\\s*(?:(final)\\s+)?\\b(set)\\b(?=\\s*\\([^;{}]*\\)\\s*(?:=>|\\{)|\\s*\\(\\s*[^\\s$)][^;{}()]*\\s+\\$[a-zA-Z_\\x80-\\xff][^;{}()]*\\)\\s*;)",
+          "beginCaptures": {
+            "1": { "name": "storage.modifier.php" },
+            "2": { "name": "storage.type.hook.tphp" }
+          },
+          "end": "(?==>|[{;])",
+          "patterns": [
+            { "include": "#tphp-function-param-list" }
+          ]
+        },
+        {
+          "match": "(?:^|(?<=[;{}]))\\s*(?:(final)\\s+)?(&\\s*)?\\b(get|set)\\b(?=\\s*(?:=>|[;{]))",
+          "captures": {
+            "1": { "name": "storage.modifier.php" },
+            "2": { "name": "storage.modifier.reference.php" },
+            "3": { "name": "storage.type.hook.tphp" }
+          }
+        }
+      ]
+    },
+    "tphp-out-param": {
+      "name": "storage.modifier.out.tphp",
+      "match": "(?<=[(,\\s])\\b(out)\\b(?=\\s+[^=,;)\\n]+&)"
+    },
+    "tphp-shorthand-generic-arrow": {
+      "name": "meta.function.arrow.generic.tphp",
+      "begin": "(?:^|(?<=[=(,:\\[\\s]))(<)(?=\\s*[a-zA-Z_\\x80-\\xff][^;{}]*>\\s*\\([^;{}]*\\)\\s*(?::[^;{}]+)?=>)",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.typeparameters.begin.tphp" }
+      },
+      "end": ">",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.typeparameters.end.tphp" }
+      },
+      "patterns": [
+        { "include": "#tphp-template-param-body" }
+      ]
+    },
+    "tphp-function-declaration": {
+      "name": "meta.function.tphp",
+      "begin": "\\b((?:(?:public|protected|private|static|final|abstract)\\s+)*)(function)\\s+(&\\s*)?([a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\x80-\\xff]*)(?=\\s*[<(])",
+      "beginCaptures": {
+        "1": {
+          "patterns": [
+            {
+              "name": "storage.modifier.php",
+              "match": "\\b(public|protected|private|static|final|abstract)\\b"
+            }
+          ]
+        },
+        "2": { "name": "storage.type.function.php" },
+        "3": { "name": "storage.modifier.reference.php" },
+        "4": { "name": "entity.name.function.php" }
+      },
+      "end": "(?=[;{])",
+      "patterns": [
+        { "include": "#tphp-template-params" },
+        { "include": "#tphp-mutates" },
+        { "include": "#tphp-function-param-list" },
+        {
+          "name": "meta.function.return-type.tphp",
+          "begin": ":",
+          "beginCaptures": {
+            "0": { "name": "punctuation.separator.return-type.php" }
+          },
+          "end": "(?=\\bmutates\\b|[;{])",
+          "patterns": [
+            { "include": "#tphp-type-expr" }
+          ]
+        }
+      ]
+    },
+    "tphp-function-param-list": {
+      "name": "meta.function.parameters.tphp",
+      "begin": "\\(",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.parameters.begin.php" }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.parameters.end.php" }
+      },
+      "patterns": [
+        {
+          "name": "meta.attribute.php",
+          "begin": "#\\[",
+          "end": "\\]",
+          "patterns": [
+            { "include": "source.php" }
+          ]
+        },
+        { "include": "#tphp-out-param" },
+        { "include": "#tphp-arrow-callable-type" },
+        {
+          "match": "\\b(public|protected|private)(?:\\(\\s*(set)\\s*\\))?\\b",
+          "captures": {
+            "1": { "name": "storage.modifier.php" },
+            "2": { "name": "storage.modifier.php" }
+          }
+        },
+        {
+          "name": "storage.modifier.php",
+          "match": "\\b(readonly|final|abstract)\\b"
+        },
+        {
+          "name": "meta.parameter.hooks.tphp",
+          "begin": "\\{",
+          "end": "\\}",
+          "patterns": [
+            { "include": "#tphp-php-body" }
+          ]
+        },
+        {
+          "name": "meta.parameter.default.tphp",
+          "begin": "=",
+          "beginCaptures": {
+            "0": { "name": "keyword.operator.assignment.php" }
+          },
+          "end": "(?=[,){])",
+          "patterns": [
+            { "include": "#tphp-php-body" }
+          ]
+        },
+        {
+          "name": "keyword.operator.variadic.php",
+          "match": "\\.\\.\\."
+        },
+        {
+          "name": "storage.modifier.reference.php",
+          "match": "&(?=\\s*(?:\\.\\.\\.)?\\$)"
+        },
+        {
+          "name": "variable.other.php",
+          "match": "\\$[a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\x80-\\xff]*"
+        },
+        {
+          "name": "punctuation.separator.delimiter.php",
+          "match": ","
+        },
+        { "include": "#tphp-type-expr" }
+      ]
+    },
+    "tphp-classlike-declaration": {
+      "name": "meta.class.tphp",
+      "begin": "(?<!::)\\b(class|interface|trait|enum)\\s+(?!extends\\b|implements\\b|\\{)([a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\x80-\\xff]*)(?=\\s*(?:<|extends\\b|implements\\b|:|\\{|$))",
+      "beginCaptures": {
+        "1": { "name": "storage.type.php" },
+        "2": { "name": "entity.name.type.class.php" }
+      },
+      "end": "(?=\\{)",
+      "patterns": [
+        { "include": "#tphp-template-params" },
+        {
+          "name": "storage.modifier.php",
+          "match": "\\b(extends|implements)\\b"
+        },
+        {
+          "name": "keyword.operator.type.tphp",
+          "match": ":"
+        },
+        { "include": "#tphp-type-expr" }
+      ]
+    },
+    "tphp-closure-generics": {
+      "name": "meta.closure.generics.tphp",
+      "begin": "\\b(function|fn)(<)(?!=|<|>)",
+      "beginCaptures": {
+        "1": { "name": "storage.type.function.php" },
+        "2": { "name": "punctuation.definition.typeparameters.begin.tphp" }
+      },
+      "end": ">",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.typeparameters.end.tphp" }
+      },
+      "patterns": [
+        { "include": "#tphp-template-param-body" }
+      ]
+    },
+    "tphp-arrow-callable-type": {
+      "name": "meta.type.callable.arrow.tphp",
+      "begin": "(\\()(?=[^;{}()]*\\)\\s*=>)",
+      "beginCaptures": {
+        "1": { "name": "punctuation.section.parens.begin.tphp" }
+      },
+      "end": "(\\))\\s*(=>)",
+      "endCaptures": {
+        "1": { "name": "punctuation.section.parens.end.tphp" },
+        "2": { "name": "storage.type.function.arrow.tphp" }
+      },
+      "patterns": [
+        {
+          "name": "punctuation.separator.delimiter.tphp",
+          "match": ","
+        },
+        { "include": "#tphp-type-expr" }
+      ]
+    },
+    "tphp-builtin-generic-types": {
+      "name": "meta.type.arguments.builtin.tphp",
+      "begin": "(?<![a-zA-Z0-9_$-])\\b(non-empty-array-list|non-empty-array|non-empty-list|class-string-map|class-string|interface-string|trait-string|enum-string|int-mask-of|int-mask|key-of|value-of|array|list|iterable|int|float|Closure|callable|new|static)(<)(?!=|<|>)",
+      "beginCaptures": {
+        "1": { "name": "support.type.builtin.tphp" },
+        "2": { "name": "punctuation.definition.typeparameters.begin.tphp" }
+      },
+      "end": ">",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.typeparameters.end.tphp" }
+      },
+      "patterns": [
+        { "include": "#tphp-template-param-body" }
+      ]
+    },
+    "tphp-closure-call-generics": {
+      "name": "meta.type.arguments.closure.tphp",
+      "begin": "(\\$[a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\x80-\\xff]*)(<)(?=[^;{}]*>\\s*\\()",
+      "beginCaptures": {
+        "1": { "name": "variable.other.php" },
+        "2": { "name": "punctuation.definition.typeparameters.begin.tphp" }
+      },
+      "end": ">",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.typeparameters.end.tphp" }
+      },
+      "patterns": [
+        { "include": "#tphp-type-expr" }
+      ]
+    },
+    "tphp-member-call-generics": {
+      "name": "meta.type.arguments.call.tphp",
+      "begin": "(?<=->|::)([a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\x80-\\xff]*)(<)(?!=|<|>)",
+      "beginCaptures": {
+        "1": { "name": "entity.name.function.php" },
+        "2": { "name": "punctuation.definition.typeparameters.begin.tphp" }
+      },
+      "end": ">",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.typeparameters.end.tphp" }
+      },
+      "patterns": [
+        { "include": "#tphp-type-expr" }
+      ]
+    },
+    "tphp-nullsafe-call-generics": {
+      "name": "meta.type.arguments.call.tphp",
+      "begin": "(?<=\\?->)([a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\x80-\\xff]*)(<)(?!=|<|>)",
+      "beginCaptures": {
+        "1": { "name": "entity.name.function.php" },
+        "2": { "name": "punctuation.definition.typeparameters.begin.tphp" }
+      },
+      "end": ">",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.typeparameters.end.tphp" }
+      },
+      "patterns": [
+        { "include": "#tphp-type-expr" }
+      ]
+    },
+    "tphp-direct-call-generics": {
+      "name": "meta.type.arguments.call.tphp",
+      "begin": "(?<!new\\s)(?<![a-zA-Z0-9_\\\\$-])([a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\x80-\\xff]*)(<)(?=[^;{}]*>\\s*\\()",
+      "beginCaptures": {
+        "1": { "name": "entity.name.function.php" },
+        "2": { "name": "punctuation.definition.typeparameters.begin.tphp" }
+      },
+      "end": ">",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.typeparameters.end.tphp" }
+      },
+      "patterns": [
+        { "include": "#tphp-type-expr" }
+      ]
+    },
+    "tphp-attached-generics": {
+      "name": "meta.type.arguments.tphp",
+      "begin": "(?<![\\$a-zA-Z0-9_])([a-zA-Z_\\\\\\x80-\\xff][a-zA-Z0-9_\\\\\\x80-\\xff-]*)(<)(?!=|<|>)",
+      "beginCaptures": {
+        "1": { "name": "entity.name.type.tphp" },
+        "2": { "name": "punctuation.definition.typeparameters.begin.tphp" }
+      },
+      "end": ">",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.typeparameters.end.tphp" }
+      },
+      "patterns": [
+        { "include": "#tphp-template-param-body" }
+      ]
+    },
+    "tphp-template-params": {
+      "name": "meta.type.parameters.tphp",
+      "begin": "<(?!=|<|>)",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.typeparameters.begin.tphp" }
+      },
+      "end": ">",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.typeparameters.end.tphp" }
+      },
+      "patterns": [
+        { "include": "#tphp-template-param-body" }
+      ]
+    },
+    "tphp-template-param-body": {
+      "patterns": [
+        {
+          "name": "storage.modifier.variance.tphp",
+          "match": "\\b(covariant|contravariant)\\b"
+        },
+        {
+          "name": "keyword.other.type.bound.tphp",
+          "match": "\\b(of)\\b"
+        },
+        {
+          "name": "keyword.operator.assignment.tphp",
+          "match": "="
+        },
+        {
+          "name": "punctuation.separator.delimiter.tphp",
+          "match": ","
+        },
+        { "include": "#tphp-type-expr" }
+      ]
+    },
+    "tphp-type-arguments": {
+      "name": "meta.type.arguments.tphp",
+      "begin": "<(?!=|<|>)",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.typeparameters.begin.tphp" }
+      },
+      "end": ">",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.typeparameters.end.tphp" }
+      },
+      "patterns": [
+        { "include": "#tphp-template-param-body" }
+      ]
+    },
+    "tphp-shape": {
+      "name": "meta.type.shape.tphp",
+      "begin": "(?<![a-zA-Z0-9_$-])\\b(non-empty-array|non-empty-list|array|list|object|stdClass)(\\{)",
+      "beginCaptures": {
+        "1": { "name": "support.type.builtin.tphp" },
+        "2": { "name": "punctuation.definition.shape.begin.tphp" }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.shape.end.tphp" }
+      },
+      "patterns": [
+        {
+          "name": "keyword.operator.spread.tphp",
+          "match": "\\.\\.\\."
+        },
+        {
+          "match": "('(?:[^'\\\\]|\\\\.)*'|\"(?:[^\"\\\\]|\\\\.)*\"|[a-zA-Z0-9_\\\\:-]+)\\s*(\\?)?\\s*(:)",
+          "captures": {
+            "1": { "name": "variable.other.property.php" },
+            "2": { "name": "keyword.operator.optional.tphp" },
+            "3": { "name": "punctuation.separator.key-value.tphp" }
+          }
+        },
+        {
+          "name": "punctuation.separator.delimiter.tphp",
+          "match": ","
+        },
+        { "include": "#tphp-type-expr" }
+      ]
+    },
+    "tphp-builtin-refinements": {
+      "patterns": [
+        {
+          "name": "support.type.builtin.tphp",
+          "match": "(?<![a-zA-Z0-9_$-])\\b(positive-int|negative-int|non-positive-int|non-negative-int|non-zero-int|unsigned-int|int-mask-of|int-mask|non-empty-lowercase-string|non-empty-uppercase-string|non-empty-string|numeric-string|lowercase-string|uppercase-string|literal-string|truthy-string|non-falsy-string|class-string-map|class-string|interface-string|trait-string|enum-string|callable-string|positive-float|negative-float|non-positive-float|non-negative-float|non-zero-float|finite-float|non-empty-array-list|non-empty-array|non-empty-list|array-key|never-returns|never-return|no-return|pure-callable|static-pure-closure|static-closure|open-resource|closed-resource|key-of|value-of)\\b(?![a-zA-Z0-9_-])"
+        },
+        {
+          "name": "support.type.builtin.tphp",
+          "match": "(?<![a-zA-Z0-9_$-])\\b(list|scalar|number|numeric|truthy|falsy|falsey)(?=[<{])"
+        }
+      ]
+    },
+    "tphp-typed-local-scalar": {
+      "name": "support.type.builtin.tphp",
+      "match": "(?:^|(?<=[;{}]))\\s*\\b(int|integer|string|float|double|bool|boolean|array|list|iterable|object|mixed|callable|scalar|number|numeric|true|false|null|Closure)\\b(?=\\s+\\$[a-zA-Z_\\x80-\\xff])"
+    },
+    "tphp-type-expr": {
+      "patterns": [
+        { "include": "#tphp-shape" },
+        { "include": "#tphp-arrow-callable-type" },
+        { "include": "#tphp-builtin-refinements" },
+        { "include": "#tphp-type-arguments" },
+        {
+          "name": "storage.type.function.arrow.tphp",
+          "match": "=>"
+        },
+        {
+          "name": "keyword.operator.type.conditional.tphp",
+          "match": "\\b(is\\s+not|is)\\b"
+        },
+        {
+          "name": "keyword.operator.type.tphp",
+          "match": "[|&?:*]"
+        },
+        {
+          "name": "string.quoted.single.tphp",
+          "match": "'(?:[^'\\\\]|\\\\.)*'"
+        },
+        {
+          "name": "string.quoted.double.tphp",
+          "match": "\"(?:[^\"\\\\]|\\\\.)*\""
+        },
+        {
+          "name": "constant.numeric.tphp",
+          "match": "-?\\b\\d+(?:\\.\\d+)?\\b"
+        },
+        {
+          "name": "variable.language.this.tphp",
+          "match": "\\$this\\b"
+        },
+        {
+          "name": "variable.other.tphp",
+          "match": "\\$[a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\x80-\\xff]*"
+        },
+        {
+          "name": "keyword.other.type.php",
+          "match": "\\b(int|string|float|bool|true|false|null|void|never|array|iterable|object|callable|mixed|self|static|parent)\\b"
+        },
+        {
+          "name": "support.type.builtin.tphp",
+          "match": "\\b(integer|double|boolean|list|scalar|number|numeric|resource|min|max|Closure)\\b"
+        },
+        {
+          "name": "entity.name.type.tphp",
+          "match": "[\\\\a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\\\\\x80-\\xff]*"
         }
       ]
     }

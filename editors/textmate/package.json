@@ -35,13 +35,6 @@
         "language": "tphp",
         "scopeName": "text.html.tphp",
         "path": "./syntaxes/tphp.tmLanguage.json"
-      },
-      {
-        "scopeName": "tphp.injection",
-        "path": "./syntaxes/tphp-injection.tmLanguage.json",
-        "injectTo": [
-          "text.html.tphp"
-        ]
       }
     ]
   }
