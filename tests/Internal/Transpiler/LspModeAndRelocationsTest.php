@@ -42,7 +42,7 @@ TPHP;
                 "/**\n * Manages typed boxes.\n * @template-covariant T of Animal = Dog\n * @extends BaseBox<T>\n * @phpstan-type ItemId positive-int\n */\nclass Box extends BaseBox"
             )
             ->and($lspRes->code)->toContain(
-                "    /**\n     * Maps the inner value.\n     * @template R\n     * @param Closure(T): R \$fn\n     * @return list<R>\n     */\n    public function map(\\Closure \$fn): array"
+                "    /**\n     * Maps the inner value.\n     * @template R\n     * @param \Closure(T): R \$fn\n     * @return list<R>\n     */\n    public function map(\\Closure \$fn): array"
             )
             ->and($lspRes->code)->toContain(
                 "        /**\n         * @var Box<Dog> \$b\n         * @template-bind <Dog>\n         */\n        \$b = emptyBox();"

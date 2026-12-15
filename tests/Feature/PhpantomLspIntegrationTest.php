@@ -262,4 +262,160 @@ TPHP;
             @proc_close($proc);
         }
     });
+
+    test('flags missing arguments and unknown named arguments as red errors, undefined symbols as yellow warnings, and suppresses magic __get/__call and namespaced arrow callables', function () {
+        $backend = BackendLocator::resolve();
+        if ($backend === null) {
+            $this->markTestSkipped('phpantom_lsp binary not installed');
+        }
+
+        $projectRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../..'));
+        $binTphp = $projectRoot . '/bin/tphp';
+        $shadowDir = sys_get_temp_dir() . '/tphp-live-diag-' . bin2hex(random_bytes(4));
+
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+
+        $proc = proc_open([\PHP_BINARY, $binTphp, 'lsp', '--shadow-dir=' . $shadowDir], $descriptors, $pipes, $projectRoot);
+        expect($proc)->not()->toBeFalse();
+
+        if (! \is_resource($proc)) {
+            return;
+        }
+
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
+        $transport = new JsonRpcTransport();
+
+        try {
+            JsonRpcTransport::write($pipes[0], [
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => [
+                    'processId' => getmypid(),
+                    'rootUri' => UriMapper::pathToUri($projectRoot),
+                    'capabilities' => new stdClass(),
+                ],
+            ]);
+            expect(lspIntegrationReadUntil($pipes[1], $transport, static fn (array $m): bool => ($m['id'] ?? null) === 1))->not()->toBeNull();
+            JsonRpcTransport::write($pipes[0], ['jsonrpc' => '2.0', 'method' => 'initialized', 'params' => new stdClass()]);
+
+            $probePath = $projectRoot . '/tests/Fixtures/Generics/ArityAndMagicProbe.tphp';
+            $probeUri = UriMapper::pathToUri($probePath);
+            $probeSource = <<<'TPHP'
+<?php
+
+namespace App;
+
+class Box<covariant T>
+{
+    public function __construct(
+        private T $item,
+    ) {}
+
+    public function get(): T
+    {
+        return $this->item;
+    }
+
+    public function map<R>((T) => R $fn): R
+    {
+        return $fn($this->item);
+    }
+}
+
+class MagicBox
+{
+    public function __get(string $name): mixed
+    {
+        return null;
+    }
+
+    public function __call(string $name, array $args): mixed
+    {
+        return null;
+    }
+}
+
+function demo(): void
+{
+    new Box<int>();
+    new Box<int>(wrong: 1);
+    echo $missingVar;
+    missingFn();
+
+    $m = new MagicBox();
+    $m->dynamicCall();
+    $val = $m->dynamicProp;
+    echo $val;
+}
+TPHP;
+
+            JsonRpcTransport::write($pipes[0], [
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => [
+                    'textDocument' => [
+                        'uri' => $probeUri,
+                        'languageId' => 'tphp',
+                        'version' => 1,
+                        'text' => $probeSource,
+                    ],
+                ],
+            ]);
+
+            JsonRpcTransport::write($pipes[0], [
+                'jsonrpc' => '2.0',
+                'id' => 2,
+                'method' => 'textDocument/diagnostic',
+                'params' => [
+                    'textDocument' => ['uri' => $probeUri],
+                ],
+            ]);
+
+            $diagRes = lspIntegrationReadUntil($pipes[1], $transport, static fn (array $m): bool => ($m['id'] ?? null) === 2);
+            expect($diagRes)->not()->toBeNull();
+
+            /** @var list<array<string, mixed>> $items */
+            $items = \is_array($diagRes['result']['items'] ?? null) ? $diagRes['result']['items'] : [];
+
+            $byCode = [];
+            foreach ($items as $item) {
+                $code = \is_string($item['code'] ?? null) ? $item['code'] : '';
+                $byCode[$code][] = $item;
+            }
+
+            // Red errors (severity 1) for missing required args & unknown named args
+            expect(isset($byCode['argument_count_mismatch']))->toBeTrue()
+                ->and($byCode['argument_count_mismatch'][0]['severity'])->toBe(1)
+                ->and(isset($byCode['unknown_named_argument']))->toBeTrue()
+                ->and($byCode['unknown_named_argument'][0]['severity'])->toBe(1)
+                // Yellow warnings (severity 2) for undefined variable & undefined function
+                ->and(isset($byCode['unknown_variable']))->toBeTrue()
+                ->and($byCode['unknown_variable'][0]['severity'])->toBe(2)
+                ->and(isset($byCode['unknown_function']))->toBeTrue()
+                ->and($byCode['unknown_function'][0]['severity'])->toBe(2)
+                // Zero false positives on `(T) => R` in `namespace App;` or MagicBox `__get`/`__call`
+                ->and(isset($byCode['unknown_class']))->toBeFalse()
+                ->and(isset($byCode['unknown_member']))->toBeFalse()
+            ;
+
+            JsonRpcTransport::write($pipes[0], ['jsonrpc' => '2.0', 'id' => 3, 'method' => 'shutdown', 'params' => null]);
+            lspIntegrationReadUntil($pipes[1], $transport, static fn (array $m): bool => ($m['id'] ?? null) === 3, 2.0);
+            JsonRpcTransport::write($pipes[0], ['jsonrpc' => '2.0', 'method' => 'exit', 'params' => null]);
+        } finally {
+            @fclose($pipes[0]);
+            @fclose($pipes[1]);
+            @fclose($pipes[2]);
+            $status = proc_get_status($proc);
+            if ($status['running']) {
+                @proc_terminate($proc);
+            }
+            @proc_close($proc);
+        }
+    });
 });

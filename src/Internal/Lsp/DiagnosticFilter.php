@@ -28,6 +28,29 @@ final class DiagnosticFilter
         'syntax' => true,
     ];
 
+    private const ALLOWED_STRUCTURAL_ERROR_CODES = [
+        'argument_count' => true,
+        'argument-count' => true,
+        'argument_count_mismatch' => true,
+        'argument-count-mismatch' => true,
+        'too_few_arguments' => true,
+        'too-few-arguments' => true,
+        'missing_argument' => true,
+        'missing-argument' => true,
+        'missing_arguments' => true,
+        'missing-arguments' => true,
+        'unknown_named_argument' => true,
+        'unknown-named-argument' => true,
+        'unknown_named_parameter' => true,
+        'unknown-named-parameter' => true,
+        'invalid_named_argument' => true,
+        'invalid-named-argument' => true,
+        'missing_method' => true,
+        'missing-method' => true,
+        'implementation_error' => true,
+        'implementation-error' => true,
+    ];
+
     private const ALLOWED_UNDEFINED_SYMBOL_CODES = [
         'undefined_variable' => true,
         'undefined-variable' => true,
@@ -144,6 +167,19 @@ final class DiagnosticFilter
                 continue;
             }
 
+            if ($kind === 'structural_error') {
+                $code = \is_string($diag['code'] ?? null) ? $diag['code'] : 'argument_count';
+                $merged[] = [
+                    'range' => $mappedRange,
+                    'severity' => 1, // Error (red squiggly)
+                    'source' => 'tphp-php',
+                    'code' => $code,
+                    'message' => $message !== '' ? $message : 'Structural PHP error',
+                ];
+
+                continue;
+            }
+
             if ($kind === 'undefined_symbol') {
                 $code = \is_string($diag['code'] ?? null) ? $diag['code'] : 'undefined_symbol';
                 $merged[] = [
@@ -172,7 +208,7 @@ final class DiagnosticFilter
     /**
      * @param array<string, mixed> $diag
      *
-     * @return 'syntax'|'undefined_symbol'|null
+     * @return 'syntax'|'structural_error'|'undefined_symbol'|null
      */
     public static function classifyUpstreamDiagnostic(array $diag): ?string
     {
@@ -186,6 +222,17 @@ final class DiagnosticFilter
             || str_contains($lowerMsg, 'undefined variable')
         ) {
             return 'undefined_symbol';
+        }
+
+        if (
+            ($lowerCode !== null && isset(self::ALLOWED_STRUCTURAL_ERROR_CODES[$lowerCode]))
+            || str_contains($lowerMsg, 'too few arguments')
+            || str_contains($lowerMsg, 'expects at least')
+            || str_contains($lowerMsg, 'missing required argument')
+            || str_contains($lowerMsg, 'unknown named parameter')
+            || str_contains($lowerMsg, 'unknown named argument')
+        ) {
+            return 'structural_error';
         }
 
         $severity = $diag['severity'] ?? 1;

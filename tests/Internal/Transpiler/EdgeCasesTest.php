@@ -176,15 +176,15 @@ TPHP;
         $nullableArrow = edgeParseType('?(int) => string');
         $phpstanUnion = edgeParseType('Closure(int): string|null');
 
-        expect($unionRet->phpDocType)->toBe('Closure(int): (string|null)')
+        expect($unionRet->phpDocType)->toBe('\Closure(int): (string|null)')
             ->and($unionRet->nativePhpType)->toBe('\Closure')
-            ->and($intersectRet->phpDocType)->toBe('Closure(int): (Countable&ArrayAccess)')
+            ->and($intersectRet->phpDocType)->toBe('\Closure(int): (Countable&ArrayAccess)')
             ->and($intersectRet->nativePhpType)->toBe('\Closure')
-            ->and($curriedUnionRet->phpDocType)->toBe('Closure(int): Closure(string): (positive-int|false)')
+            ->and($curriedUnionRet->phpDocType)->toBe('\Closure(int): \Closure(string): (positive-int|false)')
             ->and($curriedUnionRet->nativePhpType)->toBe('\Closure')
-            ->and($outerUnion->phpDocType)->toBe('(Closure(int): string)|null')
+            ->and($outerUnion->phpDocType)->toBe('(\Closure(int): string)|null')
             ->and($outerUnion->nativePhpType)->toBe('\Closure|null')
-            ->and($nullableArrow->phpDocType)->toBe('?Closure(int): string')
+            ->and($nullableArrow->phpDocType)->toBe('?\Closure(int): string')
             ->and($nullableArrow->nativePhpType)->toBe('?\Closure')
             ->and($phpstanUnion->phpDocType)->toBe('Closure(int): string|null')
             ->and($phpstanUnion->nativePhpType)->toBe('\Closure|null')
@@ -257,7 +257,7 @@ TPHP;
             ->and($php)->not()->toContain('@var (string) $b')
             ->and($php)->toContain('/** @var (int|string) $unionVar */ $unionVar = 1;')
             ->and($php)->toContain('/** @var (Countable&ArrayAccess) $dnfVar */ $dnfVar = $obj;')
-            ->and($php)->toContain('/** @var (Closure(int): string) $cbVar */ $cbVar = fn (int $n): string => (string) $n;')
+            ->and($php)->toContain('/** @var (\Closure(int): string) $cbVar */ $cbVar = fn (int $n): string => (string) $n;')
         ;
     });
 

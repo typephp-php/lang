@@ -100,7 +100,7 @@ describe('TypeParser & NativeTypeLowerer', function () {
 
         expect($shape->phpDocType)->toBe('array{id: positive-int, name?: non-empty-string, class: string, list: int[], ...<string, mixed>}')
             ->and($shape->nativePhpType)->toBe('array')
-            ->and($nestedShape->phpDocType)->toBe("array{'content-type': non-empty-string, 0: int, 1?: string, Status::KEY: bool, meta: object{created: int, active?: bool}, handler: Closure(int): bool}")
+            ->and($nestedShape->phpDocType)->toBe("array{'content-type': non-empty-string, 0: int, 1?: string, Status::KEY: bool, meta: object{created: int, active?: bool}, handler: \Closure(int): bool}")
             ->and($nestedShape->nativePhpType)->toBe('array')
             ->and($classShape->phpDocType)->toBe('stdClass{id: positive-int}')
             ->and($classShape->nativePhpType)->toBe('stdClass')
@@ -128,11 +128,11 @@ describe('TypeParser & NativeTypeLowerer', function () {
         $callableProp = parseType('callable(int): void', isProperty: true);
         $arrayOfArrows = parseType('((int) => string)[]');
 
-        expect($arrow->phpDocType)->toBe('Closure(positive-int, non-empty-string): bool')
+        expect($arrow->phpDocType)->toBe('\Closure(positive-int, non-empty-string): bool')
             ->and($arrow->nativePhpType)->toBe('\Closure')
-            ->and($nestedArrow->phpDocType)->toBe('Closure(int): Closure(string): Closure(bool): positive-int')
+            ->and($nestedArrow->phpDocType)->toBe('\Closure(int): \Closure(string): \Closure(bool): positive-int')
             ->and($nestedArrow->nativePhpType)->toBe('\Closure')
-            ->and($spacedCastArrow->phpDocType)->toBe('Closure(int): Closure(array): void')
+            ->and($spacedCastArrow->phpDocType)->toBe('\Closure(int): \Closure(array): void')
             ->and($spacedCastArrow->nativePhpType)->toBe('\Closure')
             ->and($variadicRefCallable->phpDocType)->toBe('Closure(int $a, string &$b, bool ...$rest): void')
             ->and($variadicRefCallable->nativePhpType)->toBe('\Closure')
@@ -141,7 +141,7 @@ describe('TypeParser & NativeTypeLowerer', function () {
             ->and($callableParam->phpDocType)->toBe('callable(int): void')
             ->and($callableParam->nativePhpType)->toBe('callable')
             ->and($callableProp->nativePhpType)->toBe('mixed')
-            ->and($arrayOfArrows->phpDocType)->toBe('(Closure(int): string)[]')
+            ->and($arrayOfArrows->phpDocType)->toBe('(\Closure(int): string)[]')
             ->and($arrayOfArrows->nativePhpType)->toBe('array')
         ;
     });

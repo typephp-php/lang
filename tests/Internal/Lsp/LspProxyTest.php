@@ -185,6 +185,70 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
         ;
     });
 
+    test('DiagnosticFilter surfaces argument_count_mismatch & unknown_named_argument as red errors, undefined symbols as yellow warnings, and suppresses TypePHP keywords & type mismatches', function () {
+        $tphp = "<?php\n\nnamespace App;\n\nfunction run(unsigned-int \$n): void\n{\n    new Box<int>();\n    echo \$missing;\n}\n";
+        $res = Lang::transpileWithMap($tphp, 'src/Arity.tphp', tolerant: true, lspMode: true);
+
+        $genNewLine = (int) array_search('    /** @var Box<int> */ new Box();', explode("\n", $res->code), true);
+        $genEchoLine = (int) array_search('    echo $missing;', explode("\n", $res->code), true);
+
+        $upstream = [
+            // Red structural errors (MUST pass through as severity 1)
+            [
+                'range' => ['start' => ['line' => $genNewLine, 'character' => 32], 'end' => ['line' => $genNewLine, 'character' => 34]],
+                'severity' => 1,
+                'code' => 'argument_count_mismatch',
+                'message' => 'Expected 1 argument, got 0',
+            ],
+            [
+                'range' => ['start' => ['line' => $genNewLine, 'character' => 32], 'end' => ['line' => $genNewLine, 'character' => 34]],
+                'severity' => 1,
+                'code' => 'unknown_named_argument',
+                'message' => 'Unknown named parameter $wrong',
+            ],
+            // Yellow undefined symbol warning (MUST pass through as severity 2)
+            [
+                'range' => ['start' => ['line' => $genEchoLine, 'character' => 9], 'end' => ['line' => $genEchoLine, 'character' => 17]],
+                'severity' => 1,
+                'code' => 'unknown_variable',
+                'message' => 'Undefined variable $missing',
+            ],
+            // TypePHP-only refinement keyword false positive (MUST be dropped)
+            [
+                'range' => ['start' => ['line' => 4, 'character' => 0], 'end' => ['line' => 4, 'character' => 12]],
+                'severity' => 2,
+                'code' => 'unknown_class',
+                'message' => 'Class unsigned-int not found',
+            ],
+            // Static type-mismatch & unused property noise (MUST be dropped)
+            [
+                'range' => ['start' => ['line' => $genEchoLine, 'character' => 9], 'end' => ['line' => $genEchoLine, 'character' => 17]],
+                'severity' => 1,
+                'code' => 'argument_type_mismatch',
+                'message' => 'Expected int, got mixed',
+            ],
+            [
+                'range' => ['start' => ['line' => 4, 'character' => 0], 'end' => ['line' => 4, 'character' => 5]],
+                'severity' => 4,
+                'code' => 'unused_property',
+                'message' => 'Property is written but never read',
+            ],
+        ];
+
+        $merged = DiagnosticFilter::merge($res->diagnostics, $tphp, $res->sourceMap, $upstream);
+
+        expect($merged)->toHaveCount(3)
+            ->and($merged[0]['code'])->toBe('argument_count_mismatch')
+            ->and($merged[0]['severity'])->toBe(1)
+            ->and($merged[0]['range']['start']['line'])->toBe(6)
+            ->and($merged[1]['code'])->toBe('unknown_named_argument')
+            ->and($merged[1]['severity'])->toBe(1)
+            ->and($merged[2]['code'])->toBe('unknown_variable')
+            ->and($merged[2]['severity'])->toBe(2)
+            ->and($merged[2]['range']['start']['line'])->toBe(7)
+        ;
+    });
+
     test('ProxyServer routes initialize, didOpen, completion inside unclosed <, definition, and filtered diagnostics end-to-end', function () {
         $projectDir = lspTestCreateDir('tphp-proxy-proj');
         $shadowDir = lspTestCreateDir('tphp-proxy-shadow');

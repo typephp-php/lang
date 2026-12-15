@@ -66,7 +66,7 @@ TPHP;
         $php = Transpiler::transpile($tphp, 'src/Funcs.tphp');
 
         expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
-            ->and($php)->toContain('/** @template T @template R @param list<T> $items @param Closure(T): R $fn @return list<R> */ function mapItems(array $items, \Closure $fn): array')
+            ->and($php)->toContain('/** @template T @template R @param list<T> $items @param \Closure(T): R $fn @return list<R> */ function mapItems(array $items, \Closure $fn): array')
             ->and($php)->toContain('/** @param non-empty-string $raw @param-out positive-int $id @param positive-int $counter */ function tryParse(string $raw, mixed &$id, int &$counter): bool')
             ->and($php)->toContain('$fn = /** @template T @param T $x @return T */ fn (mixed $x): mixed => $x;')
             ->and($php)->toContain('/** @template T of Animal @param T $a @return ?T */ static function(mixed $a, mixed ...$rest): mixed')

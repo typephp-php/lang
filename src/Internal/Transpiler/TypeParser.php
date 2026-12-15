@@ -544,7 +544,7 @@ final class TypeParser
             }
 
             return [
-                'phpDoc' => 'Closure(' . $innerName . '): ' . self::formatArrowReturnPhpDoc($returnType['phpDoc']),
+                'phpDoc' => '\Closure(' . $innerName . '): ' . self::formatArrowReturnPhpDoc($returnType['phpDoc']),
                 'native' => '\Closure',
                 'isRich' => true,
                 'endOffset' => $returnType['endOffset'],
@@ -896,7 +896,7 @@ final class TypeParser
         }
 
         return [
-            'phpDoc' => 'Closure(' . implode(', ', $params['params']) . '): ' . self::formatArrowReturnPhpDoc($returnType['phpDoc']),
+            'phpDoc' => '\Closure(' . implode(', ', $params['params']) . '): ' . self::formatArrowReturnPhpDoc($returnType['phpDoc']),
             'native' => '\Closure',
             'isRich' => true,
             'endOffset' => $returnType['endOffset'],
