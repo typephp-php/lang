@@ -906,4 +906,195 @@ TPHP);
             removeIntegrationDir($tmpDir);
         }
     });
+
+    test('enforces generic first-class callables and one-shot receiver evaluation at runtime (plus PHP 8.5 pipe operator)', function () {
+        $tmpDir = createIntegrationFixtureDir();
+        $ns = 'TphpFcc_' . bin2hex(random_bytes(3));
+
+        try {
+            $script = $tmpDir . '/fcc.tphp';
+            file_put_contents($script, <<<TPHP
+<?php
+
+namespace {$ns};
+
+class Box<T>
+{
+    public function __construct(public T \$value) {}
+
+    /**
+     * @template R
+     * @param callable(T): R \$fn
+     * @return R
+     */
+    public function map<R>((T) => R \$fn): R
+    {
+        return \$fn(\$this->value);
+    }
+
+    public static function create<U>(U \$v): Box<U>
+    {
+        return new Box<U>(\$v);
+    }
+}
+
+function id<T>(T \$x): T
+{
+    return \$x;
+}
+
+class FactoryCounter
+{
+    public static int \$calls = 0;
+
+    /**
+     * @template T
+     * @param T \$val
+     * @return Box<T>
+     */
+    public static function makeBox<T>(T \$val): Box<T>
+    {
+        self::\$calls++;
+
+        return new Box<T>(\$val);
+    }
+}
+
+class FccRunner
+{
+    public static function run(): void
+    {
+        // Direct FCC & typed Closure local FCC
+        \Closure \$idPos = id<positive-int>(...);
+        if (\$idPos(42) !== 42) {
+            throw new \RuntimeException('Expected 42');
+        }
+
+        // Static method FCC
+        \$makeStrBox = Box::create<non-empty-string>(...);
+        \$strBox = \$makeStrBox('hello');
+        if (\$strBox->value !== 'hello') {
+            throw new \RuntimeException('Expected hello');
+        }
+
+        // Complex receiver FCC evaluates makeBox() only ONCE at FCC creation time
+        \$mapFn = FactoryCounter::makeBox<int>(10)->map<non-empty-string>(...);
+        if (FactoryCounter::\$calls !== 1) {
+            throw new \RuntimeException('Receiver should be evaluated once');
+        }
+        \$res1 = \$mapFn(fn (int \$n): string => 'n=' . \$n);
+        \$res2 = \$mapFn(fn (int \$n): string => 'm=' . \$n);
+        if (\$res1 !== 'n=10' || \$res2 !== 'm=10' || FactoryCounter::\$calls !== 1) {
+            throw new \RuntimeException('Receiver re-evaluated on invocation');
+        }
+
+        \$instanceRes = (new self())->runInstanceFcc();
+        if (\$instanceRes !== 'ok!') {
+            throw new \RuntimeException('Expected ok!');
+        }
+    }
+
+    private function formatStep<R>(non-empty-string \$prefix, (non-empty-string) => R \$fn): R
+    {
+        return \$fn(\$prefix);
+    }
+
+    public function runInstanceFcc(): string
+    {
+        \$f = \$this->formatStep<non-empty-string>(...);
+
+        return \$f('ok', fn (string \$s): string => \$s . '!');
+    }
+
+    public static function failDirectFccNegativeInt(): void
+    {
+        \$idPos = id<positive-int>(...);
+        \$idPos(-5);
+    }
+
+    public static function failDirectFccWrongType(): void
+    {
+        \$idPos = id<positive-int>(...);
+        \$idPos('abc');
+    }
+
+    public static function failStaticFccEmptyString(): void
+    {
+        \$makeStrBox = Box::create<non-empty-string>(...);
+        \$makeStrBox('');
+    }
+
+    public static function failComplexReceiverFccEmptyReturn(): void
+    {
+        \$mapFn = FactoryCounter::makeBox<int>(10)->map<non-empty-string>(...);
+        \$mapFn(fn (int \$n): string => '');
+    }
+}
+TPHP);
+
+            TypePHP::setConfig([
+                'include' => [$tmpDir . '/**'],
+                'cache' => false,
+            ]);
+            Lang::boot();
+
+            require_once $script;
+
+            /** @var class-string $runner */
+            $runner = $ns . '\\FccRunner';
+            $runner::run();
+
+            expect(static fn () => $runner::failDirectFccNegativeInt())->toThrow(TypePHPTypeError::class);
+            expect(static fn () => $runner::failDirectFccWrongType())->toThrow(TypePHPTypeError::class);
+            expect(static fn () => $runner::failStaticFccEmptyString())->toThrow(TypePHPTypeError::class);
+            expect(static fn () => $runner::failComplexReceiverFccEmptyReturn())->toThrow(TypePHPTypeError::class);
+
+            if (\PHP_VERSION_ID >= 80500) {
+                $pipeScript = $tmpDir . '/pipe85.tphp';
+                file_put_contents($pipeScript, <<<TPHP
+<?php
+
+namespace {$ns};
+
+function toPositiveInt(string \$raw): positive-int
+{
+    return (int) \$raw;
+}
+
+function consumeBox(Box<positive-int> \$box): positive-int
+{
+    return \$box->value;
+}
+
+class PipeRunner
+{
+    public static function runValid(): int
+    {
+        \$v = ' 42 '
+            |> trim(...)
+            |> toPositiveInt(...)
+            |> id<positive-int>(...);
+
+        return new Box<positive-int>(\$v) |> consumeBox(...);
+    }
+
+    public static function failInvalidPipe(): int
+    {
+        return '-7'
+            |> toPositiveInt(...)
+            |> id<positive-int>(...);
+    }
+}
+TPHP);
+                require_once $pipeScript;
+
+                /** @var class-string $pipeRunner */
+                $pipeRunner = $ns . '\\PipeRunner';
+                expect($pipeRunner::runValid())->toBe(42);
+                expect(static fn () => $pipeRunner::failInvalidPipe())->toThrow(TypePHPTypeError::class);
+            }
+        } finally {
+            removeIntegrationDir($tmpDir);
+        }
+    });
 });

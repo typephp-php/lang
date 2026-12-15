@@ -20,6 +20,8 @@ final class PatchSet
 
     private int $sequence = 0;
 
+    private int $prependSequence = -1;
+
     public function add(int $startOffset, int $endOffset, string $replacement): void
     {
         if ($endOffset < $startOffset) {
@@ -31,6 +33,19 @@ final class PatchSet
         }
 
         $this->patches[] = new Patch($startOffset, $endOffset, $replacement, $this->sequence++);
+    }
+
+    public function prepend(int $startOffset, int $endOffset, string $replacement): void
+    {
+        if ($endOffset < $startOffset) {
+            throw new LogicException("Invalid patch range [{$startOffset}, {$endOffset})");
+        }
+
+        if ($startOffset === $endOffset && $replacement === '') {
+            return;
+        }
+
+        $this->patches[] = new Patch($startOffset, $endOffset, $replacement, $this->prependSequence--);
     }
 
     /**

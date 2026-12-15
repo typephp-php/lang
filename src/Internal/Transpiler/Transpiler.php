@@ -154,6 +154,7 @@ final class Transpiler
      * @param list<string> $classParents
      * @param array<string, list<bool>> $classMethodMap
      * @param array<string, true> $classPropMap
+     * @param bool $hasThisScope
      */
     private static function scanBlock(
         TokenStream $stream,
@@ -170,6 +171,7 @@ final class Transpiler
         array $classParents = [],
         array &$classMethodMap = [],
         array &$classPropMap = [],
+        bool $hasThisScope = false,
     ): void {
         $nl = self::detectNewline($stream);
         $atStatementStart = true;
@@ -245,7 +247,7 @@ final class Transpiler
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
                 $stream->advance();
-                self::scanBlock($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, true, $inheritedGenericArgTypes, $namespace, $useImports, $fileClasses, $classParents, $classMethodMap, $classPropMap);
+                self::scanBlock($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, true, $inheritedGenericArgTypes, $namespace, $useImports, $fileClasses, $classParents, $classMethodMap, $classPropMap, $hasThisScope);
                 $atStatementStart = true;
 
                 continue;
@@ -344,6 +346,7 @@ final class Transpiler
                     null,
                     $pendingAttrStartIdx,
                     $pendingAttrStartOffset,
+                    $hasThisScope,
                 )
             ) {
                 $pendingAttrStartIdx = null;
@@ -376,6 +379,7 @@ final class Transpiler
                     $staticIdx,
                     $pendingAttrStartIdx,
                     $pendingAttrStartOffset,
+                    false,
                 )) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
@@ -396,7 +400,7 @@ final class Transpiler
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
 
-                if (self::tryProcessDeclaration($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $attrIdx, $attrOffset, $inheritedGenericArgTypes, $namespace, $useImports, $fileClasses, $classParents, $classMethodMap, $classPropMap)) {
+                if (self::tryProcessDeclaration($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $attrIdx, $attrOffset, $inheritedGenericArgTypes, $namespace, $useImports, $fileClasses, $classParents, $classMethodMap, $classPropMap, $hasThisScope)) {
                     $atStatementStart = true;
 
                     continue;
@@ -431,7 +435,7 @@ final class Transpiler
             }
 
             // Expression-level `new Box<T>(...)`, call-site `fn<T>(...)`, `$obj->m<T>(...)`, `Cls::m<T>(...)`, `$fn<T>(...)`, and turbofish rejection
-            if (self::tryProcessExpressionToken($stream, $patches, $templates, $aliasNativeTypes, $nl)) {
+            if (self::tryProcessExpressionToken($stream, $patches, $templates, $aliasNativeTypes, $nl, $hasThisScope)) {
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
                 $atStatementStart = false;
@@ -461,6 +465,7 @@ final class Transpiler
         array $aliasNativeTypes,
         array &$enclosingHeaderTags,
         string $nl,
+        bool $hasThisScope = false,
     ): void {
         $stream->skipTrivia();
         if ($stream->currentId() !== \T_DOUBLE_ARROW) {
@@ -545,7 +550,7 @@ final class Transpiler
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
                 $stream->advance();
-                self::scanBlock($stream, $patches, 'callable', $templates, $aliasNativeTypes, $enclosingHeaderTags, true);
+                self::scanBlock($stream, $patches, 'callable', $templates, $aliasNativeTypes, $enclosingHeaderTags, true, hasThisScope: $hasThisScope);
 
                 continue;
             }
@@ -578,6 +583,7 @@ final class Transpiler
                     null,
                     $pendingAttrStartIdx,
                     $pendingAttrStartOffset,
+                    $hasThisScope,
                 )
             ) {
                 $pendingAttrStartIdx = null;
@@ -608,6 +614,7 @@ final class Transpiler
                     $staticIdx,
                     $pendingAttrStartIdx,
                     $pendingAttrStartOffset,
+                    false,
                 )) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
@@ -622,12 +629,12 @@ final class Transpiler
                 $attrOffset = $pendingAttrStartOffset;
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
-                if (self::tryProcessDeclaration($stream, $patches, 'callable', $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $attrIdx, $attrOffset)) {
+                if (self::tryProcessDeclaration($stream, $patches, 'callable', $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $attrIdx, $attrOffset, hasThisScope: $hasThisScope)) {
                     continue;
                 }
             }
 
-            if (self::tryProcessExpressionToken($stream, $patches, $templates, $aliasNativeTypes, $nl)) {
+            if (self::tryProcessExpressionToken($stream, $patches, $templates, $aliasNativeTypes, $nl, $hasThisScope)) {
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
 
@@ -653,6 +660,7 @@ final class Transpiler
      * @param list<string> $classParents
      * @param array<string, list<bool>> $classMethodMap
      * @param array<string, true> $classPropMap
+     * @param bool $hasThisScope
      */
     private static function tryProcessDeclaration(
         TokenStream $stream,
@@ -671,6 +679,7 @@ final class Transpiler
         array $classParents = [],
         array &$classMethodMap = [],
         array &$classPropMap = [],
+        bool $hasThisScope = false,
     ): bool {
         $startCp = $stream->checkpoint();
         $firstTokenIdx = $stream->index();
@@ -740,7 +749,7 @@ final class Transpiler
             $isClosure = $afterAmp !== null && ($afterAmp->text === '(' || self::isGenericOpenToken($afterAmp));
 
             if ($isClosure) {
-                self::processClosure($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $nl);
+                self::processClosure($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $nl, $isStatic ? false : $hasThisScope);
             } else {
                 self::processFunctionOrMethod(
                     $stream,
@@ -765,7 +774,7 @@ final class Transpiler
         // 3. Arrow function (`[static] fn ... => ...`)
         if ($targetTok->id === \T_FN) {
             $existingDoc = $stream->findPrecedingDocblock($docSearchIdx);
-            self::processArrowFunction($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl);
+            self::processArrowFunction($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $isStatic ? false : $hasThisScope);
 
             return true;
         }
@@ -793,7 +802,7 @@ final class Transpiler
             }
 
             $existingDoc = $stream->findPrecedingDocblock($docSearchIdx);
-            if (self::tryProcessTypedProperty($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $nl, $classParents, $fileClasses, $classPropMap)) {
+            if (self::tryProcessTypedProperty($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $nl, $classParents, $fileClasses, $classPropMap, $hasThisScope)) {
                 return true;
             }
         }
@@ -934,6 +943,7 @@ final class Transpiler
                 classParents: $classParents,
                 classMethodMap: $classMethods,
                 classPropMap: $classProps,
+                hasThisScope: false,
             );
         }
 
@@ -1245,6 +1255,7 @@ final class Transpiler
                 aliasNativeTypes: $fnAliases,
                 enclosingHeaderTags: $headerTags,
                 stopAtCloseBrace: true,
+                hasThisScope: $isMethod && ! $isStatic,
             );
         } elseif ($afterSig !== null && $afterSig->text === ';') {
             $stream->advance();
@@ -1295,6 +1306,7 @@ final class Transpiler
         array $outerTemplates,
         array $outerAliases,
         string $nl,
+        bool $hasThisScope = false,
     ): void {
         $stream->advance(); // `function`
         $stream->skipTrivia();
@@ -1357,6 +1369,7 @@ final class Transpiler
                 aliasNativeTypes: $fnAliases,
                 enclosingHeaderTags: $headerTags,
                 stopAtCloseBrace: true,
+                hasThisScope: $hasThisScope,
             );
         }
 
@@ -1377,6 +1390,7 @@ final class Transpiler
         array $outerAliases,
         array &$enclosingHeaderTags,
         string $nl,
+        bool $hasThisScope = false,
     ): void {
         $stream->advance(); // `fn`
         $stream->skipTrivia();
@@ -1420,7 +1434,7 @@ final class Transpiler
 
         DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, $headerTags);
 
-        self::scanArrowBody($stream, $patches, $fnTemplates, $outerAliases, $enclosingHeaderTags, $nl);
+        self::scanArrowBody($stream, $patches, $fnTemplates, $outerAliases, $enclosingHeaderTags, $nl, hasThisScope: $hasThisScope);
     }
 
     /**
@@ -1442,6 +1456,7 @@ final class Transpiler
         ?int $staticIdx = null,
         ?int $pendingAttrStartIdx = null,
         ?int $pendingAttrStartOffset = null,
+        bool $hasThisScope = false,
     ): bool {
         $cp = $stream->checkpoint();
         $openIdx = $stream->index();
@@ -1524,7 +1539,7 @@ final class Transpiler
         DocblockMerger::addDocblockPatch($patches, $declOffset, $existingDoc, $headerTags);
         self::replacePreservingLines($stream, $patches, $openTok->pos, $tpl['endOffset'], 'fn ', $nl);
 
-        self::scanArrowBody($stream, $patches, $fnTemplates, $outerAliases, $enclosingHeaderTags, $nl);
+        self::scanArrowBody($stream, $patches, $fnTemplates, $outerAliases, $enclosingHeaderTags, $nl, hasThisScope: $hasThisScope);
 
         return true;
     }
@@ -1965,6 +1980,7 @@ final class Transpiler
         array $classParents = [],
         array $fileClasses = [],
         array &$classPropMap = [],
+        bool $hasThisScope = false,
     ): bool {
         $propType = TypeParser::parse($stream, $templates, $aliasNativeTypes, isProperty: true, isReturn: false);
         if ($propType === null) {
@@ -2057,7 +2073,7 @@ final class Transpiler
                 ) {
                     continue;
                 }
-                if (self::tryProcessExpressionToken($stream, $patches, $templates, $aliasNativeTypes, $nl)) {
+                if (self::tryProcessExpressionToken($stream, $patches, $templates, $aliasNativeTypes, $nl, $hasThisScope)) {
                     continue;
                 }
                 if ($t->id === \ord('{')) {
@@ -2176,7 +2192,7 @@ final class Transpiler
                 }
 
                 if ($bodyStart->id === \T_DOUBLE_ARROW) {
-                    self::scanArrowBody($stream, $patches, $templates, $aliasNativeTypes, $hookTags, $nl);
+                    self::scanArrowBody($stream, $patches, $templates, $aliasNativeTypes, $hookTags, $nl, hasThisScope: true);
                     $stream->skipTrivia();
                     if ($stream->currentText() === ';') {
                         $stream->advance();
@@ -2187,7 +2203,7 @@ final class Transpiler
 
                 if (TokenStream::isOpenBrace($bodyStart)) {
                     $stream->advance(); // `{`
-                    self::scanBlock($stream, $patches, 'hook', $templates, $aliasNativeTypes, $hookTags, true);
+                    self::scanBlock($stream, $patches, 'hook', $templates, $aliasNativeTypes, $hookTags, true, hasThisScope: true);
 
                     continue;
                 }
@@ -2528,7 +2544,7 @@ final class Transpiler
                 if ($gen !== null) {
                     $afterGenCp = $stream->checkpoint();
                     $stream->skipTrivia();
-                    if ($stream->currentText() === '(' && $stream->skipBalanced('(', ')')) {
+                    if ($stream->currentText() === '(' && ! self::isFirstClassCallableParens($stream) && $stream->skipBalanced('(', ')')) {
                         $stream->skipTrivia();
                         if ($stream->currentText() === ';') {
                             self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
@@ -2564,6 +2580,7 @@ final class Transpiler
         array $templates,
         array $aliasNativeTypes,
         string $nl,
+        bool $hasThisScope = false,
     ): bool {
         $tok = $stream->current();
         if ($tok === null) {
@@ -2579,11 +2596,11 @@ final class Transpiler
             || $tok->id === \T_NULLSAFE_OBJECT_OPERATOR
             || $tok->id === \T_DOUBLE_COLON
         ) {
-            return self::tryProcessMemberCallGeneric($stream, $patches, $templates, $aliasNativeTypes, $nl);
+            return self::tryProcessMemberCallGeneric($stream, $patches, $templates, $aliasNativeTypes, $nl, $hasThisScope);
         }
 
         if (TokenStream::isNameToken($tok) || $tok->id === \T_VARIABLE) {
-            return self::tryProcessDirectCallGeneric($stream, $patches, $templates, $aliasNativeTypes, $nl);
+            return self::tryProcessDirectCallGeneric($stream, $patches, $templates, $aliasNativeTypes, $nl, $hasThisScope);
         }
 
         return false;
@@ -2647,6 +2664,7 @@ final class Transpiler
             || $nextSigId === \T_NULLSAFE_OBJECT_OPERATOR
             || $nextSigId === \T_DOUBLE_COLON
             || $nextSigText === '['
+            || self::isPipeAhead($stream)
         );
         $stream->rollback($afterGenCp);
 
@@ -2677,11 +2695,13 @@ final class Transpiler
         array $templates,
         array $aliasNativeTypes,
         string $nl,
+        bool $hasThisScope = false,
     ): bool {
         $opTok = $stream->current();
         if ($opTok === null) {
             return false;
         }
+        $opIdx = $stream->index();
 
         $startCp = $stream->checkpoint();
         $opEndOffset = $opTok->pos + \strlen($opTok->text);
@@ -2746,6 +2766,52 @@ final class Transpiler
             throw $unknownTypeError;
         }
 
+        $fnKeyword = $hasThisScope ? 'fn' : 'static fn';
+
+        if (self::isFirstClassCallableParens($stream)) {
+            if ($opTok->id === \T_NULLSAFE_OBJECT_OPERATOR) {
+                throw new TranspileError(
+                    'Nullsafe operator `?->` cannot be used with first-class callable syntax `(...)`',
+                    $stream->sourceFile(),
+                    $opTok->line,
+                );
+            }
+
+            $fccParenStart = $stream->currentOffset();
+            $stream->skipBalanced('(', ')');
+            $fccCloseOffset = $stream->currentOffset();
+
+            $simpleRecvPos = self::findSimpleFccReceiverPos($stream, $opIdx);
+            if ($simpleRecvPos !== null) {
+                $patches->prepend($simpleRecvPos, $simpleRecvPos, '(' . $fnKeyword . ' (mixed ...$__tphpArgs): mixed => ');
+                $leadingSpace = $methodTok->pos === $opEndOffset ? ' ' : '';
+                $patches->add(
+                    $methodTok->pos,
+                    $methodTok->pos,
+                    $leadingSpace . '/** @template-bind <' . implode(', ', $gen['phpDocArgs']) . '> */ ',
+                );
+                self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
+                self::replacePreservingLines($stream, $patches, $fccParenStart, $fccCloseOffset, '(...$__tphpArgs))', $nl);
+
+                return true;
+            }
+
+            $recvStartOffset = self::findReceiverStartOffset($stream, $opIdx);
+            $opSymbol = $opTok->id === \T_DOUBLE_COLON ? '::' : '->';
+            $patches->prepend(
+                $recvStartOffset,
+                $recvStartOffset,
+                '(' . $fnKeyword . ' (mixed $__tphpRecv): \Closure => ' . $fnKeyword . ' (mixed ...$__tphpArgs): mixed => $__tphpRecv'
+                . $opSymbol
+                . ' /** @template-bind <' . implode(', ', $gen['phpDocArgs']) . '> */ '
+                . $methodTok->text
+                . '(...$__tphpArgs))(',
+            );
+            self::replacePreservingLines($stream, $patches, $opTok->pos, $fccCloseOffset, ')', $nl);
+
+            return true;
+        }
+
         $leadingSpace = $methodTok->pos === $opEndOffset ? ' ' : '';
         $patches->add(
             $methodTok->pos,
@@ -2770,6 +2836,7 @@ final class Transpiler
         array $templates,
         array $aliasNativeTypes,
         string $nl,
+        bool $hasThisScope = false,
     ): bool {
         $tok = $stream->current();
         if ($tok === null) {
@@ -2836,6 +2903,24 @@ final class Transpiler
             throw $unknownTypeError;
         }
 
+        $fnKeyword = $hasThisScope ? 'fn' : 'static fn';
+
+        if (self::isFirstClassCallableParens($stream)) {
+            $fccParenStart = $stream->currentOffset();
+            $stream->skipBalanced('(', ')');
+            $fccCloseOffset = $stream->currentOffset();
+
+            $patches->prepend(
+                $tok->pos,
+                $tok->pos,
+                '(' . $fnKeyword . ' (mixed ...$__tphpArgs): mixed => /** @template-bind <' . implode(', ', $gen['phpDocArgs']) . '> */ ',
+            );
+            self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
+            self::replacePreservingLines($stream, $patches, $fccParenStart, $fccCloseOffset, '(...$__tphpArgs))', $nl);
+
+            return true;
+        }
+
         $stream->skipBalanced('(', ')');
         $afterArgsOffset = $stream->currentOffset();
         $stream->skipTrivia();
@@ -2848,6 +2933,7 @@ final class Transpiler
             || $nextSigId === \T_DOUBLE_COLON
             || $nextSigText === '['
             || $nextSigText === '('
+            || self::isPipeAhead($stream)
         );
 
         if ($isDereferenced) {
@@ -3751,6 +3837,215 @@ final class Transpiler
             $tok = $stream->tokenAt($i);
             if ($tok !== null && ! TokenStream::isTrivia($tok)) {
                 return $tok;
+            }
+        }
+
+        return null;
+    }
+
+    private static function isPipeAhead(TokenStream $stream): bool
+    {
+        $text = $stream->currentText();
+        if ($text === '|>') {
+            return true;
+        }
+
+        return $text === '|' && $stream->rawPeek(1)?->text === '>';
+    }
+
+    private static function isFirstClassCallableParens(TokenStream $stream): bool
+    {
+        if ($stream->currentText() !== '(') {
+            return false;
+        }
+
+        $cp = $stream->checkpoint();
+
+        try {
+            $stream->advance(); // `(`
+            $stream->skipTrivia();
+            if ($stream->currentId() !== \T_ELLIPSIS) {
+                return false;
+            }
+            $stream->advance(); // `...`
+            $stream->skipTrivia();
+
+            return $stream->currentText() === ')';
+        } finally {
+            $stream->rollback($cp);
+        }
+    }
+
+    private static function findSimpleFccReceiverPos(TokenStream $stream, int $opIdx): ?int
+    {
+        $prevIdx = self::previousSignificantIndex($stream, $opIdx);
+        if ($prevIdx === null) {
+            return null;
+        }
+
+        $prevTok = $stream->tokenAt($prevIdx);
+        if (
+            $prevTok === null
+            || (
+                $prevTok->id !== \T_VARIABLE
+                && ! TokenStream::isNameToken($prevTok)
+                && $prevTok->id !== \T_STATIC
+            )
+        ) {
+            return null;
+        }
+
+        $beforeIdx = self::previousSignificantIndex($stream, $prevIdx);
+        $beforeTok = $beforeIdx !== null ? $stream->tokenAt($beforeIdx) : null;
+        if (
+            $beforeTok !== null
+            && (
+                $beforeTok->id === \T_OBJECT_OPERATOR
+                || $beforeTok->id === \T_NULLSAFE_OBJECT_OPERATOR
+                || $beforeTok->id === \T_DOUBLE_COLON
+                || $beforeTok->id === \T_NEW
+                || $beforeTok->text === ')'
+                || $beforeTok->text === ']'
+            )
+        ) {
+            return null;
+        }
+
+        return $prevTok->pos;
+    }
+
+    private static function findReceiverStartOffset(TokenStream $stream, int $opIdx): int
+    {
+        $i = $opIdx - 1;
+        $opTokAt = $stream->tokenAt($opIdx);
+        $startPos = $opTokAt !== null ? $opTokAt->pos : 0;
+
+        while ($i >= 0) {
+            $tok = $stream->tokenAt($i);
+            if ($tok === null) {
+                break;
+            }
+            if (TokenStream::isTrivia($tok)) {
+                $i--;
+
+                continue;
+            }
+
+            if ($tok->text === ')' || $tok->text === ']') {
+                $openChar = $tok->text === ')' ? '(' : '[';
+                $closeChar = $tok->text;
+                $depth = 1;
+                $j = $i - 1;
+                while ($j >= 0 && $depth > 0) {
+                    $inner = $stream->tokenAt($j);
+                    if ($inner !== null) {
+                        if ($inner->text === $closeChar) {
+                            $depth++;
+                        } elseif ($inner->text === $openChar) {
+                            $depth--;
+                        }
+                    }
+                    $j--;
+                }
+
+                $openIdx = $j + 1;
+                $openTok = $stream->tokenAt($openIdx);
+                if ($openTok !== null) {
+                    $startPos = $openTok->pos;
+                }
+
+                $prevIdx = self::previousSignificantIndex($stream, $openIdx);
+                $prevTok = $prevIdx !== null ? $stream->tokenAt($prevIdx) : null;
+                if ($prevIdx !== null && $prevTok !== null) {
+                    $prevBeforeIdx = self::previousSignificantIndex($stream, $prevIdx);
+                    $prevBeforeTok = $prevBeforeIdx !== null ? $stream->tokenAt($prevBeforeIdx) : null;
+                    $isMemberName = $prevBeforeTok !== null && (
+                        $prevBeforeTok->id === \T_OBJECT_OPERATOR
+                        || $prevBeforeTok->id === \T_NULLSAFE_OBJECT_OPERATOR
+                        || $prevBeforeTok->id === \T_DOUBLE_COLON
+                    );
+
+                    if (
+                        $prevTok->text === ')'
+                        || $prevTok->text === ']'
+                        || $prevTok->text === '>'
+                        || $prevTok->id === \T_SR
+                        || $prevTok->id === \T_VARIABLE
+                        || TokenStream::isNameToken($prevTok)
+                        || $prevTok->id === \T_STATIC
+                        || ($isMemberName && TokenStream::isIdentifierLike($prevTok))
+                    ) {
+                        $i = $prevIdx;
+
+                        continue;
+                    }
+                }
+
+                break;
+            }
+
+            if ($tok->text === '>' || $tok->id === \T_SR) {
+                $depth = $tok->id === \T_SR ? 2 : 1;
+                $j = $i - 1;
+                while ($j >= 0 && $depth > 0) {
+                    $inner = $stream->tokenAt($j);
+                    if ($inner !== null) {
+                        if ($inner->id === \T_SR) {
+                            $depth += 2;
+                        } elseif ($inner->text === '>') {
+                            $depth++;
+                        } elseif ($inner->text === '<') {
+                            $depth--;
+                        }
+                    }
+                    $j--;
+                }
+                $openAngleIdx = $j + 1;
+                $openAngleTok = $stream->tokenAt($openAngleIdx);
+                if ($openAngleTok !== null) {
+                    $startPos = $openAngleTok->pos;
+                }
+                $i = $openAngleIdx - 1;
+
+                continue;
+            }
+
+            if ($tok->id === \T_VARIABLE || TokenStream::isNameToken($tok) || TokenStream::isIdentifierLike($tok)) {
+                $startPos = $tok->pos;
+                $prevIdx = self::previousSignificantIndex($stream, $i);
+                $prevTok = $prevIdx !== null ? $stream->tokenAt($prevIdx) : null;
+                if ($prevIdx !== null && $prevTok !== null) {
+                    if ($prevTok->id === \T_NEW) {
+                        $startPos = $prevTok->pos;
+
+                        break;
+                    }
+                    if (
+                        $prevTok->id === \T_OBJECT_OPERATOR
+                        || $prevTok->id === \T_NULLSAFE_OBJECT_OPERATOR
+                        || $prevTok->id === \T_DOUBLE_COLON
+                    ) {
+                        $i = $prevIdx - 1;
+
+                        continue;
+                    }
+                }
+
+                break;
+            }
+
+            break;
+        }
+
+        return $startPos;
+    }
+
+    private static function previousSignificantIndex(TokenStream $stream, int $beforeIndex): ?int
+    {
+        for ($i = $beforeIndex - 1; $i >= 0; $i--) {
+            $tok = $stream->tokenAt($i);
+            if ($tok !== null && ! TokenStream::isTrivia($tok)) {
+                return $i;
             }
         }
 

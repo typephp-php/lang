@@ -237,4 +237,70 @@ TPHP;
             ->and($php)->toContain('(/** @template-bind <Dog> */ $make())->add(new Car());')
         ;
     });
+
+    test('transpiles generic first-class callables and PHP 8.5 pipe pipelines with 1-to-1 lines', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function run(Box $box, Closure $fn): void
+{
+    $f = id<positive-int>(...);
+    Closure $typed = id<positive-int>(...);
+    $c = $fn<non-empty-string>(...);
+    $m = $box->map<string>(...);
+    $s = Collection::from<User>(...);
+    $complex = makeBox<int>()->map<string>(...);
+    $newChain = new Box<int>(1)->map<string>(...);
+    $kwMethod = $obj->list()->map<string>(...);
+    $piped = '42'
+        |> trim(...)
+        |> parse<positive-int>(...)
+        |> $box->wrap<positive-int>(...);
+    $pipedNew = new Box<Dog>(new Dog()) |> consume(...);
+    $pipedCall = emptyBox<Dog>() |> consume(...);
+}
+
+function retExpr(mixed $a): Closure
+{
+    return ($a)->map<string>(...);
+}
+
+class Mapper
+{
+    public function make(): Closure
+    {
+        return $this->map<string>(...);
+    }
+
+    public static function makeStatic(): Closure
+    {
+        return self::from<string>(...);
+    }
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/PipesAndFcc.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('$f = (static fn (mixed ...$__tphpArgs): mixed => /** @template-bind <positive-int> */ id(...$__tphpArgs));')
+            ->and($php)->toContain('/** @var Closure $typed */ $typed = (static fn (mixed ...$__tphpArgs): mixed => /** @template-bind <positive-int> */ id(...$__tphpArgs));')
+            ->and($php)->toContain('$c = (static fn (mixed ...$__tphpArgs): mixed => /** @template-bind <non-empty-string> */ $fn(...$__tphpArgs));')
+            ->and($php)->toContain('$m = (static fn (mixed ...$__tphpArgs): mixed => $box-> /** @template-bind <string> */ map(...$__tphpArgs));')
+            ->and($php)->toContain('$s = (static fn (mixed ...$__tphpArgs): mixed => Collection:: /** @template-bind <User> */ from(...$__tphpArgs));')
+            ->and($php)->toContain('$complex = (static fn (mixed $__tphpRecv): \Closure => static fn (mixed ...$__tphpArgs): mixed => $__tphpRecv-> /** @template-bind <string> */ map(...$__tphpArgs))((/** @template-bind <int> */ makeBox()));')
+            ->and($php)->toContain('$newChain = (static fn (mixed $__tphpRecv): \Closure => static fn (mixed ...$__tphpArgs): mixed => $__tphpRecv-> /** @template-bind <string> */ map(...$__tphpArgs))((/** @var Box<int> */ new Box(1)));')
+            ->and($php)->toContain('$kwMethod = (static fn (mixed $__tphpRecv): \Closure => static fn (mixed ...$__tphpArgs): mixed => $__tphpRecv-> /** @template-bind <string> */ map(...$__tphpArgs))($obj->list());')
+            ->and($php)->toContain('|> (static fn (mixed ...$__tphpArgs): mixed => /** @template-bind <positive-int> */ parse(...$__tphpArgs))')
+            ->and($php)->toContain('|> (static fn (mixed ...$__tphpArgs): mixed => $box-> /** @template-bind <positive-int> */ wrap(...$__tphpArgs));')
+            ->and($php)->toContain('$pipedNew = (/** @var Box<Dog> */ new Box(new Dog())) |> consume(...);')
+            ->and($php)->toContain('$pipedCall = (/** @template-bind <Dog> */ emptyBox()) |> consume(...);')
+            ->and($php)->toContain('return (static fn (mixed $__tphpRecv): \Closure => static fn (mixed ...$__tphpArgs): mixed => $__tphpRecv-> /** @template-bind <string> */ map(...$__tphpArgs))(($a));')
+            ->and($php)->toContain('return (fn (mixed ...$__tphpArgs): mixed => $this-> /** @template-bind <string> */ map(...$__tphpArgs));')
+            ->and($php)->toContain('return (static fn (mixed ...$__tphpArgs): mixed => self:: /** @template-bind <string> */ from(...$__tphpArgs));')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\n\$x = \$box?->map<string>(...);\n", 'bad.tphp'))
+            ->toThrow(TranspileError::class, 'Nullsafe operator `?->` cannot be used with first-class callable syntax')
+        ;
+    });
 });
