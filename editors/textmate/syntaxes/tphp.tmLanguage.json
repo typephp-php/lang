@@ -5,13 +5,61 @@
   "fileTypes": [
     "tphp"
   ],
+  "injections": {
+    "text.html.tphp - (meta.embedded | meta.tag), L:((text.html.tphp meta.tag) - (meta.embedded.block.php | meta.embedded.line.php))": {
+      "patterns": [
+        { "include": "#php-tag" }
+      ]
+    }
+  },
   "patterns": [
     {
       "name": "comment.line.number-sign.shebang.tphp",
-      "match": "\\A#!.*$"
+      "begin": "\\A#!",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.comment.tphp" }
+      },
+      "end": "$"
     },
-    {
-      "include": "text.html.php"
+    { "include": "#php-tag" },
+    { "include": "text.html.derivative" }
+  ],
+  "repository": {
+    "php-tag": {
+      "patterns": [
+        {
+          "name": "meta.embedded.block.php",
+          "contentName": "source.php",
+          "begin": "<\\?(?i:php|=)?(?![^?]*\\?>)",
+          "beginCaptures": {
+            "0": { "name": "punctuation.section.embedded.begin.php" }
+          },
+          "end": "(\\?)>",
+          "endCaptures": {
+            "0": { "name": "punctuation.section.embedded.end.php" },
+            "1": { "name": "source.php" }
+          },
+          "patterns": [
+            { "include": "source.php" }
+          ]
+        },
+        {
+          "name": "meta.embedded.line.php",
+          "contentName": "source.php",
+          "begin": "<\\?(?i:php|=)?",
+          "beginCaptures": {
+            "0": { "name": "punctuation.section.embedded.begin.php" }
+          },
+          "end": "(\\?)>",
+          "endCaptures": {
+            "0": { "name": "punctuation.section.embedded.end.php" },
+            "1": { "name": "source.php" }
+          },
+          "patterns": [
+            { "include": "source.php" }
+          ]
+        }
+      ]
     }
-  ]
+  }
 }

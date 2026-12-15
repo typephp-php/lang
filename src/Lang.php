@@ -32,8 +32,6 @@ final class Lang
             self::$locatorRegistered = true;
         }
 
-        // Idempotent; guarantees Phase 1 runs on .tphp even when TYPEPHP_DISABLE=true
-        // (while Phase 2 checks remain completely off when TypePHP is disabled).
         TypePHP::boot();
     }
 
