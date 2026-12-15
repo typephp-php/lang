@@ -167,7 +167,7 @@
       ]
     },
     "tphp-property-access": {
-      "match": "(->|\\?->)([a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\x80-\\xff]*)(?!\\s*[<\\(])",
+      "match": "(->|\\?->)([a-zA-Z_\\x80-\\xff][a-zA-Z0-9_\\x80-\\xff]*+)\\b(?!\\s*[<\\(])",
       "captures": {
         "1": { "name": "keyword.operator.class.php" },
         "2": { "name": "variable.other.property.php" }
