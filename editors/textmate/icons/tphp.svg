@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <defs>
+    <linearGradient id="tphpGrad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6E56CF" />
+      <stop offset="100%" stop-color="#3178C6" />
+    </linearGradient>
+  </defs>
+  <rect x="1.5" y="1.5" width="21" height="21" rx="5" fill="url(#tphpGrad)" />
+  <path d="M7.2 8.2L3.8 12L7.2 15.8" stroke="#C7D2FE" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M9.2 8.2H14.8M12 8.2V16" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M16.8 8.2L20.2 12L16.8 15.8" stroke="#C7D2FE" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

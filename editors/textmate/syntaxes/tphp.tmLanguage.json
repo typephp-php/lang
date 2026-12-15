@@ -1,0 +1,17 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "TypePHP",
+  "scopeName": "text.html.tphp",
+  "fileTypes": [
+    "tphp"
+  ],
+  "patterns": [
+    {
+      "name": "comment.line.number-sign.shebang.tphp",
+      "match": "\\A#!.*$"
+    },
+    {
+      "include": "text.html.php"
+    }
+  ]
+}

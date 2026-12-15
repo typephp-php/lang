@@ -1,0 +1,48 @@
+{
+  "name": "typephp-lang",
+  "displayName": "TypePHP (.tphp)",
+  "description": "Syntax highlighting and language configuration for TypePHP (.tphp) files.",
+  "version": "0.1.0",
+  "publisher": "typephp",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "tphp",
+        "aliases": [
+          "TypePHP",
+          "tphp"
+        ],
+        "extensions": [
+          ".tphp"
+        ],
+        "firstLine": "^#!.*\\btphp\\b",
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/tphp.svg",
+          "dark": "./icons/tphp.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "tphp",
+        "scopeName": "text.html.tphp",
+        "path": "./syntaxes/tphp.tmLanguage.json"
+      },
+      {
+        "scopeName": "tphp.injection",
+        "path": "./syntaxes/tphp-injection.tmLanguage.json",
+        "injectTo": [
+          "text.html.tphp"
+        ]
+      }
+    ]
+  }
+}
