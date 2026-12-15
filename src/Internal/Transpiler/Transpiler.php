@@ -1924,8 +1924,8 @@ final class Transpiler
             }
             $paramIndex++;
 
-            // Skip optional `= default_expr` up to `,` or `)`
-            self::skipToParamEnd($stream, $patches, $templates, $aliasNativeTypes, $nl, $namespace, $useImports, $fileClasses);
+            // Skip optional `= default_expr` and PHP 8.4 promoted property hooks `{ ... }` up to `,` or `)`
+            self::skipToParamEnd($stream, $patches, $templates, $aliasNativeTypes, $nl, $isPromoted, $namespace, $useImports, $fileClasses);
 
             if ($stream->currentText() === ',') {
                 $stream->advance();
@@ -3845,6 +3845,7 @@ final class Transpiler
         array $templates,
         array $aliasNativeTypes,
         string $nl,
+        bool $isPromoted = false,
         string $namespace = '',
         array $useImports = [],
         array &$fileClasses = [],
@@ -3869,6 +3870,31 @@ final class Transpiler
 
                     continue;
                 }
+            }
+
+            if (
+                $t->id === \T_FUNCTION
+                || $t->id === \T_FN
+                || ($t->id === \T_STATIC && ! self::startsHyphenatedType($stream))
+            ) {
+                /** @var list<string> $dummyTags */
+                $dummyTags = [];
+                if (self::tryProcessDeclaration($stream, $patches, 'callable', $templates, $aliasNativeTypes, $dummyTags, $nl, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses)) {
+                    continue;
+                }
+            }
+
+            if (
+                $isPromoted
+                && $paren === 0
+                && $bracket === 0
+                && $brace === 0
+                && $t->id === \ord('{')
+            ) {
+                $hasSetHook = false;
+                self::processPropertyHooks($stream, $patches, $templates, $aliasNativeTypes, $nl, false, $hasSetHook, $namespace, $useImports, $fileClasses);
+
+                continue;
             }
 
             if ($t->text === '(') {

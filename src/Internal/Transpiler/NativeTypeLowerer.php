@@ -110,6 +110,9 @@ final class NativeTypeLowerer
         'never' => true,
         'mixed' => true,
         'object' => true,
+        'self' => true,
+        'static' => true,
+        'parent' => true,
     ];
 
     /**
@@ -133,7 +136,7 @@ final class NativeTypeLowerer
 
         if (isset($aliasNativeTypes[$name])) {
             $aliasNative = $aliasNativeTypes[$name];
-            if ($isProperty && strtolower($aliasNative) === 'callable') {
+            if ($isProperty && self::containsCallableMember($aliasNative)) {
                 $aliasNative = 'mixed';
             }
 
@@ -222,12 +225,9 @@ final class NativeTypeLowerer
                 $member = substr($member, 1);
             }
 
-            if (str_contains($member, '|') && ! str_contains($member, '(')) {
-                foreach (explode('|', $member) as $part) {
-                    $part = trim($part);
-                    if ($part !== '') {
-                        $flat[] = $part;
-                    }
+            if (str_contains($member, '|')) {
+                foreach (self::splitTopLevelUnion($member) as $part) {
+                    $flat[] = $part;
                 }
             } else {
                 $flat[] = $member;
@@ -237,6 +237,13 @@ final class NativeTypeLowerer
         /** @var array<string, string> $unique */
         $unique = [];
         foreach ($flat as $item) {
+            if (str_starts_with($item, '(') && str_ends_with($item, ')')) {
+                $item = trim(substr($item, 1, -1));
+            }
+            if ($item === '') {
+                continue;
+            }
+
             $lower = strtolower($item);
             if ($lower === 'mixed') {
                 return 'mixed';
@@ -345,5 +352,57 @@ final class NativeTypeLowerer
         }
 
         return implode('&', array_values($classes));
+    }
+
+    /**
+     * Splits a lowered native PHP union string on top-level `|` characters outside `(...)`.
+     *
+     * @return list<string>
+     */
+    private static function splitTopLevelUnion(string $type): array
+    {
+        /** @var list<string> $parts */
+        $parts = [];
+        $len = \strlen($type);
+        $depth = 0;
+        $start = 0;
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $type[$i];
+            if ($ch === '(') {
+                $depth++;
+            } elseif ($ch === ')' && $depth > 0) {
+                $depth--;
+            } elseif ($ch === '|' && $depth === 0) {
+                $part = trim(substr($type, $start, $i - $start));
+                if ($part !== '') {
+                    $parts[] = $part;
+                }
+                $start = $i + 1;
+            }
+        }
+
+        $tail = trim(substr($type, $start));
+        if ($tail !== '') {
+            $parts[] = $tail;
+        }
+
+        return $parts;
+    }
+
+    private static function containsCallableMember(string $nativeType): bool
+    {
+        $trimmed = trim($nativeType);
+        if (str_starts_with($trimmed, '?')) {
+            $trimmed = substr($trimmed, 1);
+        }
+
+        foreach (self::splitTopLevelUnion($trimmed) as $part) {
+            if (strtolower($part) === 'callable') {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

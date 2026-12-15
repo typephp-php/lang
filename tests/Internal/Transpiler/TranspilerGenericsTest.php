@@ -570,4 +570,42 @@ TPHP;
             ->and(substr_count($php, '/** @param User $other */ public function compareTo(mixed $other): int'))->toBe(3)
         ;
     });
+
+    test('transpiles PHP 8.4 promoted constructor property hooks with rich types, templates, and typed locals', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+class UserBox<T>
+{
+    public function __construct(
+        public positive-int $age = 1 {
+            set(positive-int $v) {
+                positive-int $clamped = $v;
+                $this->age = $clamped;
+            }
+        },
+        public T $payload {
+            get => $this->payload;
+            set(T $v) {
+                $this->payload = $v;
+            }
+        },
+        public Box<int> $box = new Box<int>(1) {
+            get => $this->box;
+        },
+    ) {}
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/PromotedHooks.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('public int $age = 1 {')
+            ->and($php)->toContain('/** @param positive-int $v */ set(int $v) {')
+            ->and($php)->toContain('/** @var positive-int $clamped */ $clamped = $v;')
+            ->and($php)->toContain('public mixed $payload {')
+            ->and($php)->toContain('/** @param T $v */ set(mixed $v) {')
+            ->and($php)->toContain('public Box $box = /** @var Box<int> */ new Box(1) {')
+        ;
+    });
 });

@@ -310,4 +310,58 @@ describe('TypeParser & NativeTypeLowerer', function () {
             ->toThrow(TranspileError::class, "Unknown type 'foo-bar'")
         ;
     });
+
+    test('strips invalid outer parentheses from unions and standalone intersections while preserving valid PHP 8.2 DNF', function () {
+        $parenUnion = parseType('(positive-int|non-empty-string)');
+        $nullableParenUnion = parseType('?(positive-int|non-empty-string)');
+        $parenUnionNull = parseType('(int|string)|null');
+        $standaloneIntersection = parseType('(Countable&ArrayAccess)');
+        $nullableIntersection = parseType('?(Countable&ArrayAccess)');
+        $nestedDnfUnion = parseType('((Countable&ArrayAccess)|null)|string');
+        $validDnf = parseType('(Countable&ArrayAccess)|null');
+
+        expect($parenUnion->nativePhpType)->toBe('int|string')
+            ->and($parenUnion->isRich)->toBeTrue()
+            ->and($nullableParenUnion->nativePhpType)->toBe('int|string|null')
+            ->and($nullableParenUnion->isRich)->toBeTrue()
+            ->and($parenUnionNull->nativePhpType)->toBe('int|string|null')
+            ->and($parenUnionNull->isRich)->toBeTrue()
+            ->and($standaloneIntersection->nativePhpType)->toBe('Countable&ArrayAccess')
+            ->and($standaloneIntersection->isRich)->toBeTrue()
+            ->and($nullableIntersection->nativePhpType)->toBe('(Countable&ArrayAccess)|null')
+            ->and($nullableIntersection->isRich)->toBeTrue()
+            ->and($nestedDnfUnion->nativePhpType)->toBe('(Countable&ArrayAccess)|null|string')
+            ->and($nestedDnfUnion->isRich)->toBeTrue()
+            ->and($validDnf->nativePhpType)->toBe('(Countable&ArrayAccess)|null')
+            ->and($validDnf->isRich)->toBeFalse()
+        ;
+    });
+
+    test('lowers self/static/parent/$this intersections and union/nullable callable property aliases to mixed', function () {
+        $selfInt = parseType('self&Countable');
+        $staticInt = parseType('static&Countable', isReturn: true);
+        $parentInt = parseType('parent&Countable');
+        $thisInt = parseType('$this&Countable', isReturn: true);
+
+        $aliases = [
+            'MaybeCb' => '?callable',
+            'CbOrInt' => 'callable|int',
+        ];
+        $maybeCbProp = parseType('MaybeCb', aliasNativeTypes: $aliases, isProperty: true);
+        $cbOrIntProp = parseType('CbOrInt', aliasNativeTypes: $aliases, isProperty: true);
+        $maybeCbParam = parseType('MaybeCb', aliasNativeTypes: $aliases, isProperty: false);
+
+        expect($selfInt->nativePhpType)->toBe('mixed')
+            ->and($selfInt->isRich)->toBeTrue()
+            ->and($staticInt->nativePhpType)->toBe('mixed')
+            ->and($staticInt->isRich)->toBeTrue()
+            ->and($parentInt->nativePhpType)->toBe('mixed')
+            ->and($parentInt->isRich)->toBeTrue()
+            ->and($thisInt->nativePhpType)->toBe('mixed')
+            ->and($thisInt->isRich)->toBeTrue()
+            ->and($maybeCbProp->nativePhpType)->toBe('mixed')
+            ->and($cbOrIntProp->nativePhpType)->toBe('mixed')
+            ->and($maybeCbParam->nativePhpType)->toBe('?callable')
+        ;
+    });
 });

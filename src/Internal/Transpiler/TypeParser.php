@@ -75,7 +75,7 @@ final class TypeParser
         return new TypeExpression(
             phpDocType: $parsed['phpDoc'],
             nativePhpType: $parsed['native'],
-            isRich: $parsed['isRich'],
+            isRich: $parsed['isRich'] || $parsed['native'] !== $parsed['phpDoc'],
             startOffset: $startOffset,
             endOffset: $parsed['endOffset'],
             startLine: $startLine,
@@ -738,13 +738,9 @@ final class TypeParser
         /** @var PhpToken $closeTok */
         $closeTok = $stream->advance();
 
-        $wrappedNative = str_contains($inner['native'], '&') || str_contains($inner['native'], '|')
-            ? '(' . $inner['native'] . ')'
-            : $inner['native'];
-
         return [
             'phpDoc' => '(' . $inner['phpDoc'] . ')',
-            'native' => $wrappedNative,
+            'native' => $inner['native'],
             'isRich' => $inner['isRich'],
             'endOffset' => $closeTok->pos + 1,
             'endLine' => $closeTok->line,
