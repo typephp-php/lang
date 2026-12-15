@@ -330,6 +330,12 @@ final class DocblockMerger
             return $aName !== null ? ('type:' . $aName) : null;
         }
 
+        if ($normalized === '@import-type') {
+            $aName = self::extractImportedTypeAliasName($rest);
+
+            return $aName !== null ? ('type:' . $aName) : null;
+        }
+
         return null;
     }
 
@@ -406,5 +412,54 @@ final class DocblockMerger
         }
 
         return $end > 0 ? substr($body, 0, $end) : null;
+    }
+
+    private static function extractImportedTypeAliasName(string $body): ?string
+    {
+        $imported = self::extractFirstIdentifier($body);
+        if ($imported === null) {
+            return null;
+        }
+
+        // Tokenize up to 6 horizontal-whitespace words:
+        // `<Imported> from [function] <Source> [as <Alias>]`
+        /** @var list<string> $parts */
+        $parts = [];
+        $len = \strlen($body);
+        $i = 0;
+
+        while ($i < $len) {
+            while ($i < $len && ($body[$i] === ' ' || $body[$i] === "\t")) {
+                $i++;
+            }
+            if ($i >= $len) {
+                break;
+            }
+
+            $start = $i;
+            while ($i < $len && $body[$i] !== ' ' && $body[$i] !== "\t") {
+                $i++;
+            }
+
+            $parts[] = substr($body, $start, $i - $start);
+            if (\count($parts) >= 6) {
+                break;
+            }
+        }
+
+        if (! isset($parts[1]) || strtolower($parts[1]) !== 'from') {
+            return $imported;
+        }
+
+        $asIdx = (isset($parts[2]) && strtolower($parts[2]) === 'function') ? 4 : 3;
+
+        if (isset($parts[$asIdx], $parts[$asIdx + 1]) && strtolower($parts[$asIdx]) === 'as') {
+            $alias = self::extractFirstIdentifier($parts[$asIdx + 1]);
+            if ($alias !== null) {
+                return $alias;
+            }
+        }
+
+        return $imported;
     }
 }
