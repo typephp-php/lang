@@ -46,6 +46,15 @@ final class Lang
     }
 
     /**
+     * Transpiles `.tphp` source code and returns the generated PHP, bidirectional `SourceMap`,
+     * and (when `$tolerant` is true) any recovered `TranspileError` diagnostics for IDE/LSP use.
+     */
+    public static function transpileWithMap(string $source, string $filePath = '', bool $tolerant = false): TranspileResult
+    {
+        return Transpiler::transpileWithMap($source, $filePath, $tolerant);
+    }
+
+    /**
      * Locates the `.tphp` file defining `$fqcn` via PSR-4 or classmap without loading it.
      */
     public static function findFile(string $fqcn): ?string

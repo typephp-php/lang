@@ -25,6 +25,30 @@ final class TypeParser
         \T_UNSET_CAST => true,
     ];
 
+    private const GENERIC_ABORT_TOKENS = [
+        \T_RETURN => true,
+        \T_THROW => true,
+        \T_IF => true,
+        \T_ELSE => true,
+        \T_ELSEIF => true,
+        \T_WHILE => true,
+        \T_DO => true,
+        \T_FOR => true,
+        \T_FOREACH => true,
+        \T_SWITCH => true,
+        \T_TRY => true,
+        \T_CATCH => true,
+        \T_FINALLY => true,
+        \T_ECHO => true,
+        \T_BREAK => true,
+        \T_CONTINUE => true,
+        \T_PUBLIC => true,
+        \T_PROTECTED => true,
+        \T_PRIVATE => true,
+        \T_FUNCTION => true,
+        \T_CLOSE_TAG => true,
+    ];
+
     private const CALLABLE_KEYWORDS = [
         'callable' => true,
         'pure-callable' => true,
@@ -124,6 +148,14 @@ final class TypeParser
         while (true) {
             $stream->skipTrivia();
             if ($stream->eof()) {
+                throw new TranspileError('Unclosed generic argument list `<...>`', $stream->sourceFile(), $openLine);
+            }
+
+            $abortTok = $stream->current();
+            if (
+                $abortTok !== null
+                && (isset(self::GENERIC_ABORT_TOKENS[$abortTok->id]) || $abortTok->text === ';' || TokenStream::isCloseBrace($abortTok))
+            ) {
                 throw new TranspileError('Unclosed generic argument list `<...>`', $stream->sourceFile(), $openLine);
             }
 

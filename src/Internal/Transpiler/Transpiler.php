@@ -6,6 +6,8 @@ namespace TypePHP\Lang\Internal\Transpiler;
 
 use PhpToken;
 use TypePHP\Lang\Exception\TranspileError;
+use TypePHP\Lang\SourceMap;
+use TypePHP\Lang\TranspileResult;
 
 /**
  * Structural Phase 1 transpiler converting .tphp source into valid PHP 8.2+ with squished PHPDocs
@@ -144,6 +146,72 @@ final class Transpiler
     }
 
     /**
+     * Active diagnostic collector during tolerant transpilation (`null` in strict mode).
+     *
+     * @var list<TranspileError>|null
+     */
+    private static ?array $activeDiagnostics = null;
+
+    public static function transpileWithMap(string $source, string $filePath = '', bool $tolerant = false): TranspileResult
+    {
+        if ($source === '') {
+            return new TranspileResult('', SourceMap::fromSegments('', '', []), []);
+        }
+
+        $stream = TokenStream::fromSource($source, $filePath);
+        $patches = new PatchSet();
+        $prevDiagnostics = self::$activeDiagnostics;
+        self::$activeDiagnostics = $tolerant ? [] : null;
+
+        try {
+            if ($tolerant) {
+                $strictPatchCp = $patches->checkpoint();
+
+                try {
+                    StrictTypesEnforcer::process($stream, $patches);
+                } catch (TranspileError $e) {
+                    $patches->rollback($strictPatchCp);
+                    self::$activeDiagnostics[] = $e;
+                }
+            } else {
+                StrictTypesEnforcer::process($stream, $patches);
+            }
+
+            /** @var list<string> $fileHeaderTags */
+            $fileHeaderTags = [];
+            $namespace = '';
+            /** @var array<string, string> $useImports */
+            $useImports = [];
+            /** @var FileClassMap $fileClasses */
+            $fileClasses = [];
+
+            self::scanBlock(
+                stream: $stream,
+                patches: $patches,
+                scopeKind: 'file',
+                templates: [],
+                aliasNativeTypes: [],
+                enclosingHeaderTags: $fileHeaderTags,
+                stopAtCloseBrace: false,
+                namespace: $namespace,
+                useImports: $useImports,
+                fileClasses: $fileClasses,
+            );
+
+            $applied = $patches->applyWithSegments($source);
+            $sourceMap = SourceMap::fromSegments($source, $applied['code'], $applied['segments']);
+
+            return new TranspileResult(
+                code: $applied['code'],
+                sourceMap: $sourceMap,
+                diagnostics: self::$activeDiagnostics ?? [],
+            );
+        } finally {
+            self::$activeDiagnostics = $prevDiagnostics;
+        }
+    }
+
+    /**
      * Scans statements and declarations within a file/namespace, classlike, or callable body.
      *
      * @param 'file'|'classlike'|'callable'|'hook' $scopeKind
@@ -268,168 +336,188 @@ final class Transpiler
                 continue;
             }
 
-            // Check `type Name = ...;` or `import type ...;` at statement start
-            if ($atStatementStart && $tok->id === \T_STRING) {
-                $lower = strtolower($tok->text);
-                if ($lower === 'type' && self::isTypeAliasDeclarationStart($stream)) {
+            $stmtStartIdx = $stream->index();
+            $stmtStreamCp = self::$activeDiagnostics !== null ? $stream->checkpoint() : null;
+            $stmtPatchCp = self::$activeDiagnostics !== null ? $patches->checkpoint() : null;
+
+            try {
+                // Check `type Name = ...;` or `import type ...;` at statement start
+                if ($atStatementStart && $tok->id === \T_STRING) {
+                    $lower = strtolower($tok->text);
+                    if ($lower === 'type' && self::isTypeAliasDeclarationStart($stream)) {
+                        $pendingAttrStartIdx = null;
+                        $pendingAttrStartOffset = null;
+                        self::processTypeAlias($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl);
+                        $atStatementStart = true;
+
+                        continue;
+                    }
+
+                    if ($lower === 'import' && self::isImportTypeStart($stream)) {
+                        $pendingAttrStartIdx = null;
+                        $pendingAttrStartOffset = null;
+                        self::processImportType($stream, $patches, $scopeKind, $aliasNativeTypes, $enclosingHeaderTags, $nl);
+                        $atStatementStart = true;
+
+                        continue;
+                    }
+                }
+
+                // Inside class/trait/enum body: check `use TraitName<...>;` (not closure `use`)
+                if ($atStatementStart && $scopeKind === 'classlike' && $tok->id === \T_USE) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
-                    self::processTypeAlias($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl);
+                    self::processTraitUse($stream, $patches, $templates, $aliasNativeTypes, $nl, $inheritedGenericArgTypes, $namespace, $useImports, $classParents);
                     $atStatementStart = true;
 
                     continue;
                 }
 
-                if ($lower === 'import' && self::isImportTypeStart($stream)) {
-                    $pendingAttrStartIdx = null;
-                    $pendingAttrStartOffset = null;
-                    self::processImportType($stream, $patches, $scopeKind, $aliasNativeTypes, $enclosingHeaderTags, $nl);
-                    $atStatementStart = true;
+                // Anonymous class (`new [readonly] class ...`)
+                if ($tok->id === \T_NEW) {
+                    $afterNew = $stream->peekSignificant(1);
+                    if (
+                        $afterNew !== null
+                        && ($afterNew->id === \T_CLASS || ($afterNew->id === \T_READONLY && $stream->peekSignificant(2)?->id === \T_CLASS))
+                    ) {
+                        $pendingAttrStartIdx = null;
+                        $pendingAttrStartOffset = null;
+                        self::processAnonymousClass($stream, $patches, $templates, $aliasNativeTypes, $nl, $namespace, $useImports, $fileClasses);
+                        $atStatementStart = false;
 
-                    continue;
+                        continue;
+                    }
                 }
-            }
 
-            // Inside class/trait/enum body: check `use TraitName<...>;` (not closure `use`)
-            if ($atStatementStart && $scopeKind === 'classlike' && $tok->id === \T_USE) {
-                $pendingAttrStartIdx = null;
-                $pendingAttrStartOffset = null;
-                self::processTraitUse($stream, $patches, $templates, $aliasNativeTypes, $nl, $inheritedGenericArgTypes, $namespace, $useImports, $classParents);
-                $atStatementStart = true;
-
-                continue;
-            }
-
-            // Anonymous class (`new [readonly] class ...`)
-            if ($tok->id === \T_NEW) {
-                $afterNew = $stream->peekSignificant(1);
+                // Generic arrow function shorthand without `fn`: `<T>(T $x): T => $x`
                 if (
-                    $afterNew !== null
-                    && ($afterNew->id === \T_CLASS || ($afterNew->id === \T_READONLY && $stream->peekSignificant(2)?->id === \T_CLASS))
+                    $tok->text === '<'
+                    && self::canStartShorthandGenericArrow($stream, $pendingAttrStartIdx ?? $stream->index())
+                    && self::tryProcessShorthandGenericArrow(
+                        $stream,
+                        $patches,
+                        $templates,
+                        $aliasNativeTypes,
+                        $enclosingHeaderTags,
+                        $nl,
+                        null,
+                        null,
+                        $pendingAttrStartIdx,
+                        $pendingAttrStartOffset,
+                        $hasThisScope,
+                        $namespace,
+                        $useImports,
+                        $fileClasses,
+                    )
                 ) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
-                    self::processAnonymousClass($stream, $patches, $templates, $aliasNativeTypes, $nl, $namespace, $useImports, $fileClasses);
                     $atStatementStart = false;
 
                     continue;
                 }
-            }
 
-            // Generic arrow function shorthand without `fn`: `<T>(T $x): T => $x`
-            if (
-                $tok->text === '<'
-                && self::canStartShorthandGenericArrow($stream, $pendingAttrStartIdx ?? $stream->index())
-                && self::tryProcessShorthandGenericArrow(
-                    $stream,
-                    $patches,
-                    $templates,
-                    $aliasNativeTypes,
-                    $enclosingHeaderTags,
-                    $nl,
-                    null,
-                    null,
-                    $pendingAttrStartIdx,
-                    $pendingAttrStartOffset,
-                    $hasThisScope,
-                    $namespace,
-                    $useImports,
-                    $fileClasses,
-                )
-            ) {
-                $pendingAttrStartIdx = null;
-                $pendingAttrStartOffset = null;
-                $atStatementStart = false;
+                // `static <T>(T $x): T => $x`
+                if (
+                    $tok->id === \T_STATIC
+                    && ! self::startsHyphenatedType($stream)
+                    && $stream->peekSignificant(1)?->text === '<'
+                    && self::canStartShorthandGenericArrow($stream, $pendingAttrStartIdx ?? $stream->index())
+                ) {
+                    $staticTok = $tok;
+                    $staticIdx = $stream->index();
+                    $cp = $stream->checkpoint();
+                    $stream->advance(); // `static`
+                    $stream->skipTrivia();
+                    if (self::tryProcessShorthandGenericArrow(
+                        $stream,
+                        $patches,
+                        $templates,
+                        $aliasNativeTypes,
+                        $enclosingHeaderTags,
+                        $nl,
+                        $staticTok,
+                        $staticIdx,
+                        $pendingAttrStartIdx,
+                        $pendingAttrStartOffset,
+                        false,
+                        $namespace,
+                        $useImports,
+                        $fileClasses,
+                    )) {
+                        $pendingAttrStartIdx = null;
+                        $pendingAttrStartOffset = null;
+                        $atStatementStart = false;
 
-                continue;
-            }
+                        continue;
+                    }
+                    $stream->rollback($cp);
+                }
 
-            // `static <T>(T $x): T => $x`
-            if (
-                $tok->id === \T_STATIC
-                && ! self::startsHyphenatedType($stream)
-                && $stream->peekSignificant(1)?->text === '<'
-                && self::canStartShorthandGenericArrow($stream, $pendingAttrStartIdx ?? $stream->index())
-            ) {
-                $staticTok = $tok;
-                $staticIdx = $stream->index();
-                $cp = $stream->checkpoint();
-                $stream->advance(); // `static`
-                $stream->skipTrivia();
-                if (self::tryProcessShorthandGenericArrow(
-                    $stream,
-                    $patches,
-                    $templates,
-                    $aliasNativeTypes,
-                    $enclosingHeaderTags,
-                    $nl,
-                    $staticTok,
-                    $staticIdx,
-                    $pendingAttrStartIdx,
-                    $pendingAttrStartOffset,
-                    false,
-                    $namespace,
-                    $useImports,
-                    $fileClasses,
-                )) {
+                // Check declaration starting with modifiers, classlike, function, const, or fn
+                if (
+                    ! self::startsHyphenatedType($stream)
+                    && (self::isModifierToken($tok) || isset(self::CLASSLIKE_TOKENS[$tok->id]) || $tok->id === \T_FUNCTION || $tok->id === \T_FN || $tok->id === \T_CONST)
+                ) {
+                    $attrIdx = $pendingAttrStartIdx;
+                    $attrOffset = $pendingAttrStartOffset;
+                    $pendingAttrStartIdx = null;
+                    $pendingAttrStartOffset = null;
+
+                    if (self::tryProcessDeclaration($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $attrIdx, $attrOffset, $inheritedGenericArgTypes, $namespace, $useImports, $fileClasses, $classParents, $classMethodMap, $classPropMap, $hasThisScope)) {
+                        $atStatementStart = true;
+
+                        continue;
+                    }
+                }
+
+                // Statement-level `$b = new Box<int>(1);` -> `/** @var Box<int> $b */ $b = new Box(1);`
+                if (
+                    $atStatementStart
+                    && $scopeKind !== 'classlike'
+                    && $tok->id === \T_VARIABLE
+                    && self::tryProcessStatementVarNew($stream, $patches, $templates, $aliasNativeTypes, $nl)
+                ) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
                     $atStatementStart = false;
 
                     continue;
                 }
-                $stream->rollback($cp);
-            }
 
-            // Check declaration starting with modifiers, classlike, function, const, or fn
-            if (
-                ! self::startsHyphenatedType($stream)
-                && (self::isModifierToken($tok) || isset(self::CLASSLIKE_TOKENS[$tok->id]) || $tok->id === \T_FUNCTION || $tok->id === \T_FN || $tok->id === \T_CONST)
-            ) {
-                $attrIdx = $pendingAttrStartIdx;
-                $attrOffset = $pendingAttrStartOffset;
-                $pendingAttrStartIdx = null;
-                $pendingAttrStartOffset = null;
-
-                if (self::tryProcessDeclaration($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $attrIdx, $attrOffset, $inheritedGenericArgTypes, $namespace, $useImports, $fileClasses, $classParents, $classMethodMap, $classPropMap, $hasThisScope)) {
-                    $atStatementStart = true;
+                // Statement-level typed local declaration (`positive-int $x = 1;`, `Box<Dog> $b = emptyBox<Dog>();`)
+                if (
+                    $atStatementStart
+                    && $scopeKind !== 'classlike'
+                    && self::tryProcessTypedLocal($stream, $patches, $templates, $aliasNativeTypes, $nl)
+                ) {
+                    $pendingAttrStartIdx = null;
+                    $pendingAttrStartOffset = null;
+                    $atStatementStart = false;
 
                     continue;
                 }
-            }
 
-            // Statement-level `$b = new Box<int>(1);` -> `/** @var Box<int> $b */ $b = new Box(1);`
-            if (
-                $atStatementStart
-                && $scopeKind !== 'classlike'
-                && $tok->id === \T_VARIABLE
-                && self::tryProcessStatementVarNew($stream, $patches, $templates, $aliasNativeTypes, $nl)
-            ) {
+                // Expression-level `new Box<T>(...)`, call-site `fn<T>(...)`, `$obj->m<T>(...)`, `Cls::m<T>(...)`, `$fn<T>(...)`, and turbofish rejection
+                if (self::tryProcessExpressionToken($stream, $patches, $templates, $aliasNativeTypes, $nl, $hasThisScope)) {
+                    $pendingAttrStartIdx = null;
+                    $pendingAttrStartOffset = null;
+                    $atStatementStart = false;
+
+                    continue;
+                }
+            } catch (TranspileError $e) {
+                if (self::$activeDiagnostics === null || $stmtStreamCp === null || $stmtPatchCp === null) {
+                    throw $e;
+                }
+
+                $patches->rollback($stmtPatchCp);
+                self::$activeDiagnostics[] = $e;
+                $stream->rollback($stmtStreamCp);
+                self::recoverFromError($stream, $stmtStartIdx);
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
-                $atStatementStart = false;
-
-                continue;
-            }
-
-            // Statement-level typed local declaration (`positive-int $x = 1;`, `Box<Dog> $b = emptyBox<Dog>();`)
-            if (
-                $atStatementStart
-                && $scopeKind !== 'classlike'
-                && self::tryProcessTypedLocal($stream, $patches, $templates, $aliasNativeTypes, $nl)
-            ) {
-                $pendingAttrStartIdx = null;
-                $pendingAttrStartOffset = null;
-                $atStatementStart = false;
-
-                continue;
-            }
-
-            // Expression-level `new Box<T>(...)`, call-site `fn<T>(...)`, `$obj->m<T>(...)`, `Cls::m<T>(...)`, `$fn<T>(...)`, and turbofish rejection
-            if (self::tryProcessExpressionToken($stream, $patches, $templates, $aliasNativeTypes, $nl, $hasThisScope)) {
-                $pendingAttrStartIdx = null;
-                $pendingAttrStartOffset = null;
-                $atStatementStart = false;
+                $atStatementStart = true;
 
                 continue;
             }
@@ -4142,5 +4230,84 @@ final class Transpiler
         }
 
         return null;
+    }
+
+    private static function recoverFromError(TokenStream $stream, int $stmtStartIdx): void
+    {
+        $parenDepth = 0;
+        $bracketDepth = 0;
+        $braceDepth = 0;
+
+        while (! $stream->eof()) {
+            $t = $stream->current();
+            if ($t === null) {
+                return;
+            }
+
+            if ($t->text === '(') {
+                $parenDepth++;
+                $stream->advance();
+
+                continue;
+            }
+
+            if ($t->text === ')') {
+                if ($parenDepth > 0) {
+                    $parenDepth--;
+                }
+                $stream->advance();
+
+                continue;
+            }
+
+            if ($t->text === '[') {
+                $bracketDepth++;
+                $stream->advance();
+
+                continue;
+            }
+
+            if ($t->text === ']') {
+                if ($bracketDepth > 0) {
+                    $bracketDepth--;
+                }
+                $stream->advance();
+
+                continue;
+            }
+
+            if (TokenStream::isOpenBrace($t)) {
+                $braceDepth++;
+                $stream->advance();
+
+                continue;
+            }
+
+            if (TokenStream::isCloseBrace($t)) {
+                if ($braceDepth === 0) {
+                    if ($stream->index() <= $stmtStartIdx) {
+                        $stream->advance();
+                    }
+
+                    return;
+                }
+
+                $braceDepth--;
+                $stream->advance();
+                if ($braceDepth === 0 && $parenDepth === 0 && $bracketDepth === 0) {
+                    return;
+                }
+
+                continue;
+            }
+
+            if ($t->text === ';' && $braceDepth === 0 && $parenDepth === 0 && $bracketDepth === 0) {
+                $stream->advance();
+
+                return;
+            }
+
+            $stream->advance();
+        }
     }
 }
