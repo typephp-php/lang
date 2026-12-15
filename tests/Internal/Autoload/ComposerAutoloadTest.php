@@ -77,6 +77,37 @@ TPHP;
         ]);
     });
 
+    test('ClassMapScanner preserves current namespace across relative namespace calls and semi-reserved namespace members', function () {
+        $source = <<<'TPHP'
+<?php
+
+namespace Demo\Models;
+
+class First<T>
+{
+    public const string namespace = 'const';
+
+    public function namespace(): string
+    {
+        namespace\helper();
+        namespace \helper();
+        $this->namespace();
+
+        return self::namespace;
+    }
+}
+
+class Second<T> {}
+TPHP;
+
+        $symbols = ClassMapScanner::extractDeclaredSymbols($source);
+
+        expect($symbols)->toBe([
+            'Demo\Models\First',
+            'Demo\Models\Second',
+        ]);
+    });
+
     test('resolves PSR-4 .tphp files and prefers side-by-side .php when present', function () {
         $tmpDir = createTempAutoloadDir();
 

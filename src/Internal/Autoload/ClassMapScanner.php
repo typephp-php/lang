@@ -184,17 +184,29 @@ final class ClassMapScanner
             $tok = $tokens[$i];
 
             if ($tok->id === \T_NAMESPACE) {
-                $nsParts = [];
-                for ($j = $i + 1; $j < $count; $j++) {
-                    $inner = $tokens[$j];
-                    if ($inner->text === ';' || $inner->text === '{') {
-                        $namespace = trim(implode('', $nsParts), '\\');
-                        $i = $j;
+                $prevSig = self::findPreviousSignificant($tokens, $i);
+                if ($prevSig !== null && isset(self::DISALLOWED_PREV_TOKENS[$prevSig->id])) {
+                    continue;
+                }
 
-                        break;
-                    }
-                    if ($inner->id === \T_STRING || $inner->id === \T_NAME_QUALIFIED || $inner->id === \T_NAME_FULLY_QUALIFIED || $inner->id === \T_NS_SEPARATOR) {
-                        $nsParts[] = $inner->text;
+                $next = self::findNextSignificantWithIndex($tokens, $i, $count);
+                if ($next === null) {
+                    continue;
+                }
+
+                [$nextIdx, $nextSig] = $next;
+                if ($nextSig->text === '{') {
+                    $namespace = '';
+                    $i = $nextIdx;
+
+                    continue;
+                }
+
+                if ($nextSig->id === \T_STRING || $nextSig->id === \T_NAME_QUALIFIED) {
+                    $afterName = self::findNextSignificantWithIndex($tokens, $nextIdx, $count);
+                    if ($afterName !== null && ($afterName[1]->text === ';' || $afterName[1]->text === '{')) {
+                        $namespace = trim($nextSig->text, '\\');
+                        $i = $afterName[0];
                     }
                 }
 
@@ -213,12 +225,12 @@ final class ClassMapScanner
 
             // Named declarations always have a `T_STRING` identifier immediately after the keyword
             // (anonymous `new class`, `new class() {}`, `new class extends Foo` do not).
-            $nextSig = self::findNextSignificant($tokens, $i, $count);
-            if ($nextSig === null || $nextSig->id !== \T_STRING) {
+            $next = self::findNextSignificantWithIndex($tokens, $i, $count);
+            if ($next === null || $next[1]->id !== \T_STRING) {
                 continue;
             }
 
-            $fqcn = $namespace !== '' ? $namespace . '\\' . $nextSig->text : $nextSig->text;
+            $fqcn = $namespace !== '' ? $namespace . '\\' . $next[1]->text : $next[1]->text;
             $symbols[] = $fqcn;
         }
 
@@ -259,8 +271,10 @@ final class ClassMapScanner
 
     /**
      * @param list<PhpToken> $tokens
+     *
+     * @return array{0: int, 1: PhpToken}|null
      */
-    private static function findNextSignificant(array $tokens, int $afterIndex, int $count): ?PhpToken
+    private static function findNextSignificantWithIndex(array $tokens, int $afterIndex, int $count): ?array
     {
         for ($i = $afterIndex + 1; $i < $count; $i++) {
             $t = $tokens[$i];
@@ -268,7 +282,7 @@ final class ClassMapScanner
                 continue;
             }
 
-            return $t;
+            return [$i, $t];
         }
 
         return null;
