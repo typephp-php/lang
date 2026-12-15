@@ -26,11 +26,13 @@ final class SourceMap
 
     /**
      * @param list<array{srcStart: int, srcEnd: int, genStart: int, genEnd: int}> $segments
+     * @param list<array{srcStart: int, srcEnd: int, genStart: int, genEnd: int}> $relocations
      */
     private function __construct(
         private readonly string $source,
         private readonly string $generated,
         private readonly array $segments,
+        private readonly array $relocations = [],
     ) {
         $this->sourceLength = \strlen($source);
         $this->generatedLength = \strlen($generated);
@@ -40,10 +42,15 @@ final class SourceMap
 
     /**
      * @param list<array{srcStart: int, srcEnd: int, genStart: int, genEnd: int}> $segments
+     * @param list<array{srcStart: int, srcEnd: int, genStart: int, genEnd: int}> $relocations
      */
-    public static function fromSegments(string $source, string $generated, array $segments): self
-    {
-        return new self($source, $generated, $segments);
+    public static function fromSegments(
+        string $source,
+        string $generated,
+        array $segments,
+        array $relocations = [],
+    ): self {
+        return new self($source, $generated, $segments, $relocations);
     }
 
     /**
@@ -52,6 +59,14 @@ final class SourceMap
     public function segments(): array
     {
         return $this->segments;
+    }
+
+    /**
+     * @return list<array{srcStart: int, srcEnd: int, genStart: int, genEnd: int}>
+     */
+    public function relocations(): array
+    {
+        return $this->relocations;
     }
 
     /**
@@ -64,6 +79,23 @@ final class SourceMap
         }
         if ($sourceOffset >= $this->sourceLength) {
             return $this->generatedLength;
+        }
+
+        foreach ($this->relocations as $rel) {
+            if ($sourceOffset >= $rel['srcStart'] && $sourceOffset < $rel['srcEnd']) {
+                $relative = $sourceOffset - $rel['srcStart'];
+                $maxGen = max($rel['genStart'], $rel['genEnd'] - 1);
+
+                return min($rel['genStart'] + $relative, $maxGen);
+            }
+        }
+
+        if ($this->relocations !== [] && $this->isInsideMutatedSegment($sourceOffset)) {
+            foreach ($this->relocations as $rel) {
+                if ($sourceOffset === $rel['srcEnd']) {
+                    return $rel['genEnd'];
+                }
+            }
         }
 
         $delta = 0;
@@ -107,6 +139,21 @@ final class SourceMap
         }
         if ($generatedOffset >= $this->generatedLength) {
             return $this->sourceLength;
+        }
+
+        foreach ($this->relocations as $rel) {
+            if ($generatedOffset >= $rel['genStart'] && $generatedOffset < $rel['genEnd']) {
+                $relative = $generatedOffset - $rel['genStart'];
+                $maxSrc = max($rel['srcStart'], $rel['srcEnd'] - 1);
+
+                return min($rel['srcStart'] + $relative, $maxSrc);
+            }
+        }
+
+        foreach ($this->relocations as $rel) {
+            if ($generatedOffset === $rel['genEnd']) {
+                return $rel['srcEnd'];
+            }
         }
 
         $delta = 0;
@@ -157,6 +204,20 @@ final class SourceMap
         $srcOffset = $this->toSourceOffset($genOffset);
 
         return self::offsetToPosition($this->source, $this->sourceLineStarts, $srcOffset, $utf16);
+    }
+
+    private function isInsideMutatedSegment(int $sourceOffset): bool
+    {
+        foreach ($this->segments as $seg) {
+            if ($sourceOffset < $seg['srcStart']) {
+                return false;
+            }
+            if ($seg['srcStart'] < $seg['srcEnd'] && $sourceOffset >= $seg['srcStart'] && $sourceOffset < $seg['srcEnd']) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

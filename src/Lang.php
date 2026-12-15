@@ -47,9 +47,13 @@ final class Lang
      * Transpiles `.tphp` source code and returns the generated PHP, bidirectional `SourceMap`,
      * and (when `$tolerant` is true) any recovered `TranspileError` diagnostics for IDE/LSP use.
      */
-    public static function transpileWithMap(string $source, string $filePath = '', bool $tolerant = false): TranspileResult
-    {
-        return Transpiler::transpileWithMap($source, $filePath, $tolerant);
+    public static function transpileWithMap(
+        string $source,
+        string $filePath = '',
+        bool $tolerant = false,
+        bool $lspMode = false,
+    ): TranspileResult {
+        return Transpiler::transpileWithMap($source, $filePath, $tolerant, $lspMode);
     }
 
     /**

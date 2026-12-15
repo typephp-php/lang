@@ -139,7 +139,7 @@ final class Transpiler
 
         StrictTypesEnforcer::process($stream, $patches);
 
-        /** @var list<string> $fileHeaderTags */
+        /** @var list<string|DocblockTag> $fileHeaderTags */
         $fileHeaderTags = [];
         $namespace = '';
         /** @var array<string, string> $useImports */
@@ -170,8 +170,14 @@ final class Transpiler
      */
     private static ?array $activeDiagnostics = null;
 
-    public static function transpileWithMap(string $source, string $filePath = '', bool $tolerant = false): TranspileResult
-    {
+    private static bool $lspMode = false;
+
+    public static function transpileWithMap(
+        string $source,
+        string $filePath = '',
+        bool $tolerant = false,
+        bool $lspMode = false,
+    ): TranspileResult {
         if ($source === '') {
             return new TranspileResult('', SourceMap::fromSegments('', '', []), []);
         }
@@ -179,7 +185,9 @@ final class Transpiler
         $stream = TokenStream::fromSource($source, $filePath);
         $patches = new PatchSet();
         $prevDiagnostics = self::$activeDiagnostics;
+        $prevLspMode = self::$lspMode;
         self::$activeDiagnostics = $tolerant ? [] : null;
+        self::$lspMode = $lspMode;
 
         try {
             if ($tolerant) {
@@ -195,7 +203,7 @@ final class Transpiler
                 StrictTypesEnforcer::process($stream, $patches);
             }
 
-            /** @var list<string> $fileHeaderTags */
+            /** @var list<string|DocblockTag> $fileHeaderTags */
             $fileHeaderTags = [];
             $namespace = '';
             /** @var array<string, string> $useImports */
@@ -217,7 +225,7 @@ final class Transpiler
             );
 
             $applied = $patches->applyWithSegments($source);
-            $sourceMap = SourceMap::fromSegments($source, $applied['code'], $applied['segments']);
+            $sourceMap = SourceMap::fromSegments($source, $applied['code'], $applied['segments'], $applied['relocations']);
 
             return new TranspileResult(
                 code: $applied['code'],
@@ -226,6 +234,7 @@ final class Transpiler
             );
         } finally {
             self::$activeDiagnostics = $prevDiagnostics;
+            self::$lspMode = $prevLspMode;
         }
     }
 
@@ -235,7 +244,7 @@ final class Transpiler
      * @param 'file'|'classlike'|'callable'|'hook' $scopeKind
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
-     * @param list<string> $enclosingHeaderTags
+     * @param list<string|DocblockTag> $enclosingHeaderTags
      * @param array<string, true> $inheritedGenericArgTypes
      * @param array<string, string> $useImports
      * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses
@@ -614,7 +623,7 @@ final class Transpiler
      *
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
-     * @param list<string> $enclosingHeaderTags
+     * @param list<string|DocblockTag> $enclosingHeaderTags
      * @param array<string, string> $useImports
      * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses
      */
@@ -822,7 +831,7 @@ final class Transpiler
      * @param 'file'|'classlike'|'callable'|'hook' $scopeKind
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
-     * @param list<string> $enclosingHeaderTags
+     * @param list<string|DocblockTag> $enclosingHeaderTags
      * @param array<string, true> $inheritedGenericArgTypes
      * @param array<string, string> $useImports
      * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses
@@ -1013,7 +1022,7 @@ final class Transpiler
         $classFqcn = $namespace !== '' ? $namespace . '\\' . $nameTok->text : $nameTok->text;
         $stream->advance(); // class name
 
-        /** @var list<string> $headerTags */
+        /** @var list<string|DocblockTag> $headerTags */
         $headerTags = [];
         $classTemplates = $outerTemplates;
         /** @var array<string, true> $inheritedGenericArgTypes */
@@ -1070,7 +1079,14 @@ final class Transpiler
                         $genStart = $stream->currentOffset();
                         $gen = TypeParser::parseGenericArgumentList($stream, $classTemplates, $outerAliases, allowVariance: false);
                         self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
-                        $headerTags[] = $tagKind . ' ' . $parentName . '<' . implode(', ', $gen['phpDocArgs']) . '>';
+                        $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
+                        $tagPrefix = $tagKind . ' ' . $parentName;
+                        $headerTags[] = new DocblockTag($tagPrefix . $argsSpan, [[
+                            'srcStart' => $genStart,
+                            'srcEnd' => $gen['endOffset'],
+                            'tagRelStart' => \strlen($tagPrefix),
+                            'tagRelEnd' => \strlen($tagPrefix) + \strlen($argsSpan),
+                        ]]);
                         self::recordInheritedGenericArgTypes($gen['phpDocArgs'], $inheritedGenericArgTypes);
                     }
 
@@ -1133,7 +1149,7 @@ final class Transpiler
             'inheritedGenericArgs' => $inheritedGenericArgTypes,
         ];
 
-        DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, $headerTags);
+        self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, $headerTags, $nl);
     }
 
     /**
@@ -1182,7 +1198,7 @@ final class Transpiler
             $stream->skipBalanced('(', ')');
         }
 
-        /** @var list<string> $headerTags */
+        /** @var list<string|DocblockTag> $headerTags */
         $headerTags = [];
         /** @var array<string, true> $inheritedGenericArgTypes */
         $inheritedGenericArgTypes = [];
@@ -1214,7 +1230,14 @@ final class Transpiler
                         $genStart = $stream->currentOffset();
                         $gen = TypeParser::parseGenericArgumentList($stream, $outerTemplates, $outerAliases, allowVariance: false);
                         self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
-                        $headerTags[] = $tagKind . ' ' . $parentName . '<' . implode(', ', $gen['phpDocArgs']) . '>';
+                        $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
+                        $tagPrefix = $tagKind . ' ' . $parentName;
+                        $headerTags[] = new DocblockTag($tagPrefix . $argsSpan, [[
+                            'srcStart' => $genStart,
+                            'srcEnd' => $gen['endOffset'],
+                            'tagRelStart' => \strlen($tagPrefix),
+                            'tagRelEnd' => \strlen($tagPrefix) + \strlen($argsSpan),
+                        ]]);
                         self::recordInheritedGenericArgTypes($gen['phpDocArgs'], $inheritedGenericArgTypes);
                     }
 
@@ -1258,7 +1281,7 @@ final class Transpiler
             );
         }
 
-        DocblockMerger::addDocblockPatch($patches, $declOffset, $existingDoc, $headerTags);
+        self::addDocblock($stream, $patches, $declOffset, $existingDoc, $headerTags, $nl);
     }
 
     /**
@@ -1288,7 +1311,7 @@ final class Transpiler
         $existingDoc = $stream->findPrecedingDocblock($useIdx);
         $stream->advance(); // `use`
 
-        /** @var list<string> $useTags */
+        /** @var list<string|DocblockTag> $useTags */
         $useTags = [];
 
         while (! $stream->eof()) {
@@ -1306,7 +1329,14 @@ final class Transpiler
                 $genStart = $stream->currentOffset();
                 $gen = TypeParser::parseGenericArgumentList($stream, $templates, $aliasNativeTypes, allowVariance: false);
                 self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
-                $useTags[] = '@use ' . $traitName . '<' . implode(', ', $gen['phpDocArgs']) . '>';
+                $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
+                $tagPrefix = '@use ' . $traitName;
+                $useTags[] = new DocblockTag($tagPrefix . $argsSpan, [[
+                    'srcStart' => $genStart,
+                    'srcEnd' => $gen['endOffset'],
+                    'tagRelStart' => \strlen($tagPrefix),
+                    'tagRelEnd' => \strlen($tagPrefix) + \strlen($argsSpan),
+                ]]);
                 self::recordInheritedGenericArgTypes($gen['phpDocArgs'], $inheritedGenericArgTypes);
             }
 
@@ -1328,7 +1358,7 @@ final class Transpiler
             $stream->advance();
         }
 
-        DocblockMerger::addDocblockPatch($patches, $useTok->pos, $existingDoc, $useTags);
+        self::addDocblock($stream, $patches, $useTok->pos, $existingDoc, $useTags, $nl);
     }
 
     /**
@@ -1372,7 +1402,7 @@ final class Transpiler
         $methodName = $nameTok->text;
         $stream->advance(); // function/method name
 
-        /** @var list<string> $headerTags */
+        /** @var list<string|DocblockTag> $headerTags */
         $headerTags = [];
         $fnTemplates = $outerTemplates;
 
@@ -1462,7 +1492,7 @@ final class Transpiler
             $stream->advance();
         }
 
-        DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, $headerTags);
+        self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, $headerTags, $nl);
     }
 
     /**
@@ -1522,7 +1552,7 @@ final class Transpiler
             $stream->skipTrivia();
         }
 
-        /** @var list<string> $headerTags */
+        /** @var list<string|DocblockTag> $headerTags */
         $headerTags = [];
         $fnTemplates = $outerTemplates;
 
@@ -1582,13 +1612,13 @@ final class Transpiler
             );
         }
 
-        DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, $headerTags);
+        self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, $headerTags, $nl);
     }
 
     /**
      * @param array<string, true> $outerTemplates
      * @param array<string, string> $outerAliases
-     * @param list<string> $enclosingHeaderTags
+     * @param list<string|DocblockTag> $enclosingHeaderTags
      * @param array<string, string> $useImports
      * @param FileClassMap $fileClasses
      */
@@ -1614,7 +1644,7 @@ final class Transpiler
             $stream->skipTrivia();
         }
 
-        /** @var list<string> $headerTags */
+        /** @var list<string|DocblockTag> $headerTags */
         $headerTags = [];
         $fnTemplates = $outerTemplates;
 
@@ -1646,7 +1676,7 @@ final class Transpiler
             throw new TranspileError('`mutates` is only allowed on non-static instance methods', $stream->sourceFile(), $mutatesTok->line);
         }
 
-        DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, $headerTags);
+        self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, $headerTags, $nl);
 
         self::scanArrowBody($stream, $patches, $fnTemplates, $outerAliases, $enclosingHeaderTags, $nl, hasThisScope: $hasThisScope, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses);
     }
@@ -1657,7 +1687,7 @@ final class Transpiler
      *
      * @param array<string, true> $outerTemplates
      * @param array<string, string> $outerAliases
-     * @param list<string> $enclosingHeaderTags
+     * @param list<string|DocblockTag> $enclosingHeaderTags
      * @param array<string, string> $useImports
      * @param FileClassMap $fileClasses
      */
@@ -1755,7 +1785,7 @@ final class Transpiler
         $declOffset = $pendingAttrStartOffset ?? ($staticTok !== null ? $staticTok->pos : $openTok->pos);
         $existingDoc = $stream->findPrecedingDocblock($docSearchIdx);
 
-        DocblockMerger::addDocblockPatch($patches, $declOffset, $existingDoc, $headerTags);
+        self::addDocblock($stream, $patches, $declOffset, $existingDoc, $headerTags, $nl);
         self::replacePreservingLines($stream, $patches, $openTok->pos, $tpl['endOffset'], 'fn ', $nl);
 
         self::scanArrowBody($stream, $patches, $fnTemplates, $outerAliases, $enclosingHeaderTags, $nl, hasThisScope: $hasThisScope, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses);
@@ -1770,7 +1800,7 @@ final class Transpiler
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
      *
-     * @return array{tags: list<string>, endOffset: int}
+     * @return array{tags: list<DocblockTag>, endOffset: int}
      *
      * @throws TranspileError
      */
@@ -1799,7 +1829,7 @@ final class Transpiler
             throw new TranspileError('Generic template declaration `<>` cannot be empty', $stream->sourceFile(), $openLine);
         }
 
-        /** @var list<array{tagName: string, name: string, bound: ?string, default: ?string}> $parsedEntries */
+        /** @var list<array{tagName: string, name: string, nameStart: int, nameEnd: int, bound: ?string, boundStart: ?int, boundEnd: ?int, default: ?string, defaultStart: ?int, defaultEnd: ?int}> $parsedEntries */
         $parsedEntries = [];
 
         while (true) {
@@ -1842,6 +1872,8 @@ final class Transpiler
             }
 
             $tName = $tok->text;
+            $nameStart = $tok->pos;
+            $nameEnd = $tok->pos + \strlen($tName);
             $templates[$tName] = true;
             $stream->advance();
             $stream->skipTrivia();
@@ -1856,6 +1888,8 @@ final class Transpiler
             }
 
             $boundDoc = null;
+            $boundStart = null;
+            $boundEnd = null;
             $currText = $stream->currentText();
             if ($currText !== null && strtolower($currText) === 'of') {
                 $stream->advance(); // `of`
@@ -1865,10 +1899,14 @@ final class Transpiler
                     throw new TranspileError("Expected bound type after `{$tName} of`", $stream->sourceFile(), $stream->currentLine());
                 }
                 $boundDoc = $boundExpr->phpDocType;
+                $boundStart = $boundExpr->startOffset;
+                $boundEnd = $boundExpr->endOffset;
                 $stream->skipTrivia();
             }
 
             $defaultDoc = null;
+            $defaultStart = null;
+            $defaultEnd = null;
             if ($stream->currentText() === '=') {
                 $stream->advance(); // `=`
                 $stream->skipTrivia();
@@ -1877,14 +1915,22 @@ final class Transpiler
                     throw new TranspileError("Expected default type after `{$tName} =`", $stream->sourceFile(), $stream->currentLine());
                 }
                 $defaultDoc = $defaultExpr->phpDocType;
+                $defaultStart = $defaultExpr->startOffset;
+                $defaultEnd = $defaultExpr->endOffset;
                 $stream->skipTrivia();
             }
 
             $parsedEntries[] = [
                 'tagName' => $tagName,
                 'name' => $tName,
+                'nameStart' => $nameStart,
+                'nameEnd' => $nameEnd,
                 'bound' => $boundDoc,
+                'boundStart' => $boundStart,
+                'boundEnd' => $boundEnd,
                 'default' => $defaultDoc,
+                'defaultStart' => $defaultStart,
+                'defaultEnd' => $defaultEnd,
             ];
 
             if ($stream->currentText() === ',') {
@@ -1918,14 +1964,36 @@ final class Transpiler
 
         $tags = [];
         foreach ($parsedEntries as $entry) {
-            $tag = $entry['tagName'] . ' ' . $entry['name'];
-            if ($entry['bound'] !== null) {
-                $tag .= ' of ' . $entry['bound'];
+            $rels = [];
+            $tag = $entry['tagName'] . ' ';
+            $rels[] = [
+                'srcStart' => $entry['nameStart'],
+                'srcEnd' => $entry['nameEnd'],
+                'tagRelStart' => \strlen($tag),
+                'tagRelEnd' => \strlen($tag) + \strlen($entry['name']),
+            ];
+            $tag .= $entry['name'];
+            if ($entry['bound'] !== null && $entry['boundStart'] !== null && $entry['boundEnd'] !== null) {
+                $tag .= ' of ';
+                $rels[] = [
+                    'srcStart' => $entry['boundStart'],
+                    'srcEnd' => $entry['boundEnd'],
+                    'tagRelStart' => \strlen($tag),
+                    'tagRelEnd' => \strlen($tag) + \strlen($entry['bound']),
+                ];
+                $tag .= $entry['bound'];
             }
-            if ($entry['default'] !== null) {
-                $tag .= ' = ' . $entry['default'];
+            if ($entry['default'] !== null && $entry['defaultStart'] !== null && $entry['defaultEnd'] !== null) {
+                $tag .= ' = ';
+                $rels[] = [
+                    'srcStart' => $entry['defaultStart'],
+                    'srcEnd' => $entry['defaultEnd'],
+                    'tagRelStart' => \strlen($tag),
+                    'tagRelEnd' => \strlen($tag) + \strlen($entry['default']),
+                ];
+                $tag .= $entry['default'];
             }
-            $tags[] = $tag;
+            $tags[] = new DocblockTag($tag, $rels);
         }
 
         return [
@@ -1945,7 +2013,7 @@ final class Transpiler
      * @param array<int, true> $erasedParamIndices
      * @param list<bool> $paramMixedFlags
      *
-     * @return list<string>
+     * @return list<string|DocblockTag>
      *
      * @throws TranspileError
      */
@@ -2065,7 +2133,12 @@ final class Transpiler
                     if ($varName !== null) {
                         $tagPrefix = $isOut ? '@param-out ' : '@param ';
                         $variadicPrefix = (! $isOut && $isVariadic) ? '...' : '';
-                        $tags[] = $tagPrefix . $paramType->phpDocType . ' ' . $variadicPrefix . $varName;
+                        $tags[] = new DocblockTag($tagPrefix . $paramType->phpDocType . ' ' . $variadicPrefix . $varName, [[
+                            'srcStart' => $paramType->startOffset,
+                            'srcEnd' => $paramType->endOffset,
+                            'tagRelStart' => \strlen($tagPrefix),
+                            'tagRelEnd' => \strlen($tagPrefix) + \strlen($paramType->phpDocType),
+                        ]]);
                     }
                 } elseif ($paramType->isRich) {
                     if ($paramType->nativePhpType !== $paramType->phpDocType) {
@@ -2073,7 +2146,12 @@ final class Transpiler
                     }
                     if ($varName !== null) {
                         $prefix = $isVariadic ? '...' : '';
-                        $tags[] = '@param ' . $paramType->phpDocType . ' ' . $prefix . $varName;
+                        $tags[] = new DocblockTag('@param ' . $paramType->phpDocType . ' ' . $prefix . $varName, [[
+                            'srcStart' => $paramType->startOffset,
+                            'srcEnd' => $paramType->endOffset,
+                            'tagRelStart' => 7,
+                            'tagRelEnd' => 7 + \strlen($paramType->phpDocType),
+                        ]]);
                     }
                 }
                 $paramMixedFlags[] = ($emittedNative === 'mixed');
@@ -2118,7 +2196,7 @@ final class Transpiler
         array $templates,
         array $aliasNativeTypes,
         string $nl,
-    ): ?string {
+    ): ?DocblockTag {
         $stream->advance(); // `:`
         $stream->skipTrivia();
 
@@ -2135,7 +2213,12 @@ final class Transpiler
             self::replacePreservingLines($stream, $patches, $retType->startOffset, $retType->endOffset, $retType->nativePhpType, $nl);
         }
 
-        return '@return ' . $retType->phpDocType;
+        return new DocblockTag('@return ' . $retType->phpDocType, [[
+            'srcStart' => $retType->startOffset,
+            'srcEnd' => $retType->endOffset,
+            'tagRelStart' => 8,
+            'tagRelEnd' => 8 + \strlen($retType->phpDocType),
+        ]]);
     }
 
     /**
@@ -2154,7 +2237,7 @@ final class Transpiler
         array $aliasNativeTypes,
         int $mutatesLine,
         string $nl,
-    ): string {
+    ): DocblockTag {
         if (! $isAllowed) {
             throw new TranspileError('`mutates` is only allowed on non-static instance methods', $stream->sourceFile(), $mutatesLine);
         }
@@ -2170,10 +2253,19 @@ final class Transpiler
         $stream->skipTrivia();
 
         if (self::isGenericOpenToken($stream->current())) {
+            $genStart = $stream->currentOffset();
             $gen = TypeParser::parseGenericArgumentList($stream, $templates, $aliasNativeTypes, allowVariance: false);
             self::replacePreservingLines($stream, $patches, $stripStart, $gen['endOffset'], '', $nl);
 
-            return '@self-out self<' . implode(', ', $gen['phpDocArgs']) . '>';
+            $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
+            $selfPrefix = '@self-out self';
+
+            return new DocblockTag($selfPrefix . $argsSpan, [[
+                'srcStart' => $genStart,
+                'srcEnd' => $gen['endOffset'],
+                'tagRelStart' => \strlen($selfPrefix),
+                'tagRelEnd' => \strlen($selfPrefix) + \strlen($argsSpan),
+            ]]);
         }
 
         $expr = TypeParser::parse($stream, $templates, $aliasNativeTypes, isProperty: false, isReturn: true);
@@ -2183,7 +2275,12 @@ final class Transpiler
 
         self::replacePreservingLines($stream, $patches, $stripStart, $expr->endOffset, '', $nl);
 
-        return '@self-out ' . $expr->phpDocType;
+        return new DocblockTag('@self-out ' . $expr->phpDocType, [[
+            'srcStart' => $expr->startOffset,
+            'srcEnd' => $expr->endOffset,
+            'tagRelStart' => 10,
+            'tagRelEnd' => 10 + \strlen($expr->phpDocType),
+        ]]);
     }
 
     /**
@@ -2233,17 +2330,24 @@ final class Transpiler
             default => $propType->nativePhpType,
         };
 
+        $varTag = new DocblockTag('@var ' . $propType->phpDocType, [[
+            'srcStart' => $propType->startOffset,
+            'srcEnd' => $propType->endOffset,
+            'tagRelStart' => 5,
+            'tagRelEnd' => 5 + \strlen($propType->phpDocType),
+        ]]);
+
         if ($propInvariance === 'untyped') {
             self::replacePreservingLines($stream, $patches, $propType->startOffset, $firstVarTok->pos, '', $nl);
-            DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, ['@var ' . $propType->phpDocType]);
+            self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, [$varTag], $nl);
         } elseif ($propInvariance === 'mixed' || $propType->isRich) {
             if ($emittedNative !== $propType->phpDocType) {
                 self::replacePreservingLines($stream, $patches, $propType->startOffset, $propType->endOffset, $emittedNative, $nl);
             }
             if ($propInvariance === 'mixed' && $propType->phpDocType !== 'mixed') {
-                DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, ['@var ' . $propType->phpDocType]);
+                self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, [$varTag], $nl);
             } elseif ($propType->isRich) {
-                DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, ['@var ' . $propType->phpDocType]);
+                self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, [$varTag], $nl);
             }
         }
 
@@ -2425,7 +2529,7 @@ final class Transpiler
                     );
                     if ($paramTags !== []) {
                         $existingDoc = $stream->findPrecedingDocblock($docIdx);
-                        DocblockMerger::addDocblockPatch($patches, $docOffset, $existingDoc, $paramTags);
+                        self::addDocblock($stream, $patches, $docOffset, $existingDoc, $paramTags, $nl);
                     }
                     $stream->skipTrivia();
                 }
@@ -2503,12 +2607,12 @@ final class Transpiler
             if (! $isClassConst) {
                 // Global/namespace `const` does not support native PHP type hints
                 self::replacePreservingLines($stream, $patches, $constType->startOffset, $nameTok->pos, '', $nl);
-                DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, ['@var ' . $constType->phpDocType]);
+                self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, [new DocblockTag('@var ' . $constType->phpDocType, [['srcStart' => $constType->startOffset, 'srcEnd' => $constType->endOffset, 'tagRelStart' => 5, 'tagRelEnd' => 5 + \strlen($constType->phpDocType)]])], $nl);
             } elseif ($constType->isRich) {
                 if ($constType->nativePhpType !== $constType->phpDocType) {
                     self::replacePreservingLines($stream, $patches, $constType->startOffset, $constType->endOffset, $constType->nativePhpType, $nl);
                 }
-                DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, ['@var ' . $constType->phpDocType]);
+                self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, [new DocblockTag('@var ' . $constType->phpDocType, [['srcStart' => $constType->startOffset, 'srcEnd' => $constType->endOffset, 'tagRelStart' => 5, 'tagRelEnd' => 5 + \strlen($constType->phpDocType)]])], $nl);
             }
         } else {
             $stream->rollback($cp);
@@ -2611,7 +2715,12 @@ final class Transpiler
         }
 
         $genericTypeDoc = $classTok->text . '<' . implode(', ', $gen['phpDocArgs']) . '>';
-        DocblockMerger::addDocblockPatch($patches, $varTok->pos, $existingDoc, ['@var ' . $genericTypeDoc . ' ' . $varTok->text]);
+        self::addDocblock($stream, $patches, $varTok->pos, $existingDoc, [new DocblockTag('@var ' . $genericTypeDoc . ' ' . $varTok->text, [[
+            'srcStart' => $genStart,
+            'srcEnd' => $gen['endOffset'],
+            'tagRelStart' => 5 + \strlen($classTok->text),
+            'tagRelEnd' => 5 + \strlen($genericTypeDoc),
+        ]])], $nl);
         self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
 
         // Position right before `(` or `;` so constructor args are scanned for nested generics/calls
@@ -2728,10 +2837,15 @@ final class Transpiler
             $existingDoc = $stream->findPrecedingDocblock($startIdx);
             $tags = [];
             foreach ($varNames as $vName) {
-                $tags[] = '@var ' . $localType->phpDocType . ' ' . $vName;
+                $tags[] = new DocblockTag('@var ' . $localType->phpDocType . ' ' . $vName, [[
+                    'srcStart' => $localType->startOffset,
+                    'srcEnd' => $localType->endOffset,
+                    'tagRelStart' => 5,
+                    'tagRelEnd' => 5 + \strlen($localType->phpDocType),
+                ]]);
             }
 
-            DocblockMerger::addDocblockPatch($patches, $startOffset, $existingDoc, $tags);
+            self::addDocblock($stream, $patches, $startOffset, $existingDoc, $tags, $nl);
             self::replacePreservingLines($stream, $patches, $startOffset, $varEndOffset, 'null', $nl);
 
             return true;
@@ -2753,7 +2867,12 @@ final class Transpiler
         $existingDoc = $stream->findPrecedingDocblock($startIdx);
         self::replacePreservingLines($stream, $patches, $startOffset, $varTok->pos, '', $nl);
 
-        $tags = ['@var ' . $localType->phpDocType . ' ' . $varTok->text];
+        $tags = [new DocblockTag('@var ' . $localType->phpDocType . ' ' . $varTok->text, [[
+            'srcStart' => $localType->startOffset,
+            'srcEnd' => $localType->endOffset,
+            'tagRelStart' => 5,
+            'tagRelEnd' => 5 + \strlen($localType->phpDocType),
+        ]])];
 
         // Combine `@template-bind` into the same docblock when RHS is a direct unchained call:
         // `Box<Dog> $b = emptyBox<Dog>();` -> `/** @var Box<Dog> $b @template-bind <Dog> * / $b = emptyBox();`
@@ -2790,7 +2909,13 @@ final class Transpiler
                         $stream->skipTrivia();
                         if ($stream->currentText() === ';') {
                             self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
-                            $tags[] = '@template-bind <' . implode(', ', $gen['phpDocArgs']) . '>';
+                            $bindArgsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
+                            $tags[] = new DocblockTag('@template-bind ' . $bindArgsSpan, [[
+                                'srcStart' => $genStart,
+                                'srcEnd' => $gen['endOffset'],
+                                'tagRelStart' => 15,
+                                'tagRelEnd' => 15 + \strlen($bindArgsSpan),
+                            ]]);
                             $stream->rollback($afterGenCp);
                         } else {
                             $stream->rollback($rhsCp);
@@ -2804,7 +2929,7 @@ final class Transpiler
             }
         }
 
-        DocblockMerger::addDocblockPatch($patches, $startOffset, $existingDoc, $tags);
+        self::addDocblock($stream, $patches, $startOffset, $existingDoc, $tags, $nl);
 
         return true;
     }
@@ -2915,11 +3040,21 @@ final class Transpiler
         $genericTypeDoc = $classTok->text . '<' . implode(', ', $gen['phpDocArgs']) . '>';
 
         if ($isDereferenced) {
-            $patches->add($newTok->pos, $newTok->pos, '(/** @var ' . $genericTypeDoc . ' */ ');
+            $patches->add($newTok->pos, $newTok->pos, '(/** @var ' . $genericTypeDoc . ' */ ', [[
+                'srcStart' => $genStart,
+                'srcEnd' => $gen['endOffset'],
+                'relGenStart' => 10 + \strlen($classTok->text),
+                'relGenEnd' => 10 + \strlen($genericTypeDoc),
+            ]]);
             self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
             $patches->add($afterArgsOffset, $afterArgsOffset, ')');
         } else {
-            DocblockMerger::addDocblockPatch($patches, $newTok->pos, $existingDoc, ['@var ' . $genericTypeDoc]);
+            self::addDocblock($stream, $patches, $newTok->pos, $existingDoc, [new DocblockTag('@var ' . $genericTypeDoc, [[
+                'srcStart' => $genStart,
+                'srcEnd' => $gen['endOffset'],
+                'tagRelStart' => 5 + \strlen($classTok->text),
+                'tagRelEnd' => 5 + \strlen($genericTypeDoc),
+            ]])], $nl);
             self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
         }
 
@@ -3028,10 +3163,18 @@ final class Transpiler
             if ($simpleRecvPos !== null) {
                 $patches->prepend($simpleRecvPos, $simpleRecvPos, '(' . $fnKeyword . ' (mixed ...$__tphpArgs): mixed => ');
                 $leadingSpace = $methodTok->pos === $opEndOffset ? ' ' : '';
+                $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
+                $prefix = $leadingSpace . '/** @template-bind ';
                 $patches->add(
                     $methodTok->pos,
                     $methodTok->pos,
-                    $leadingSpace . '/** @template-bind <' . implode(', ', $gen['phpDocArgs']) . '> */ ',
+                    $prefix . $argsSpan . ' */ ',
+                    [[
+                        'srcStart' => $genStart,
+                        'srcEnd' => $gen['endOffset'],
+                        'relGenStart' => \strlen($prefix),
+                        'relGenEnd' => \strlen($prefix) + \strlen($argsSpan),
+                    ]],
                 );
                 self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
                 self::replacePreservingLines($stream, $patches, $fccParenStart, $fccCloseOffset, '(...$__tphpArgs))', $nl);
@@ -3041,14 +3184,20 @@ final class Transpiler
 
             $recvStartOffset = self::findReceiverStartOffset($stream, $opIdx);
             $opSymbol = $opTok->id === \T_DOUBLE_COLON ? '::' : '->';
+            $recvPrefix = '(' . $fnKeyword . ' (mixed $__tphpRecv): \Closure => ' . $fnKeyword . ' (mixed ...$__tphpArgs): mixed => $__tphpRecv'
+                . $opSymbol
+                . ' /** @template-bind ';
+            $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
             $patches->prepend(
                 $recvStartOffset,
                 $recvStartOffset,
-                '(' . $fnKeyword . ' (mixed $__tphpRecv): \Closure => ' . $fnKeyword . ' (mixed ...$__tphpArgs): mixed => $__tphpRecv'
-                . $opSymbol
-                . ' /** @template-bind <' . implode(', ', $gen['phpDocArgs']) . '> */ '
-                . $methodTok->text
-                . '(...$__tphpArgs))(',
+                $recvPrefix . $argsSpan . ' */ ' . $methodTok->text . '(...$__tphpArgs))(',
+                [[
+                    'srcStart' => $genStart,
+                    'srcEnd' => $gen['endOffset'],
+                    'relGenStart' => \strlen($recvPrefix),
+                    'relGenEnd' => \strlen($recvPrefix) + \strlen($argsSpan),
+                ]],
             );
             self::replacePreservingLines($stream, $patches, $opTok->pos, $fccCloseOffset, ')', $nl);
 
@@ -3056,10 +3205,18 @@ final class Transpiler
         }
 
         $leadingSpace = $methodTok->pos === $opEndOffset ? ' ' : '';
+        $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
+        $prefix = $leadingSpace . '/** @template-bind ';
         $patches->add(
             $methodTok->pos,
             $methodTok->pos,
-            $leadingSpace . '/** @template-bind <' . implode(', ', $gen['phpDocArgs']) . '> */ ',
+            $prefix . $argsSpan . ' */ ',
+            [[
+                'srcStart' => $genStart,
+                'srcEnd' => $gen['endOffset'],
+                'relGenStart' => \strlen($prefix),
+                'relGenEnd' => \strlen($prefix) + \strlen($argsSpan),
+            ]],
         );
         self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
         $stream->rollback($afterGenCp);
@@ -3153,10 +3310,18 @@ final class Transpiler
             $stream->skipBalanced('(', ')');
             $fccCloseOffset = $stream->currentOffset();
 
+            $bindPrefix = '(' . $fnKeyword . ' (mixed ...$__tphpArgs): mixed => /** @template-bind ';
+            $bindArgsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
             $patches->prepend(
                 $tok->pos,
                 $tok->pos,
-                '(' . $fnKeyword . ' (mixed ...$__tphpArgs): mixed => /** @template-bind <' . implode(', ', $gen['phpDocArgs']) . '> */ ',
+                $bindPrefix . $bindArgsSpan . ' */ ',
+                [[
+                    'srcStart' => $genStart,
+                    'srcEnd' => $gen['endOffset'],
+                    'relGenStart' => \strlen($bindPrefix),
+                    'relGenEnd' => \strlen($bindPrefix) + \strlen($bindArgsSpan),
+                ]],
             );
             self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
             self::replacePreservingLines($stream, $patches, $fccParenStart, $fccCloseOffset, '(...$__tphpArgs))', $nl);
@@ -3180,12 +3345,24 @@ final class Transpiler
         );
 
         if ($isDereferenced) {
-            $patches->add($tok->pos, $tok->pos, '(/** @template-bind <' . implode(', ', $gen['phpDocArgs']) . '> */ ');
+            $bindArgsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
+            $patches->add($tok->pos, $tok->pos, '(/** @template-bind ' . $bindArgsSpan . ' */ ', [[
+                'srcStart' => $genStart,
+                'srcEnd' => $gen['endOffset'],
+                'relGenStart' => 20,
+                'relGenEnd' => 20 + \strlen($bindArgsSpan),
+            ]]);
             self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
             $patches->add($afterArgsOffset, $afterArgsOffset, ')');
         } else {
             $existingDoc = $stream->findPrecedingDocblock($callIdx);
-            DocblockMerger::addDocblockPatch($patches, $tok->pos, $existingDoc, ['@template-bind <' . implode(', ', $gen['phpDocArgs']) . '>']);
+            $bindArgsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
+            self::addDocblock($stream, $patches, $tok->pos, $existingDoc, [new DocblockTag('@template-bind ' . $bindArgsSpan, [[
+                'srcStart' => $genStart,
+                'srcEnd' => $gen['endOffset'],
+                'tagRelStart' => 15,
+                'tagRelEnd' => 15 + \strlen($bindArgsSpan),
+            ]])], $nl);
             self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
         }
 
@@ -3249,7 +3426,7 @@ final class Transpiler
      * @param 'file'|'classlike'|'callable'|'hook' $scopeKind
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
-     * @param list<string> $enclosingHeaderTags
+     * @param list<string|DocblockTag> $enclosingHeaderTags
      *
      * @throws TranspileError
      */
@@ -3323,7 +3500,23 @@ final class Transpiler
         self::replacePreservingLines($stream, $patches, $startOffset, $endOffset, '', $nl);
 
         $aliasNativeTypes[$aliasName] = $isGenericAlias ? 'mixed' : $rhs->nativePhpType;
-        $enclosingHeaderTags[] = '@phpstan-type ' . $aliasName . $templateSuffix . ' ' . $rhs->phpDocType;
+        $tagPrefix = '@phpstan-type ';
+        $rels = [
+            [
+                'srcStart' => $nameTok->pos,
+                'srcEnd' => $nameTok->pos + \strlen($aliasName),
+                'tagRelStart' => \strlen($tagPrefix),
+                'tagRelEnd' => \strlen($tagPrefix) + \strlen($aliasName),
+            ],
+        ];
+        $rhsPrefix = $tagPrefix . $aliasName . $templateSuffix . ' ';
+        $rels[] = [
+            'srcStart' => $rhs->startOffset,
+            'srcEnd' => $rhs->endOffset,
+            'tagRelStart' => \strlen($rhsPrefix),
+            'tagRelEnd' => \strlen($rhsPrefix) + \strlen($rhs->phpDocType),
+        ];
+        $enclosingHeaderTags[] = new DocblockTag($rhsPrefix . $rhs->phpDocType, $rels);
     }
 
     /**
@@ -3332,7 +3525,7 @@ final class Transpiler
      *
      * @param 'file'|'classlike'|'callable'|'hook' $scopeKind
      * @param array<string, string> $aliasNativeTypes
-     * @param list<string> $enclosingHeaderTags
+     * @param list<string|DocblockTag> $enclosingHeaderTags
      *
      * @throws TranspileError
      */
@@ -3363,7 +3556,7 @@ final class Transpiler
         $stream->advance(); // `type`
         $stream->skipTrivia();
 
-        /** @var list<array{imported: string, as: ?string}> $entries */
+        /** @var list<array{imported: string, importedStart: int, importedEnd: int, as: ?string, asStart: ?int, asEnd: ?int}> $entries */
         $entries = [];
 
         if ($stream->currentText() === '{') {
@@ -3378,10 +3571,14 @@ final class Transpiler
                     throw new TranspileError('Expected alias name inside `import type { ... }`', $stream->sourceFile(), $stream->currentLine());
                 }
                 $importedName = $aTok->text;
+                $importedStart = $aTok->pos;
+                $importedEnd = $aTok->pos + \strlen($importedName);
                 $stream->advance();
                 $stream->skipTrivia();
 
                 $asName = null;
+                $asStart = null;
+                $asEnd = null;
                 if ($stream->currentId() === \T_AS) {
                     $stream->advance();
                     $stream->skipTrivia();
@@ -3390,11 +3587,13 @@ final class Transpiler
                         throw new TranspileError('Expected alias name after `as`', $stream->sourceFile(), $stream->currentLine());
                     }
                     $asName = $asTok->text;
+                    $asStart = $asTok->pos;
+                    $asEnd = $asTok->pos + \strlen($asName);
                     $stream->advance();
                     $stream->skipTrivia();
                 }
 
-                $entries[] = ['imported' => $importedName, 'as' => $asName];
+                $entries[] = ['imported' => $importedName, 'importedStart' => $importedStart, 'importedEnd' => $importedEnd, 'as' => $asName, 'asStart' => $asStart, 'asEnd' => $asEnd];
 
                 if ($stream->currentText() === ',') {
                     $stream->advance();
@@ -3415,10 +3614,14 @@ final class Transpiler
                 throw new TranspileError('Expected alias name after `import type`', $stream->sourceFile(), $stream->currentLine());
             }
             $importedName = $aTok->text;
+            $importedStart = $aTok->pos;
+            $importedEnd = $aTok->pos + \strlen($importedName);
             $stream->advance();
             $stream->skipTrivia();
 
             $asName = null;
+            $asStart = null;
+            $asEnd = null;
             if ($stream->currentId() === \T_AS) {
                 $stream->advance();
                 $stream->skipTrivia();
@@ -3427,10 +3630,12 @@ final class Transpiler
                     throw new TranspileError('Expected alias name after `as`', $stream->sourceFile(), $stream->currentLine());
                 }
                 $asName = $asTok->text;
+                $asStart = $asTok->pos;
+                $asEnd = $asTok->pos + \strlen($asName);
                 $stream->advance();
             }
 
-            $entries[] = ['imported' => $importedName, 'as' => $asName];
+            $entries[] = ['imported' => $importedName, 'importedStart' => $importedStart, 'importedEnd' => $importedEnd, 'as' => $asName, 'asStart' => $asStart, 'asEnd' => $asEnd];
         }
 
         $stream->skipTrivia();
@@ -3442,6 +3647,8 @@ final class Transpiler
         $stream->skipTrivia();
 
         $sourceExpr = '';
+        $sourceStart = $stream->currentOffset();
+        $sourceEnd = $sourceStart;
         if ($stream->currentId() === \T_FUNCTION) {
             $stream->advance();
             $stream->skipTrivia();
@@ -3450,6 +3657,7 @@ final class Transpiler
                 throw new TranspileError('Expected function name after `from function`', $stream->sourceFile(), $stream->currentLine());
             }
             $sourceExpr = 'function ' . $fnTok->text;
+            $sourceEnd = $fnTok->pos + \strlen($fnTok->text);
             $stream->advance();
         } else {
             $targetTok = $stream->current();
@@ -3457,6 +3665,7 @@ final class Transpiler
                 throw new TranspileError('Expected class or method name after `from`', $stream->sourceFile(), $stream->currentLine());
             }
             $sourceExpr = $targetTok->text;
+            $sourceEnd = $targetTok->pos + \strlen($targetTok->text);
             $stream->advance();
 
             if ($stream->peekId() === \T_DOUBLE_COLON) {
@@ -3466,6 +3675,7 @@ final class Transpiler
                     throw new TranspileError("Expected method name after `{$sourceExpr}::`", $stream->sourceFile(), $stream->currentLine());
                 }
                 $sourceExpr .= '::' . $methodTok->text;
+                $sourceEnd = $methodTok->pos + \strlen($methodTok->text);
                 $stream->advance();
             }
         }
@@ -3483,11 +3693,32 @@ final class Transpiler
         foreach ($entries as $entry) {
             $localName = $entry['as'] ?? $entry['imported'];
             $aliasNativeTypes[$localName] = 'mixed';
-            $tag = '@phpstan-import-type ' . $entry['imported'] . ' from ' . $sourceExpr;
-            if ($entry['as'] !== null) {
-                $tag .= ' as ' . $entry['as'];
+            $prefix = '@phpstan-import-type ';
+            $rels = [[
+                'srcStart' => $entry['importedStart'],
+                'srcEnd' => $entry['importedEnd'],
+                'tagRelStart' => \strlen($prefix),
+                'tagRelEnd' => \strlen($prefix) + \strlen($entry['imported']),
+            ]];
+            $tag = $prefix . $entry['imported'] . ' from ';
+            $rels[] = [
+                'srcStart' => $sourceStart,
+                'srcEnd' => $sourceEnd,
+                'tagRelStart' => \strlen($tag),
+                'tagRelEnd' => \strlen($tag) + \strlen($sourceExpr),
+            ];
+            $tag .= $sourceExpr;
+            if ($entry['as'] !== null && $entry['asStart'] !== null && $entry['asEnd'] !== null) {
+                $tag .= ' as ';
+                $rels[] = [
+                    'srcStart' => $entry['asStart'],
+                    'srcEnd' => $entry['asEnd'],
+                    'tagRelStart' => \strlen($tag),
+                    'tagRelEnd' => \strlen($tag) + \strlen($entry['as']),
+                ];
+                $tag .= $entry['as'];
             }
-            $enclosingHeaderTags[] = $tag;
+            $enclosingHeaderTags[] = new DocblockTag($tag, $rels);
         }
     }
 
@@ -4324,6 +4555,62 @@ final class Transpiler
         }
 
         return null;
+    }
+
+    /**
+     * @param list<string|DocblockTag> $tags
+     */
+    private static function addDocblock(
+        TokenStream $stream,
+        PatchSet $patches,
+        int $declStartOffset,
+        ?PhpToken $existingDoc,
+        array $tags,
+        string $nl = "\n",
+    ): void {
+        if ($tags === []) {
+            return;
+        }
+
+        $lineIndent = '';
+        if (self::$lspMode) {
+            $targetOffset = $existingDoc !== null ? $existingDoc->pos : $declStartOffset;
+            $lineIndent = self::extractLineIndent($stream->source(), $targetOffset);
+        }
+
+        DocblockMerger::addDocblockPatch(
+            $patches,
+            $declStartOffset,
+            $existingDoc,
+            $tags,
+            expandMultiline: self::$lspMode,
+            lineIndent: $lineIndent,
+            nl: $nl,
+        );
+    }
+
+    private static function extractLineIndent(string $source, int $offset): string
+    {
+        if ($offset <= 0) {
+            return '';
+        }
+
+        $prefix = substr($source, 0, $offset);
+        $lastNl = strrpos($prefix, "\n");
+        $lineStart = $lastNl !== false ? $lastNl + 1 : 0;
+        $indent = '';
+        $len = \strlen($source);
+
+        for ($i = $lineStart; $i < $offset && $i < $len; $i++) {
+            $ch = $source[$i];
+            if ($ch === ' ' || $ch === "\t") {
+                $indent .= $ch;
+            } else {
+                break;
+            }
+        }
+
+        return $indent;
     }
 
     private static function recoverFromError(TokenStream $stream, int $stmtStartIdx): void
