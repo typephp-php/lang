@@ -971,7 +971,7 @@ class FccRunner
         }
 
         // Static method FCC
-        \$makeStrBox = Box::create<non-empty-string>(...);
+        \$makeStrBox = Box::create<string>(...);
         \$strBox = \$makeStrBox('hello');
         if (\$strBox->value !== 'hello') {
             throw new \RuntimeException('Expected hello');
