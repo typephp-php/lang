@@ -5,15 +5,16 @@ declare(strict_types=1);
 namespace TypePHP\Lang\Internal\Transpiler;
 
 use Composer\Autoload\ClassLoader;
+use PhpToken;
 use ReflectionClass;
 use ReflectionNamedType;
 use TypePHP\Lang\Exception\TranspileError;
 use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
 
 /**
- * Resolves ancestor class/interface/trait method parameter native types across same-file declarations,
- * loaded Reflection symbols, and disk `.tphp`/`.php` files (without triggering autoloading)
- * so multi-level generic overrides stay compatible with PHP's parameter contravariance rule.
+ * Resolves ancestor class/interface/trait method parameters and invariant property types across
+ * same-file declarations, loaded Reflection symbols, and disk `.tphp`/`.php` files (without autoloading)
+ * so multi-level overrides stay compatible with PHP 8.2–8.4+ variance rules.
  *
  * @internal
  */
@@ -26,8 +27,19 @@ final class HierarchySymbolScanner
         \T_ENUM => true,
     ];
 
+    private const MODIFIER_IDS = [
+        \T_PUBLIC => true,
+        \T_PROTECTED => true,
+        \T_PRIVATE => true,
+        \T_STATIC => true,
+        \T_FINAL => true,
+        \T_ABSTRACT => true,
+        \T_READONLY => true,
+        \T_VAR => true,
+    ];
+
     /**
-     * @var array<string, array{mtime: int, classes: array<string, array{parents: list<string>, methods: array<string, list<bool>>, inheritedGenericArgs: array<string, true>}>}>
+     * @var array<string, array{mtime: int, classes: array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}>}>
      */
     private static array $diskFileCache = [];
 
@@ -41,7 +53,7 @@ final class HierarchySymbolScanner
      * that are `mixed` or untyped in any ancestor, along with any unresolved inherited generic arg types.
      *
      * @param list<string> $directParents
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
      *
      * @return array{erasedIndices: array<int, true>, hasUnresolvedAncestor: bool, fallbackGenericArgs: array<string, true>}
      */
@@ -98,6 +110,52 @@ final class HierarchySymbolScanner
             'hasUnresolvedAncestor' => $hasUnresolvedAncestor,
             'fallbackGenericArgs' => $fallbackGenericArgs,
         ];
+    }
+
+    /**
+     * Returns true if any ancestor class/interface/trait declares `$propName` as an invariant
+     * `mixed`/untyped property (either unhooked or with a `set` hook).
+     *
+     * @param list<string> $directParents
+     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     */
+    public static function isPropertyInvariantMixed(
+        array $directParents,
+        string $propName,
+        array $fileClasses,
+    ): bool {
+        if ($directParents === []) {
+            return false;
+        }
+
+        /** @var array<string, true> $visited */
+        $visited = [];
+        $queue = $directParents;
+        $qIdx = 0;
+
+        while (isset($queue[$qIdx])) {
+            $parentFqcn = ltrim($queue[$qIdx++], '\\');
+            $lowerParent = strtolower($parentFqcn);
+            if ($lowerParent === '' || isset($visited[$lowerParent])) {
+                continue;
+            }
+            $visited[$lowerParent] = true;
+
+            $meta = self::resolveClassMeta($parentFqcn, $fileClasses);
+            if ($meta === null) {
+                continue;
+            }
+
+            if (isset($meta['invariantMixedProps'][$propName])) {
+                return true;
+            }
+
+            foreach ($meta['parents'] as $grandParent) {
+                $queue[] = $grandParent;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -250,9 +308,9 @@ final class HierarchySymbolScanner
     }
 
     /**
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
      *
-     * @return array{parents: list<string>, methods: array<string, list<bool>>, inheritedGenericArgs: array<string, true>}|null
+     * @return array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}|null
      */
     private static function resolveClassMeta(string $fqcn, array $fileClasses): ?array
     {
@@ -277,7 +335,7 @@ final class HierarchySymbolScanner
     }
 
     /**
-     * @return array{parents: list<string>, methods: array<string, list<bool>>, inheritedGenericArgs: array<string, true>}|null
+     * @return array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}|null
      */
     private static function inspectLoadedReflection(string $fqcn): ?array
     {
@@ -316,9 +374,35 @@ final class HierarchySymbolScanner
             $methods[strtolower($method->getName())] = $paramFlags;
         }
 
+        /** @var array<string, true> $invariantMixedProps */
+        $invariantMixedProps = [];
+        foreach ($ref->getProperties() as $prop) {
+            if ($prop->isStatic() || $prop->getDeclaringClass()->getName() !== $ref->getName()) {
+                continue;
+            }
+            $pType = $prop->getType();
+            $isMixedOrUntyped = $pType === null
+                || ($pType instanceof ReflectionNamedType && $pType->getName() === 'mixed');
+            if (! $isMixedOrUntyped) {
+                continue;
+            }
+
+            $isGetOnly = false;
+            if (\PHP_VERSION_ID >= 80400 && method_exists($prop, 'getHooks')) {
+                /** @var array<string, mixed> $hooks */
+                $hooks = $prop->getHooks();
+                $isGetOnly = $hooks !== [] && ! isset($hooks['set']);
+            }
+
+            if (! $isGetOnly) {
+                $invariantMixedProps[$prop->getName()] = true;
+            }
+        }
+
         return [
             'parents' => $parents,
             'methods' => $methods,
+            'invariantMixedProps' => $invariantMixedProps,
             'inheritedGenericArgs' => [],
         ];
     }
@@ -343,7 +427,7 @@ final class HierarchySymbolScanner
     }
 
     /**
-     * @return array<string, array{parents: list<string>, methods: array<string, list<bool>>, inheritedGenericArgs: array<string, true>}>
+     * @return array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}>
      */
     private static function scanDiskFile(string $filePath): array
     {
@@ -376,14 +460,14 @@ final class HierarchySymbolScanner
 
     /**
      * Lightweight token scan of an external `.tphp`/`.php` file extracting class/interface/trait
-     * inheritance links and method parameter `mixed`/untyped flags.
+     * inheritance links, method parameter `mixed`/untyped flags, and invariant `mixed` properties.
      *
-     * @return array<string, array{parents: list<string>, methods: array<string, list<bool>>, inheritedGenericArgs: array<string, true>}>
+     * @return array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}>
      */
     private static function extractClassesFromSource(string $source, string $filePath): array
     {
         $stream = TokenStream::fromSource($source, $filePath);
-        /** @var array<string, array{parents: list<string>, methods: array<string, list<bool>>, inheritedGenericArgs: array<string, true>}> $classes */
+        /** @var array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $classes */
         $classes = [];
 
         $namespace = '';
@@ -524,14 +608,17 @@ final class HierarchySymbolScanner
 
                 /** @var array<string, list<bool>> $methods */
                 $methods = [];
+                /** @var array<string, true> $invariantMixedProps */
+                $invariantMixedProps = [];
                 $openBrace = $stream->current();
                 if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
-                    self::scanClassBodySignatures($stream, $namespace, $useImports, $classTemplates, $parents, $methods);
+                    self::scanClassBodySignatures($stream, $namespace, $useImports, $classTemplates, $parents, $methods, $invariantMixedProps);
                 }
 
                 $classes[$lowerFqcn] = [
                     'parents' => $parents,
                     'methods' => $methods,
+                    'invariantMixedProps' => $invariantMixedProps,
                     'inheritedGenericArgs' => $inheritedGenericArgs,
                 ];
 
@@ -549,6 +636,7 @@ final class HierarchySymbolScanner
      * @param array<string, true> $classTemplates
      * @param list<string> $parents
      * @param array<string, list<bool>> $methods
+     * @param array<string, true> $invariantMixedProps
      */
     private static function scanClassBodySignatures(
         TokenStream $stream,
@@ -557,6 +645,7 @@ final class HierarchySymbolScanner
         array $classTemplates,
         array &$parents,
         array &$methods,
+        array &$invariantMixedProps,
     ): void {
         $stream->advance(); // `{`
         $depth = 1;
@@ -566,6 +655,12 @@ final class HierarchySymbolScanner
             $tok = $stream->current();
             if ($tok === null) {
                 break;
+            }
+
+            if ($tok->id === \T_ATTRIBUTE) {
+                $stream->skipAttributeGroups();
+
+                continue;
             }
 
             if (TokenStream::isOpenBrace($tok)) {
@@ -613,36 +708,240 @@ final class HierarchySymbolScanner
                 continue;
             }
 
-            if ($depth === 1 && $tok->id === \T_FUNCTION) {
-                $stream->advance(); // `function`
-                $stream->skipTrivia();
-                if ($stream->currentText() === '&') {
+            if ($depth === 1 && self::isClassMemberModifier($tok) && $stream->rawPeek(1)?->text !== '-') {
+                $isStatic = false;
+                while (true) {
+                    $mTok = $stream->current();
+                    if ($mTok === null || ! self::isClassMemberModifier($mTok) || $stream->rawPeek(1)?->text === '-') {
+                        break;
+                    }
+                    if ($mTok->id === \T_STATIC) {
+                        $isStatic = true;
+                    }
                     $stream->advance();
                     $stream->skipTrivia();
+                    if ($stream->currentText() === '(') {
+                        $stream->skipBalanced('(', ')');
+                        $stream->skipTrivia();
+                    }
                 }
 
-                $nameTok = $stream->current();
-                if ($nameTok === null || ! TokenStream::isIdentifierLike($nameTok)) {
+                $afterMods = $stream->current();
+                if ($afterMods === null) {
+                    break;
+                }
+
+                if ($afterMods->id === \T_FUNCTION) {
+                    self::parseMethodSignatureIntoMap($stream, $classTemplates, $methods);
+
                     continue;
                 }
-                $methodLower = strtolower($nameTok->text);
-                $stream->advance();
 
-                $methodTemplates = $classTemplates;
-                if ($stream->rawPeek()?->text === '<') {
-                    self::collectTemplateNames($stream, $methodTemplates);
+                if ($afterMods->id === \T_CONST) {
+                    while (! $stream->eof() && $stream->currentText() !== ';') {
+                        $stream->advance();
+                    }
+                    if ($stream->currentText() === ';') {
+                        $stream->advance();
+                    }
+
+                    continue;
                 }
 
-                $stream->skipTrivia();
-                if ($stream->currentText() === '(') {
-                    $methods[$methodLower] = self::extractParamMixedFlags($stream, $methodTemplates);
+                if (! $isStatic && ! isset(self::CLASSLIKE_IDS[$afterMods->id])) {
+                    self::parsePropertySignatureIntoMap($stream, $classTemplates, $invariantMixedProps);
+
+                    continue;
                 }
+
+                continue;
+            }
+
+            if ($depth === 1 && $tok->id === \T_FUNCTION) {
+                self::parseMethodSignatureIntoMap($stream, $classTemplates, $methods);
 
                 continue;
             }
 
             $stream->advance();
         }
+    }
+
+    /**
+     * @param array<string, true> $classTemplates
+     * @param array<string, list<bool>> $methods
+     */
+    private static function parseMethodSignatureIntoMap(
+        TokenStream $stream,
+        array $classTemplates,
+        array &$methods,
+    ): void {
+        $stream->advance(); // `function`
+        $stream->skipTrivia();
+        if ($stream->currentText() === '&') {
+            $stream->advance();
+            $stream->skipTrivia();
+        }
+
+        $nameTok = $stream->current();
+        if ($nameTok === null || ! TokenStream::isIdentifierLike($nameTok)) {
+            return;
+        }
+        $methodLower = strtolower($nameTok->text);
+        $stream->advance();
+
+        $methodTemplates = $classTemplates;
+        if ($stream->rawPeek()?->text === '<') {
+            self::collectTemplateNames($stream, $methodTemplates);
+        }
+
+        $stream->skipTrivia();
+        if ($stream->currentText() === '(') {
+            $methods[$methodLower] = self::extractParamMixedFlags($stream, $methodTemplates);
+        }
+    }
+
+    /**
+     * @param array<string, true> $classTemplates
+     * @param array<string, true> $invariantMixedProps
+     */
+    private static function parsePropertySignatureIntoMap(
+        TokenStream $stream,
+        array $classTemplates,
+        array &$invariantMixedProps,
+    ): void {
+        $propType = null;
+        $curr = $stream->current();
+        if ($curr !== null && $curr->id !== \T_VARIABLE) {
+            try {
+                $propType = TypeParser::parse($stream, $classTemplates, [], isProperty: true, isReturn: false, deferUnknownError: true);
+            } catch (TranspileError) {
+                $propType = null;
+            }
+            $stream->skipTrivia();
+        }
+
+        /** @var list<string> $propNames */
+        $propNames = [];
+        $varTok = $stream->current();
+        if ($varTok === null || $varTok->id !== \T_VARIABLE) {
+            return;
+        }
+        $propNames[] = ltrim($varTok->text, '$');
+        $stream->advance();
+
+        $hasHooks = false;
+        $hasSet = false;
+        $seenEquals = false;
+
+        while (! $stream->eof()) {
+            $t = $stream->current();
+            if ($t === null) {
+                break;
+            }
+            if ($t->text === ';') {
+                $stream->advance();
+
+                break;
+            }
+            if ($t->text === '=') {
+                $seenEquals = true;
+                $stream->advance();
+
+                continue;
+            }
+            if (! $seenEquals && $t->text === ',' && $stream->peekSignificant(1)?->id === \T_VARIABLE) {
+                $stream->advance(); // `,`
+                $stream->skipTrivia();
+                $nextVar = $stream->current();
+                if ($nextVar !== null && $nextVar->id === \T_VARIABLE) {
+                    $propNames[] = ltrim($nextVar->text, '$');
+                    $stream->advance();
+                }
+
+                continue;
+            }
+            if ($t->id === \ord('{')) {
+                $hasHooks = true;
+                $hasSet = self::scanHookBlockHasSet($stream);
+
+                break;
+            }
+            if ($t->text === '(') {
+                $stream->skipBalanced('(', ')');
+
+                continue;
+            }
+            if ($t->text === '[') {
+                $stream->skipBalanced('[', ']');
+
+                continue;
+            }
+            $stream->advance();
+        }
+
+        $isMixedOrUntyped = $propType === null || $propType->nativePhpType === 'mixed';
+        if ($isMixedOrUntyped && (! $hasHooks || $hasSet)) {
+            foreach ($propNames as $pName) {
+                $invariantMixedProps[$pName] = true;
+            }
+        }
+    }
+
+    private static function scanHookBlockHasSet(TokenStream $stream): bool
+    {
+        $stream->advance(); // `{`
+        $hasSet = false;
+
+        while (! $stream->eof()) {
+            $stream->skipTrivia();
+            $tok = $stream->current();
+            if ($tok === null) {
+                return $hasSet;
+            }
+
+            if (TokenStream::isCloseBrace($tok)) {
+                $stream->advance();
+
+                return $hasSet;
+            }
+
+            if ($tok->id === \T_ATTRIBUTE) {
+                $stream->skipAttributeGroups();
+
+                continue;
+            }
+
+            if (TokenStream::isIdentifierLike($tok) && strtolower($tok->text) === 'set') {
+                $hasSet = true;
+            }
+
+            if ($tok->text === '(') {
+                $stream->skipBalanced('(', ')');
+
+                continue;
+            }
+            if (TokenStream::isOpenBrace($tok)) {
+                $stream->skipBalanced('{', '}');
+
+                continue;
+            }
+
+            $stream->advance();
+        }
+
+        return $hasSet;
+    }
+
+    private static function isClassMemberModifier(PhpToken $tok): bool
+    {
+        if (isset(self::MODIFIER_IDS[$tok->id])) {
+            return true;
+        }
+
+        return (\defined('T_PUBLIC_SET') && $tok->id === \constant('T_PUBLIC_SET'))
+            || (\defined('T_PROTECTED_SET') && $tok->id === \constant('T_PROTECTED_SET'))
+            || (\defined('T_PRIVATE_SET') && $tok->id === \constant('T_PRIVATE_SET'));
     }
 
     /**
@@ -667,11 +966,7 @@ final class HierarchySymbolScanner
 
             while (true) {
                 $curr = $stream->current();
-                if (
-                    $curr !== null
-                    && \in_array($curr->id, [\T_PUBLIC, \T_PROTECTED, \T_PRIVATE, \T_STATIC, \T_FINAL, \T_ABSTRACT, \T_READONLY, \T_VAR], true)
-                    && $stream->rawPeek(1)?->text !== '-'
-                ) {
+                if ($curr !== null && self::isClassMemberModifier($curr) && $stream->rawPeek(1)?->text !== '-') {
                     $stream->advance();
                     $stream->skipTrivia();
                     if ($stream->currentText() === '(') {

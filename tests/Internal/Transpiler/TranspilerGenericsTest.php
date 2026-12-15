@@ -365,4 +365,144 @@ TPHP;
 
         expect(substr_count($php, '/** @param User $other */ public function compareTo(mixed $other): int'))->toBe(2);
     });
+
+    test('transpiles PHP 8.4 interface properties, abstract hooks, generic hooks, and asymmetric visibility', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+interface UserContract
+{
+    public non-empty-string $name { get; set; }
+    public positive-int $id { get; }
+    public callable(int): void $onSave { set; }
+    public positive-int $score { set(positive-int $v); }
+}
+
+abstract class BaseEntity
+{
+    abstract public non-empty-string $slug { get; set; }
+    public private(set) positive-int $version = 1;
+}
+
+class GenericBox<T>
+{
+    private mixed $raw = null;
+
+    public T $value {
+        &get => $this->raw;
+        final set(T $v) {
+            $this->raw = $v;
+        }
+    }
+
+    public non-empty-string $label = 'init' {
+        set {
+            $this->label = trim($value);
+        }
+    }
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/Php84Hooks.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('/** @var non-empty-string */ public string $name { get; set; }')
+            ->and($php)->toContain('/** @var positive-int */ public int $id { get; }')
+            ->and($php)->toContain('/** @var callable(int): void */ public mixed $onSave { set; }')
+            ->and($php)->toContain('/** @var positive-int */ public int $score { /** @param positive-int $v */ set(int $v); }')
+            ->and($php)->toContain('/** @var non-empty-string */ abstract public string $slug { get; set; }')
+            ->and($php)->toContain('/** @var positive-int */ public private(set) int $version = 1;')
+            ->and($php)->toContain('/** @var T */ public mixed $value {')
+            ->and($php)->toContain('/** @param T $v */ final set(mixed $v)')
+            ->and($php)->toContain('/** @var non-empty-string */ public string $label = \'init\' {')
+        ;
+    });
+
+    test('erases invariant { get; set; } property overrides on generic implementations while preserving covariant { get; } properties', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+interface ReadOnlyBox<T>
+{
+    public T $item { get; }
+}
+
+interface MutableBox<T>
+{
+    public T $value { get; set; }
+}
+
+class IntReadBox implements ReadOnlyBox<int>
+{
+    public int $item {
+        get => 42;
+    }
+}
+
+class IntMutableBox implements MutableBox<int>
+{
+    private int $raw = 0;
+
+    public int $value {
+        get => $this->raw;
+        set(int $v) {
+            $this->raw = $v;
+        }
+    }
+}
+
+class PositiveMutableBox extends IntMutableBox
+{
+    public positive-int $value {
+        get => 1;
+        set(positive-int $v) {}
+    }
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/PropVariance.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('class IntReadBox implements ReadOnlyBox')
+            ->and($php)->toContain('public int $item {')
+            ->and($php)->toContain('/** @var int */ public mixed $value {')
+            ->and($php)->toContain('/** @param int $v */ set(mixed $v)')
+            ->and($php)->toContain('/** @var positive-int */ public mixed $value {')
+            ->and($php)->toContain('/** @param positive-int $v */ set(mixed $v)')
+        ;
+    });
+
+    test('supports class-level type aliases inside property hooks and rejects scoped type inside hooks', function () {
+        $valid = <<<'TPHP'
+<?php
+
+class Box
+{
+    type Pos = positive-int;
+
+    public Pos $count {
+        get {
+            Pos $x = 1;
+
+            return $x;
+        }
+    }
+}
+TPHP;
+
+        $php = Transpiler::transpile($valid, 'src/HookAlias.tphp');
+        expect(substr_count($php, "\n"))->toBe(substr_count($valid, "\n"))
+            ->and($php)->toContain('@phpstan-type Pos positive-int')
+            ->and($php)->toContain('/** @var Pos */ public int $count {')
+            ->and($php)->toContain('/** @var Pos $x */ $x = 1;')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nclass Bad { public int \$x { get { type L = int; return 1; } } }", 'Bad.tphp'))
+            ->toThrow(TranspileError::class, 'not allowed inside property hooks')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nclass Bad { public int \$x { get { import type L from Foo; return 1; } } }", 'Bad.tphp'))
+            ->toThrow(TranspileError::class, 'not allowed inside property hooks')
+        ;
+    });
 });

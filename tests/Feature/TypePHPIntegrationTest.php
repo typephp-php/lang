@@ -776,4 +776,134 @@ TPHP);
             removeIntegrationDir($tmpDir);
         }
     });
+
+    test('enforces PHP 8.4 class property hooks, interface { get; set; } properties, and generic invariance at runtime', function () {
+        if (\PHP_VERSION_ID < 80400) {
+            expect(true)->toBeTrue();
+
+            return;
+        }
+
+        $tmpDir = createIntegrationFixtureDir();
+        $ns = 'TphpHooks84_' . bin2hex(random_bytes(3));
+
+        try {
+            file_put_contents($tmpDir . '/NamedContract.tphp', <<<TPHP
+<?php
+
+namespace {$ns};
+
+interface NamedContract
+{
+    public non-empty-string \$name { get; set; }
+}
+TPHP);
+
+            file_put_contents($tmpDir . '/MutableBox.tphp', <<<TPHP
+<?php
+
+namespace {$ns};
+
+interface MutableBox<T>
+{
+    public T \$value { get; set; }
+}
+TPHP);
+
+            file_put_contents($tmpDir . '/Account.tphp', <<<TPHP
+<?php
+
+namespace {$ns};
+
+class Account implements NamedContract
+{
+    private string \$rawName = 'Anon';
+
+    public string \$name {
+        get => \$this->rawName;
+        set(string \$v) {
+            \$this->rawName = trim(\$v);
+        }
+    }
+}
+TPHP);
+
+            file_put_contents($tmpDir . '/IntCell.tphp', <<<TPHP
+<?php
+
+namespace {$ns};
+
+class IntCell implements MutableBox<int>
+{
+    private int \$raw = 0;
+
+    public int \$value {
+        get => \$this->raw;
+        set(int \$v) {
+            \$this->raw = \$v;
+        }
+    }
+}
+TPHP);
+
+            file_put_contents($tmpDir . '/PositiveCell.tphp', <<<TPHP
+<?php
+
+namespace {$ns};
+
+class PositiveCell extends IntCell
+{
+    private int \$posRaw = 1;
+
+    public positive-int \$value {
+        get => \$this->posRaw;
+        set(positive-int \$v) {
+            \$this->posRaw = \$v;
+        }
+    }
+}
+TPHP);
+
+            Lang::addPsr4($ns . '\\', $tmpDir);
+            TypePHP::setConfig([
+                'include' => [$tmpDir . '/**'],
+                'cache' => false,
+            ]);
+            Lang::boot();
+
+            /** @var class-string $accountClass */
+            $accountClass = $ns . '\\Account';
+            expect(Lang::findFile($accountClass))->toBe($tmpDir . '/Account.tphp');
+
+            $account = new $accountClass();
+
+            $account->name = '  Ada  ';
+            expect($account->name)->toBe('Ada');
+
+            // Empty string after trim or direct empty write violates NamedContract::$name (@var non-empty-string)
+            expect(static function () use ($account): void {
+                $account->name = '';
+            })->toThrow(TypePHPTypeError::class);
+
+            /** @var class-string $intCellClass */
+            $intCellClass = $ns . '\\IntCell';
+            $cell = new $intCellClass();
+            $cell->value = 42;
+            expect($cell->value)->toBe(42);
+            expect(static function () use ($cell): void {
+                $cell->value = 'wrong';
+            })->toThrow(TypePHPTypeError::class);
+
+            /** @var class-string $posCellClass */
+            $posCellClass = $ns . '\\PositiveCell';
+            $posCell = new $posCellClass();
+            $posCell->value = 7;
+            expect($posCell->value)->toBe(7);
+            expect(static function () use ($posCell): void {
+                $posCell->value = -3;
+            })->toThrow(TypePHPTypeError::class);
+        } finally {
+            removeIntegrationDir($tmpDir);
+        }
+    });
 });

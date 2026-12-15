@@ -122,7 +122,7 @@ final class Transpiler
         $namespace = '';
         /** @var array<string, string> $useImports */
         $useImports = [];
-        /** @var array<string, array{parents: list<string>, methods: array<string, list<bool>>, inheritedGenericArgs: array<string, true>}> $fileClasses */
+        /** @var array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses */
         $fileClasses = [];
 
         self::scanBlock(
@@ -144,15 +144,16 @@ final class Transpiler
     /**
      * Scans statements and declarations within a file/namespace, classlike, or callable body.
      *
-     * @param 'file'|'classlike'|'callable' $scopeKind
+     * @param 'file'|'classlike'|'callable'|'hook' $scopeKind
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
      * @param list<string> $enclosingHeaderTags
      * @param array<string, true> $inheritedGenericArgTypes
      * @param array<string, string> $useImports
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
      * @param list<string> $classParents
      * @param array<string, list<bool>> $classMethodMap
+     * @param array<string, true> $classPropMap
      */
     private static function scanBlock(
         TokenStream $stream,
@@ -168,6 +169,7 @@ final class Transpiler
         array &$fileClasses = [],
         array $classParents = [],
         array &$classMethodMap = [],
+        array &$classPropMap = [],
     ): void {
         $nl = self::detectNewline($stream);
         $atStatementStart = true;
@@ -243,7 +245,7 @@ final class Transpiler
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
                 $stream->advance();
-                self::scanBlock($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, true, $inheritedGenericArgTypes, $namespace, $useImports, $fileClasses, $classParents, $classMethodMap);
+                self::scanBlock($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, true, $inheritedGenericArgTypes, $namespace, $useImports, $fileClasses, $classParents, $classMethodMap, $classPropMap);
                 $atStatementStart = true;
 
                 continue;
@@ -394,7 +396,7 @@ final class Transpiler
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
 
-                if (self::tryProcessDeclaration($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $attrIdx, $attrOffset, $inheritedGenericArgTypes, $namespace, $useImports, $fileClasses, $classParents, $classMethodMap)) {
+                if (self::tryProcessDeclaration($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $attrIdx, $attrOffset, $inheritedGenericArgTypes, $namespace, $useImports, $fileClasses, $classParents, $classMethodMap, $classPropMap)) {
                     $atStatementStart = true;
 
                     continue;
@@ -641,15 +643,16 @@ final class Transpiler
     /**
      * Dispatches modifiers + classlike / function / fn / property / const declarations.
      *
-     * @param 'file'|'classlike'|'callable' $scopeKind
+     * @param 'file'|'classlike'|'callable'|'hook' $scopeKind
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
      * @param list<string> $enclosingHeaderTags
      * @param array<string, true> $inheritedGenericArgTypes
      * @param array<string, string> $useImports
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
      * @param list<string> $classParents
      * @param array<string, list<bool>> $classMethodMap
+     * @param array<string, true> $classPropMap
      */
     private static function tryProcessDeclaration(
         TokenStream $stream,
@@ -667,6 +670,7 @@ final class Transpiler
         array &$fileClasses = [],
         array $classParents = [],
         array &$classMethodMap = [],
+        array &$classPropMap = [],
     ): bool {
         $startCp = $stream->checkpoint();
         $firstTokenIdx = $stream->index();
@@ -789,7 +793,7 @@ final class Transpiler
             }
 
             $existingDoc = $stream->findPrecedingDocblock($docSearchIdx);
-            if (self::tryProcessTypedProperty($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $nl)) {
+            if (self::tryProcessTypedProperty($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $nl, $classParents, $fileClasses, $classPropMap)) {
                 return true;
             }
         }
@@ -803,7 +807,7 @@ final class Transpiler
      * @param array<string, true> $outerTemplates
      * @param array<string, string> $outerAliases
      * @param array<string, string> $useImports
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
      */
     private static function processClassLike(
         TokenStream $stream,
@@ -836,6 +840,8 @@ final class Transpiler
         $classParents = [];
         /** @var array<string, list<bool>> $classMethods */
         $classMethods = [];
+        /** @var array<string, true> $classProps */
+        $classProps = [];
 
         // Parse optional class template declarations: `<covariant T of Animal = Dog>`
         if (self::isGenericOpenToken($stream->rawPeek())) {
@@ -927,12 +933,14 @@ final class Transpiler
                 fileClasses: $fileClasses,
                 classParents: $classParents,
                 classMethodMap: $classMethods,
+                classPropMap: $classProps,
             );
         }
 
         $fileClasses[strtolower($classFqcn)] = [
             'parents' => $classParents,
             'methods' => $classMethods,
+            'invariantMixedProps' => $classProps,
             'inheritedGenericArgs' => $inheritedGenericArgTypes,
         ];
 
@@ -1123,7 +1131,7 @@ final class Transpiler
      * @param array<string, string> $outerAliases
      * @param array<string, true> $inheritedGenericArgTypes
      * @param list<string> $classParents
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
      * @param array<string, list<bool>> $classMethodMap
      */
     private static function processFunctionOrMethod(
@@ -1942,6 +1950,9 @@ final class Transpiler
     /**
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
+     * @param list<string> $classParents
+     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * @param array<string, true> $classPropMap
      */
     private static function tryProcessTypedProperty(
         TokenStream $stream,
@@ -1951,6 +1962,9 @@ final class Transpiler
         array $templates,
         array $aliasNativeTypes,
         string $nl,
+        array $classParents = [],
+        array $fileClasses = [],
+        array &$classPropMap = [],
     ): bool {
         $propType = TypeParser::parse($stream, $templates, $aliasNativeTypes, isProperty: true, isReturn: false);
         if ($propType === null) {
@@ -1958,20 +1972,38 @@ final class Transpiler
         }
 
         $stream->skipTrivia();
-        if ($stream->currentId() !== \T_VARIABLE) {
+        $firstVarTok = $stream->current();
+        if ($firstVarTok === null || $firstVarTok->id !== \T_VARIABLE) {
             return false;
         }
 
-        if ($propType->isRich) {
-            if ($propType->nativePhpType !== $propType->phpDocType) {
-                self::replacePreservingLines($stream, $patches, $propType->startOffset, $propType->endOffset, $propType->nativePhpType, $nl);
+        /** @var list<string> $propNames */
+        $propNames = [ltrim($firstVarTok->text, '$')];
+
+        $forceEraseToMixed = $classParents !== [] && HierarchySymbolScanner::isPropertyInvariantMixed(
+            $classParents,
+            $propNames[0],
+            $fileClasses,
+        );
+
+        $emittedNative = $forceEraseToMixed ? 'mixed' : $propType->nativePhpType;
+
+        if ($forceEraseToMixed || $propType->isRich) {
+            if ($emittedNative !== $propType->phpDocType) {
+                self::replacePreservingLines($stream, $patches, $propType->startOffset, $propType->endOffset, $emittedNative, $nl);
             }
-            DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, ['@var ' . $propType->phpDocType]);
+            if ($forceEraseToMixed && $propType->phpDocType !== 'mixed') {
+                DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, ['@var ' . $propType->phpDocType]);
+            } elseif ($propType->isRich) {
+                DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, ['@var ' . $propType->phpDocType]);
+            }
         }
 
         $seenEquals = false;
+        $hasHooks = false;
+        $hasSetHook = false;
 
-        // Advance past property name and optional `= default;` or PHP 8.4 `{ hooks }`
+        // Advance past property name and optional `, $other` / `= default;` / PHP 8.4 `{ hooks }`
         while (! $stream->eof()) {
             $t = $stream->current();
             if ($t === null) {
@@ -1988,8 +2020,20 @@ final class Transpiler
 
                 continue;
             }
+            if (! $seenEquals && $t->text === ',' && $stream->peekSignificant(1)?->id === \T_VARIABLE) {
+                $stream->advance(); // `,`
+                $stream->skipTrivia();
+                $nextVar = $stream->current();
+                if ($nextVar !== null && $nextVar->id === \T_VARIABLE) {
+                    $propNames[] = ltrim($nextVar->text, '$');
+                    $stream->advance();
+                }
+
+                continue;
+            }
             if ($t->id === \ord('{') && ! $seenEquals) {
-                self::processPropertyHooks($stream, $patches, $templates, $aliasNativeTypes, $nl);
+                $hasHooks = true;
+                self::processPropertyHooks($stream, $patches, $templates, $aliasNativeTypes, $nl, $forceEraseToMixed, $hasSetHook);
 
                 break;
             }
@@ -2017,7 +2061,8 @@ final class Transpiler
                     continue;
                 }
                 if ($t->id === \ord('{')) {
-                    self::processPropertyHooks($stream, $patches, $templates, $aliasNativeTypes, $nl);
+                    $hasHooks = true;
+                    self::processPropertyHooks($stream, $patches, $templates, $aliasNativeTypes, $nl, $forceEraseToMixed, $hasSetHook);
 
                     break;
                 }
@@ -2031,12 +2076,18 @@ final class Transpiler
             $stream->advance();
         }
 
+        if ($emittedNative === 'mixed' && (! $hasHooks || $hasSetHook)) {
+            foreach ($propNames as $pName) {
+                $classPropMap[$pName] = true;
+            }
+        }
+
         return true;
     }
 
     /**
-     * Scans PHP 8.4 property hooks `{ get { ... } set(Type $v) { ... } }` so nested types,
-     * closures, and expressions inside hooks are transpiled.
+     * Scans PHP 8.4 property hooks `{ get { ... } set(Type $v) { ... } }` and interface hooks `{ get; set; }`.
+     * Emits `@param` on `set(...)` parameters when lowered or rich, and preserves 1-to-1 line numbers.
      *
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
@@ -2047,10 +2098,14 @@ final class Transpiler
         array $templates,
         array $aliasNativeTypes,
         string $nl,
+        bool $forceEraseSetToMixed = false,
+        bool &$hasSetHook = false,
     ): void {
         $stream->advance(); // consume `{`
         /** @var list<string> $hookTags */
         $hookTags = [];
+        $hookStartIdx = null;
+        $hookStartOffset = null;
 
         while (! $stream->eof()) {
             $stream->skipTrivia();
@@ -2066,24 +2121,52 @@ final class Transpiler
             }
 
             if ($tok->id === \T_ATTRIBUTE) {
+                $hookStartIdx ??= $stream->index();
+                $hookStartOffset ??= $tok->pos;
                 $stream->skipAttributeGroups();
 
                 continue;
             }
 
             if ($tok->id === \T_FINAL || $tok->text === '&') {
+                $hookStartIdx ??= $stream->index();
+                $hookStartOffset ??= $tok->pos;
                 $stream->advance();
 
                 continue;
             }
 
             if (TokenStream::isIdentifierLike($tok) && \in_array(strtolower($tok->text), ['get', 'set'], true)) {
+                $isSet = strtolower($tok->text) === 'set';
+                if ($isSet) {
+                    $hasSetHook = true;
+                }
+
+                $docIdx = $hookStartIdx ?? $stream->index();
+                $docOffset = $hookStartOffset ?? $tok->pos;
+                $hookStartIdx = null;
+                $hookStartOffset = null;
+
                 $stream->advance(); // `get` / `set`
                 $stream->skipTrivia();
 
                 if ($stream->currentText() === '(') {
-                    // Lower rich `set(positive-int $v)` parameter types (TypePHP enforces via property @var)
-                    self::processParameterList($stream, $patches, $templates, $aliasNativeTypes, $nl);
+                    $erasedIndices = ($isSet && $forceEraseSetToMixed) ? [0 => true] : [];
+                    /** @var list<bool> $paramMixedFlags */
+                    $paramMixedFlags = [];
+                    $paramTags = self::processParameterList(
+                        $stream,
+                        $patches,
+                        $templates,
+                        $aliasNativeTypes,
+                        $nl,
+                        $erasedIndices,
+                        $paramMixedFlags,
+                    );
+                    if ($paramTags !== []) {
+                        $existingDoc = $stream->findPrecedingDocblock($docIdx);
+                        DocblockMerger::addDocblockPatch($patches, $docOffset, $existingDoc, $paramTags);
+                    }
                     $stream->skipTrivia();
                 }
 
@@ -2104,7 +2187,7 @@ final class Transpiler
 
                 if (TokenStream::isOpenBrace($bodyStart)) {
                     $stream->advance(); // `{`
-                    self::scanBlock($stream, $patches, 'callable', $templates, $aliasNativeTypes, $hookTags, true);
+                    self::scanBlock($stream, $patches, 'hook', $templates, $aliasNativeTypes, $hookTags, true);
 
                     continue;
                 }
@@ -2116,6 +2199,8 @@ final class Transpiler
                 }
             }
 
+            $hookStartIdx = null;
+            $hookStartOffset = null;
             $stream->advance();
         }
     }
@@ -2832,7 +2917,7 @@ final class Transpiler
      * Parses `type Name[<T of Bound = Default>] = TypeExpr;` inside a class or callable scope,
      * hoisting `@phpstan-type` onto the enclosing header and leaving blank lines in place.
      *
-     * @param 'file'|'classlike'|'callable' $scopeKind
+     * @param 'file'|'classlike'|'callable'|'hook' $scopeKind
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
      * @param list<string> $enclosingHeaderTags
@@ -2853,9 +2938,11 @@ final class Transpiler
         $startOffset = $kwTok->pos;
         $startLine = $kwTok->line;
 
-        if ($scopeKind === 'file') {
+        if ($scopeKind === 'file' || $scopeKind === 'hook') {
             throw new TranspileError(
-                'Type alias declarations (`type`) are only allowed inside classes, interfaces, traits, enums, functions, or closures',
+                $scopeKind === 'hook'
+                    ? 'Type alias declarations (`type`) are not allowed inside property hooks; declare them on the enclosing class'
+                    : 'Type alias declarations (`type`) are only allowed inside classes, interfaces, traits, enums, functions, or closures',
                 $stream->sourceFile(),
                 $startLine,
             );
@@ -2914,7 +3001,7 @@ final class Transpiler
      * Parses `import type ... from Source;` inside a class or callable scope,
      * hoisting `@phpstan-import-type` onto the enclosing header and leaving blank lines in place.
      *
-     * @param 'file'|'classlike'|'callable' $scopeKind
+     * @param 'file'|'classlike'|'callable'|'hook' $scopeKind
      * @param array<string, string> $aliasNativeTypes
      * @param list<string> $enclosingHeaderTags
      *
@@ -2933,9 +3020,11 @@ final class Transpiler
         $startOffset = $importTok->pos;
         $startLine = $importTok->line;
 
-        if ($scopeKind === 'file') {
+        if ($scopeKind === 'file' || $scopeKind === 'hook') {
             throw new TranspileError(
-                'Type alias imports (`import type`) are only allowed inside classes, interfaces, traits, enums, functions, or closures',
+                $scopeKind === 'hook'
+                    ? 'Type alias imports (`import type`) are not allowed inside property hooks; declare them on the enclosing class'
+                    : 'Type alias imports (`import type`) are only allowed inside classes, interfaces, traits, enums, functions, or closures',
                 $stream->sourceFile(),
                 $startLine,
             );
