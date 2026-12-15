@@ -176,4 +176,40 @@ TPHP;
             ->and($php)->toContain('/** @var positive-int $a @var positive-int $b */ null;')
         ;
     });
+
+    test('rejects unknown hyphenated types in typed locals and call sites while leaving constant subtraction untouched', function () {
+        expect(static fn () => Transpiler::transpile("<?php\nfunction foo(class-strin<stdClass> \$className) {}\n", 'index.tphp'))
+            ->toThrow(TranspileError::class, "did you mean 'class-string'?")
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\npositive-innt \$x = 1;\n", 'index.tphp'))
+            ->toThrow(TranspileError::class, "did you mean 'positive-int'?")
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nclass-strin \$name;\n", 'index.tphp'))
+            ->toThrow(TranspileError::class, "did you mean 'class-string'?")
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nemptyBox<positive-innt>();\n", 'index.tphp'))
+            ->toThrow(TranspileError::class, "did you mean 'positive-int'?")
+        ;
+
+        $subtraction = "<?php\nFOO-BAR;\n\$cmp = \$a<b-c && \$d>(\$e);\n";
+        $php = Transpiler::transpile($subtraction, 'math.tphp');
+
+        expect($php)->toContain('FOO-BAR;')
+            ->and($php)->toContain('$cmp = $a<b-c && $d>($e);')
+        ;
+    });
+
+    test('transpiles class-string/interface-string/static-closure typed locals while leaving return-FOO untouched', function () {
+        $validKeywordLocals = "<?php\nclass-string \$cls = Foo::class;\ninterface-string \$iface = Countable::class;\nstatic-closure \$cb = static fn () => 1;\nfunction neg(): int { return-FOO; }\n";
+        $validOut = Transpiler::transpile($validKeywordLocals, 'kw_locals.tphp');
+
+        expect($validOut)->toContain('/** @var class-string $cls */ $cls = Foo::class;')
+            ->and($validOut)->toContain('/** @var interface-string $iface */ $iface = Countable::class;')
+            ->and($validOut)->toContain('/** @var static-closure $cb */ $cb = static fn () => 1;')
+            ->and($validOut)->toContain('return-FOO;')
+        ;
+    });
 });

@@ -166,6 +166,37 @@ final class NativeTypeLowerer
         return [$name, false];
     }
 
+    public static function isKnownHyphenatedType(string $name): bool
+    {
+        $lower = strtolower($name);
+
+        return isset(self::BUILTIN_LOWER_MAP[$lower]) || $lower === 'pure-callable';
+    }
+
+    public static function suggestTypeKeyword(string $typo): ?string
+    {
+        $lower = strtolower($typo);
+        $best = null;
+        $bestDist = 4;
+
+        $candidates = array_keys(self::BUILTIN_LOWER_MAP);
+        $candidates[] = 'pure-callable';
+
+        foreach ($candidates as $candidate) {
+            if (! str_contains($candidate, '-')) {
+                continue;
+            }
+
+            $dist = levenshtein($lower, $candidate);
+            if ($dist < $bestDist) {
+                $bestDist = $dist;
+                $best = $candidate;
+            }
+        }
+
+        return $best;
+    }
+
     /**
      * Normalizes and deduplicates a union of lowered native PHP type strings into valid PHP 8.2+ syntax.
      *

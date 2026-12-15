@@ -98,6 +98,14 @@ final class Transpiler
         \T_IMPLEMENTS => true,
     ];
 
+    private const HYPHENATED_KEYWORD_TYPE_STARTERS = [
+        \T_CLASS => true,
+        \T_INTERFACE => true,
+        \T_TRAIT => true,
+        \T_ENUM => true,
+        \T_STATIC => true,
+    ];
+
     public static function transpile(string $source, string $filePath = ''): string
     {
         if ($source === '') {
@@ -290,6 +298,7 @@ final class Transpiler
             // `static <T>(T $x): T => $x`
             if (
                 $tok->id === \T_STATIC
+                && ! self::startsHyphenatedType($stream)
                 && $stream->peekSignificant(1)?->text === '<'
                 && self::canStartShorthandGenericArrow($stream, $pendingAttrStartIdx ?? $stream->index())
             ) {
@@ -320,7 +329,10 @@ final class Transpiler
             }
 
             // Check declaration starting with modifiers, classlike, function, const, or fn
-            if (self::isModifierToken($tok) || isset(self::CLASSLIKE_TOKENS[$tok->id]) || $tok->id === \T_FUNCTION || $tok->id === \T_FN || $tok->id === \T_CONST) {
+            if (
+                ! self::startsHyphenatedType($stream)
+                && (self::isModifierToken($tok) || isset(self::CLASSLIKE_TOKENS[$tok->id]) || $tok->id === \T_FUNCTION || $tok->id === \T_FN || $tok->id === \T_CONST)
+            ) {
                 $attrIdx = $pendingAttrStartIdx;
                 $attrOffset = $pendingAttrStartOffset;
                 $pendingAttrStartIdx = null;
@@ -518,6 +530,7 @@ final class Transpiler
 
             if (
                 $tok->id === \T_STATIC
+                && ! self::startsHyphenatedType($stream)
                 && $stream->peekSignificant(1)?->text === '<'
                 && self::canStartShorthandGenericArrow($stream, $pendingAttrStartIdx ?? $stream->index())
             ) {
@@ -546,7 +559,7 @@ final class Transpiler
                 $stream->rollback($cp);
             }
 
-            if ($tok->id === \T_FUNCTION || $tok->id === \T_FN || $tok->id === \T_STATIC) {
+            if (($tok->id === \T_FUNCTION || $tok->id === \T_FN || $tok->id === \T_STATIC) && ! self::startsHyphenatedType($stream)) {
                 $attrIdx = $pendingAttrStartIdx;
                 $attrOffset = $pendingAttrStartOffset;
                 $pendingAttrStartIdx = null;
@@ -612,7 +625,7 @@ final class Transpiler
                 break;
             }
 
-            if (self::isModifierToken($curr)) {
+            if (self::isModifierToken($curr) && ! self::startsHyphenatedType($stream)) {
                 $hasModifiers = true;
                 if ($curr->id === \T_STATIC) {
                     $isStatic = true;
@@ -643,7 +656,7 @@ final class Transpiler
         $declStartOffset = $pendingAttrStartOffset ?? $firstTok->pos;
 
         // 1. Class / Interface / Trait / Enum
-        if (isset(self::CLASSLIKE_TOKENS[$targetTok->id])) {
+        if (isset(self::CLASSLIKE_TOKENS[$targetTok->id]) && ! self::startsHyphenatedType($stream)) {
             $existingDoc = $stream->findPrecedingDocblock($docSearchIdx);
             self::processClassLike($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $nl);
 
@@ -2076,6 +2089,12 @@ final class Transpiler
         return true;
     }
 
+    private static function startsHyphenatedType(TokenStream $stream): bool
+    {
+        return $stream->rawPeek(1)?->text === '-'
+            && TokenStream::isIdentifierLike($stream->rawPeek(2));
+    }
+
     /**
      * Handles statement-level typed local declarations (`positive-int $x = 1;`, `Box<Dog> $b = emptyBox<Dog>();`).
      *
@@ -2090,7 +2109,14 @@ final class Transpiler
         string $nl,
     ): bool {
         $firstTok = $stream->current();
-        if ($firstTok === null || $firstTok->id === \T_VARIABLE || isset(self::DISALLOWED_LOCAL_TYPE_STARTERS[$firstTok->id])) {
+        if ($firstTok === null || $firstTok->id === \T_VARIABLE) {
+            return false;
+        }
+
+        if (
+            isset(self::DISALLOWED_LOCAL_TYPE_STARTERS[$firstTok->id])
+            && ! (isset(self::HYPHENATED_KEYWORD_TYPE_STARTERS[$firstTok->id]) && self::startsHyphenatedType($stream))
+        ) {
             return false;
         }
 
@@ -2098,8 +2124,10 @@ final class Transpiler
         $startIdx = $stream->index();
         $startOffset = $firstTok->pos;
 
+        $unknownTypeError = null;
+
         try {
-            $localType = TypeParser::parse($stream, $templates, $aliasNativeTypes);
+            $localType = TypeParser::parse($stream, $templates, $aliasNativeTypes, false, false, true, $unknownTypeError);
         } catch (TranspileError) {
             $stream->rollback($startCp);
 
@@ -2164,6 +2192,10 @@ final class Transpiler
                 return false;
             }
 
+            if ($unknownTypeError !== null) {
+                throw $unknownTypeError;
+            }
+
             $existingDoc = $stream->findPrecedingDocblock($startIdx);
             $tags = [];
             foreach ($varNames as $vName) {
@@ -2180,6 +2212,10 @@ final class Transpiler
             $stream->rollback($startCp);
 
             return false;
+        }
+
+        if ($unknownTypeError !== null) {
+            throw $unknownTypeError;
         }
 
         $stream->advance(); // `=`
@@ -2390,9 +2426,10 @@ final class Transpiler
         }
 
         $genStart = $stream->currentOffset();
+        $unknownTypeError = null;
 
         try {
-            $gen = TypeParser::parseGenericArgumentList($stream, $templates, $aliasNativeTypes, allowVariance: false);
+            $gen = TypeParser::parseGenericArgumentList($stream, $templates, $aliasNativeTypes, false, true, $unknownTypeError);
         } catch (TranspileError) {
             $stream->rollback($startCp);
 
@@ -2405,6 +2442,10 @@ final class Transpiler
             $stream->rollback($startCp);
 
             return false;
+        }
+
+        if ($unknownTypeError !== null) {
+            throw $unknownTypeError;
         }
 
         $leadingSpace = $methodTok->pos === $opEndOffset ? ' ' : '';
@@ -2475,9 +2516,10 @@ final class Transpiler
         }
 
         $genStart = $stream->currentOffset();
+        $unknownTypeError = null;
 
         try {
-            $gen = TypeParser::parseGenericArgumentList($stream, $templates, $aliasNativeTypes, allowVariance: false);
+            $gen = TypeParser::parseGenericArgumentList($stream, $templates, $aliasNativeTypes, false, true, $unknownTypeError);
         } catch (TranspileError) {
             $stream->rollback($startCp);
 
@@ -2490,6 +2532,10 @@ final class Transpiler
             $stream->rollback($startCp);
 
             return false;
+        }
+
+        if ($unknownTypeError !== null) {
+            throw $unknownTypeError;
         }
 
         $existingDoc = $stream->findPrecedingDocblock($callIdx);

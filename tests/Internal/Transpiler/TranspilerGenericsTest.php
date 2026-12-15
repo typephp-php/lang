@@ -277,4 +277,24 @@ TPHP;
             ->and($php)->toContain('public function selfUser(): User')
         ;
     });
+
+    test('transpiles class-string, interface-string, and static-closure properties correctly', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+class Holder
+{
+    public class-string $cls;
+    public interface-string $iface;
+    public static-closure $cb;
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/Holder.tphp');
+
+        expect($php)->toContain('/** @var class-string */ public string $cls;')
+            ->and($php)->toContain('/** @var interface-string */ public string $iface;')
+            ->and($php)->toContain('/** @var static-closure */ public \Closure $cb;')
+        ;
+    });
 });

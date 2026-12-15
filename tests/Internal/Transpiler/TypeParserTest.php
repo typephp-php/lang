@@ -296,4 +296,18 @@ describe('TypeParser & NativeTypeLowerer', function () {
             ->and($plainClosure->isRich)->toBeFalse()
         ;
     });
+
+    test('rejects unknown hyphenated type keywords with helpful suggestions', function () {
+        expect(static fn () => parseType('class-strin<stdClass>'))
+            ->toThrow(TranspileError::class, "Unknown type 'class-strin'; did you mean 'class-string'?")
+        ;
+
+        expect(static fn () => parseType('positive-innt'))
+            ->toThrow(TranspileError::class, "Unknown type 'positive-innt'; did you mean 'positive-int'?")
+        ;
+
+        expect(static fn () => parseType('foo-bar'))
+            ->toThrow(TranspileError::class, "Unknown type 'foo-bar'")
+        ;
+    });
 });
