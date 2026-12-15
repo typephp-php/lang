@@ -505,4 +505,69 @@ TPHP;
             ->toThrow(TranspileError::class, 'not allowed inside property hooks')
         ;
     });
+
+    test('erases overridden method params and invariant properties on anonymous classes at top-level and inside functions', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+namespace App\Anon;
+
+interface Comparable<T of Comparable<T>>
+{
+    public function compareTo(T $other): int;
+}
+
+interface MutableBox<T>
+{
+    public T $value { get; set; }
+}
+
+class User implements Comparable<User>
+{
+    public function compareTo(User $other): int
+    {
+        return 0;
+    }
+}
+
+$direct = new class implements Comparable<User>, MutableBox<int> {
+    public int $value {
+        get => 1;
+        set(int $v) {}
+    }
+
+    public function __construct(public User $owner) {}
+
+    public function compareTo(User $other): int
+    {
+        return 0;
+    }
+
+    public function keepNative(User $friend): User
+    {
+        return $friend;
+    }
+};
+
+function makeSub(): object
+{
+    return new class extends User {
+        public function compareTo(User $other): int
+        {
+            return 1;
+        }
+    };
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/AnonOverrides.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('/** @var int */ public mixed $value {')
+            ->and($php)->toContain('/** @param int $v */ set(mixed $v)')
+            ->and($php)->toContain('public function __construct(public User $owner) {}')
+            ->and($php)->toContain('public function keepNative(User $friend): User')
+            ->and(substr_count($php, '/** @param User $other */ public function compareTo(mixed $other): int'))->toBe(3)
+        ;
+    });
 });

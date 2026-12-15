@@ -11,6 +11,8 @@ use TypePHP\Lang\Exception\TranspileError;
  * Structural Phase 1 transpiler converting .tphp source into valid PHP 8.2+ with squished PHPDocs
  * and exact 1-to-1 line preservation.
  *
+ * @phpstan-type FileClassMap array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}>
+ *
  * @internal
  */
 final class Transpiler
@@ -324,7 +326,7 @@ final class Transpiler
                 ) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
-                    self::processAnonymousClass($stream, $patches, $templates, $aliasNativeTypes, $nl);
+                    self::processAnonymousClass($stream, $patches, $templates, $aliasNativeTypes, $nl, $namespace, $useImports, $fileClasses);
                     $atStatementStart = false;
 
                     continue;
@@ -347,6 +349,9 @@ final class Transpiler
                     $pendingAttrStartIdx,
                     $pendingAttrStartOffset,
                     $hasThisScope,
+                    $namespace,
+                    $useImports,
+                    $fileClasses,
                 )
             ) {
                 $pendingAttrStartIdx = null;
@@ -380,6 +385,9 @@ final class Transpiler
                     $pendingAttrStartIdx,
                     $pendingAttrStartOffset,
                     false,
+                    $namespace,
+                    $useImports,
+                    $fileClasses,
                 )) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
@@ -457,6 +465,8 @@ final class Transpiler
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
      * @param list<string> $enclosingHeaderTags
+     * @param array<string, string> $useImports
+     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
      */
     private static function scanArrowBody(
         TokenStream $stream,
@@ -466,6 +476,9 @@ final class Transpiler
         array &$enclosingHeaderTags,
         string $nl,
         bool $hasThisScope = false,
+        string $namespace = '',
+        array $useImports = [],
+        array &$fileClasses = [],
     ): void {
         $stream->skipTrivia();
         if ($stream->currentId() !== \T_DOUBLE_ARROW) {
@@ -550,7 +563,7 @@ final class Transpiler
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
                 $stream->advance();
-                self::scanBlock($stream, $patches, 'callable', $templates, $aliasNativeTypes, $enclosingHeaderTags, true, hasThisScope: $hasThisScope);
+                self::scanBlock($stream, $patches, 'callable', $templates, $aliasNativeTypes, $enclosingHeaderTags, true, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses, hasThisScope: $hasThisScope);
 
                 continue;
             }
@@ -563,7 +576,7 @@ final class Transpiler
                 ) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
-                    self::processAnonymousClass($stream, $patches, $templates, $aliasNativeTypes, $nl);
+                    self::processAnonymousClass($stream, $patches, $templates, $aliasNativeTypes, $nl, $namespace, $useImports, $fileClasses);
 
                     continue;
                 }
@@ -584,6 +597,9 @@ final class Transpiler
                     $pendingAttrStartIdx,
                     $pendingAttrStartOffset,
                     $hasThisScope,
+                    $namespace,
+                    $useImports,
+                    $fileClasses,
                 )
             ) {
                 $pendingAttrStartIdx = null;
@@ -615,6 +631,9 @@ final class Transpiler
                     $pendingAttrStartIdx,
                     $pendingAttrStartOffset,
                     false,
+                    $namespace,
+                    $useImports,
+                    $fileClasses,
                 )) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
@@ -629,7 +648,7 @@ final class Transpiler
                 $attrOffset = $pendingAttrStartOffset;
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
-                if (self::tryProcessDeclaration($stream, $patches, 'callable', $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $attrIdx, $attrOffset, hasThisScope: $hasThisScope)) {
+                if (self::tryProcessDeclaration($stream, $patches, 'callable', $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $attrIdx, $attrOffset, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses, hasThisScope: $hasThisScope)) {
                     continue;
                 }
             }
@@ -749,7 +768,7 @@ final class Transpiler
             $isClosure = $afterAmp !== null && ($afterAmp->text === '(' || self::isGenericOpenToken($afterAmp));
 
             if ($isClosure) {
-                self::processClosure($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $nl, $isStatic ? false : $hasThisScope);
+                self::processClosure($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $nl, $isStatic ? false : $hasThisScope, $namespace, $useImports, $fileClasses);
             } else {
                 self::processFunctionOrMethod(
                     $stream,
@@ -765,6 +784,8 @@ final class Transpiler
                     $classParents,
                     $fileClasses,
                     $classMethodMap,
+                    $namespace,
+                    $useImports,
                 );
             }
 
@@ -774,7 +795,7 @@ final class Transpiler
         // 3. Arrow function (`[static] fn ... => ...`)
         if ($targetTok->id === \T_FN) {
             $existingDoc = $stream->findPrecedingDocblock($docSearchIdx);
-            self::processArrowFunction($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $isStatic ? false : $hasThisScope);
+            self::processArrowFunction($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $isStatic ? false : $hasThisScope, $namespace, $useImports, $fileClasses);
 
             return true;
         }
@@ -802,7 +823,7 @@ final class Transpiler
             }
 
             $existingDoc = $stream->findPrecedingDocblock($docSearchIdx);
-            if (self::tryProcessTypedProperty($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $nl, $classParents, $fileClasses, $classPropMap, $hasThisScope)) {
+            if (self::tryProcessTypedProperty($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $nl, $classParents, $fileClasses, $classPropMap, $hasThisScope, $namespace, $useImports)) {
                 return true;
             }
         }
@@ -961,12 +982,21 @@ final class Transpiler
      * @param array<string, true> $outerTemplates
      * @param array<string, string> $outerAliases
      */
+    /**
+     * @param array<string, true> $outerTemplates
+     * @param array<string, string> $outerAliases
+     * @param array<string, string> $useImports
+     * @param FileClassMap $fileClasses
+     */
     private static function processAnonymousClass(
         TokenStream $stream,
         PatchSet $patches,
         array $outerTemplates,
         array $outerAliases,
         string $nl,
+        string $namespace = '',
+        array $useImports = [],
+        array &$fileClasses = [],
     ): void {
         $newTok = $stream->current();
         if ($newTok === null) {
@@ -998,6 +1028,8 @@ final class Transpiler
         $headerTags = [];
         /** @var array<string, true> $inheritedGenericArgTypes */
         $inheritedGenericArgTypes = [];
+        /** @var list<string> $classParents */
+        $classParents = [];
 
         while (! $stream->eof()) {
             $stream->skipTrivia();
@@ -1017,6 +1049,7 @@ final class Transpiler
                         break;
                     }
                     $parentName = $parentTok->text;
+                    $classParents[] = HierarchySymbolScanner::resolveName($parentName, $namespace, $useImports);
                     $stream->advance();
 
                     if (self::isGenericOpenToken($stream->rawPeek())) {
@@ -1060,6 +1093,10 @@ final class Transpiler
                 enclosingHeaderTags: $headerTags,
                 stopAtCloseBrace: true,
                 inheritedGenericArgTypes: $inheritedGenericArgTypes,
+                namespace: $namespace,
+                useImports: $useImports,
+                fileClasses: $fileClasses,
+                classParents: $classParents,
             );
         }
 
@@ -1139,6 +1176,7 @@ final class Transpiler
     /**
      * @param array<string, true> $outerTemplates
      * @param array<string, string> $outerAliases
+     * @param array<string, string> $useImports
      * @param array<string, true> $inheritedGenericArgTypes
      * @param list<string> $classParents
      * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
@@ -1158,6 +1196,8 @@ final class Transpiler
         array $classParents = [],
         array &$fileClasses = [],
         array &$classMethodMap = [],
+        string $namespace = '',
+        array $useImports = [],
     ): void {
         $stream->advance(); // `function`
         $stream->skipTrivia();
@@ -1217,7 +1257,7 @@ final class Transpiler
         $paramMixedFlags = [];
         $stream->skipTrivia();
         if ($stream->currentText() === '(') {
-            $paramTags = self::processParameterList($stream, $patches, $paramTemplates, $fnAliases, $nl, $erasedParamIndices, $paramMixedFlags);
+            $paramTags = self::processParameterList($stream, $patches, $paramTemplates, $fnAliases, $nl, $erasedParamIndices, $paramMixedFlags, $namespace, $useImports, $fileClasses);
             foreach ($paramTags as $tag) {
                 $headerTags[] = $tag;
             }
@@ -1256,6 +1296,9 @@ final class Transpiler
                 enclosingHeaderTags: $headerTags,
                 stopAtCloseBrace: true,
                 hasThisScope: $isMethod && ! $isStatic,
+                namespace: $namespace,
+                useImports: $useImports,
+                fileClasses: $fileClasses,
             );
         } elseif ($afterSig !== null && $afterSig->text === ';') {
             $stream->advance();
@@ -1297,6 +1340,8 @@ final class Transpiler
     /**
      * @param array<string, true> $outerTemplates
      * @param array<string, string> $outerAliases
+     * @param array<string, string> $useImports
+     * @param FileClassMap $fileClasses
      */
     private static function processClosure(
         TokenStream $stream,
@@ -1307,6 +1352,9 @@ final class Transpiler
         array $outerAliases,
         string $nl,
         bool $hasThisScope = false,
+        string $namespace = '',
+        array $useImports = [],
+        array &$fileClasses = [],
     ): void {
         $stream->advance(); // `function`
         $stream->skipTrivia();
@@ -1331,7 +1379,7 @@ final class Transpiler
 
         $stream->skipTrivia();
         if ($stream->currentText() === '(') {
-            foreach (self::processParameterList($stream, $patches, $fnTemplates, $fnAliases, $nl) as $tag) {
+            foreach (self::processParameterList($stream, $patches, $fnTemplates, $fnAliases, $nl, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses) as $tag) {
                 $headerTags[] = $tag;
             }
         }
@@ -1370,6 +1418,9 @@ final class Transpiler
                 enclosingHeaderTags: $headerTags,
                 stopAtCloseBrace: true,
                 hasThisScope: $hasThisScope,
+                namespace: $namespace,
+                useImports: $useImports,
+                fileClasses: $fileClasses,
             );
         }
 
@@ -1380,6 +1431,8 @@ final class Transpiler
      * @param array<string, true> $outerTemplates
      * @param array<string, string> $outerAliases
      * @param list<string> $enclosingHeaderTags
+     * @param array<string, string> $useImports
+     * @param FileClassMap $fileClasses
      */
     private static function processArrowFunction(
         TokenStream $stream,
@@ -1391,6 +1444,9 @@ final class Transpiler
         array &$enclosingHeaderTags,
         string $nl,
         bool $hasThisScope = false,
+        string $namespace = '',
+        array $useImports = [],
+        array &$fileClasses = [],
     ): void {
         $stream->advance(); // `fn`
         $stream->skipTrivia();
@@ -1413,7 +1469,7 @@ final class Transpiler
 
         $stream->skipTrivia();
         if ($stream->currentText() === '(') {
-            foreach (self::processParameterList($stream, $patches, $fnTemplates, $outerAliases, $nl) as $tag) {
+            foreach (self::processParameterList($stream, $patches, $fnTemplates, $outerAliases, $nl, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses) as $tag) {
                 $headerTags[] = $tag;
             }
         }
@@ -1434,7 +1490,7 @@ final class Transpiler
 
         DocblockMerger::addDocblockPatch($patches, $declStartOffset, $existingDoc, $headerTags);
 
-        self::scanArrowBody($stream, $patches, $fnTemplates, $outerAliases, $enclosingHeaderTags, $nl, hasThisScope: $hasThisScope);
+        self::scanArrowBody($stream, $patches, $fnTemplates, $outerAliases, $enclosingHeaderTags, $nl, hasThisScope: $hasThisScope, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses);
     }
 
     /**
@@ -1444,6 +1500,8 @@ final class Transpiler
      * @param array<string, true> $outerTemplates
      * @param array<string, string> $outerAliases
      * @param list<string> $enclosingHeaderTags
+     * @param array<string, string> $useImports
+     * @param FileClassMap $fileClasses
      */
     private static function tryProcessShorthandGenericArrow(
         TokenStream $stream,
@@ -1457,6 +1515,9 @@ final class Transpiler
         ?int $pendingAttrStartIdx = null,
         ?int $pendingAttrStartOffset = null,
         bool $hasThisScope = false,
+        string $namespace = '',
+        array $useImports = [],
+        array &$fileClasses = [],
     ): bool {
         $cp = $stream->checkpoint();
         $openIdx = $stream->index();
@@ -1520,7 +1581,7 @@ final class Transpiler
         $stream->rollback($paramStartCp);
 
         $headerTags = $tpl['tags'];
-        foreach (self::processParameterList($stream, $patches, $fnTemplates, $outerAliases, $nl) as $tag) {
+        foreach (self::processParameterList($stream, $patches, $fnTemplates, $outerAliases, $nl, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses) as $tag) {
             $headerTags[] = $tag;
         }
 
@@ -1539,7 +1600,7 @@ final class Transpiler
         DocblockMerger::addDocblockPatch($patches, $declOffset, $existingDoc, $headerTags);
         self::replacePreservingLines($stream, $patches, $openTok->pos, $tpl['endOffset'], 'fn ', $nl);
 
-        self::scanArrowBody($stream, $patches, $fnTemplates, $outerAliases, $enclosingHeaderTags, $nl, hasThisScope: $hasThisScope);
+        self::scanArrowBody($stream, $patches, $fnTemplates, $outerAliases, $enclosingHeaderTags, $nl, hasThisScope: $hasThisScope, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses);
 
         return true;
     }
@@ -1721,6 +1782,8 @@ final class Transpiler
      *
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
+     * @param array<string, string> $useImports
+     * @param FileClassMap $fileClasses
      * @param array<int, true> $erasedParamIndices
      * @param list<bool> $paramMixedFlags
      *
@@ -1736,6 +1799,9 @@ final class Transpiler
         string $nl,
         array $erasedParamIndices = [],
         array &$paramMixedFlags = [],
+        string $namespace = '',
+        array $useImports = [],
+        array &$fileClasses = [],
     ): array {
         $openLine = $stream->currentLine();
         $stream->advance(); // `(`
@@ -1859,7 +1925,7 @@ final class Transpiler
             $paramIndex++;
 
             // Skip optional `= default_expr` up to `,` or `)`
-            self::skipToParamEnd($stream, $patches, $templates, $aliasNativeTypes, $nl);
+            self::skipToParamEnd($stream, $patches, $templates, $aliasNativeTypes, $nl, $namespace, $useImports, $fileClasses);
 
             if ($stream->currentText() === ',') {
                 $stream->advance();
@@ -1965,6 +2031,7 @@ final class Transpiler
     /**
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
+     * @param array<string, string> $useImports
      * @param list<string> $classParents
      * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantMixedProps: array<string, true>, inheritedGenericArgs: array<string, true>}> $fileClasses
      * @param array<string, true> $classPropMap
@@ -1978,9 +2045,11 @@ final class Transpiler
         array $aliasNativeTypes,
         string $nl,
         array $classParents = [],
-        array $fileClasses = [],
+        array &$fileClasses = [],
         array &$classPropMap = [],
         bool $hasThisScope = false,
+        string $namespace = '',
+        array $useImports = [],
     ): bool {
         $propType = TypeParser::parse($stream, $templates, $aliasNativeTypes, isProperty: true, isReturn: false);
         if ($propType === null) {
@@ -2049,7 +2118,7 @@ final class Transpiler
             }
             if ($t->id === \ord('{') && ! $seenEquals) {
                 $hasHooks = true;
-                self::processPropertyHooks($stream, $patches, $templates, $aliasNativeTypes, $nl, $forceEraseToMixed, $hasSetHook);
+                self::processPropertyHooks($stream, $patches, $templates, $aliasNativeTypes, $nl, $forceEraseToMixed, $hasSetHook, $namespace, $useImports, $fileClasses);
 
                 break;
             }
@@ -2060,7 +2129,7 @@ final class Transpiler
                         $afterNew !== null
                         && ($afterNew->id === \T_CLASS || ($afterNew->id === \T_READONLY && $stream->peekSignificant(2)?->id === \T_CLASS))
                     ) {
-                        self::processAnonymousClass($stream, $patches, $templates, $aliasNativeTypes, $nl);
+                        self::processAnonymousClass($stream, $patches, $templates, $aliasNativeTypes, $nl, $namespace, $useImports, $fileClasses);
 
                         continue;
                     }
@@ -2069,7 +2138,7 @@ final class Transpiler
                 $dummyHookTags = [];
                 if (
                     ($t->id === \T_FUNCTION || $t->id === \T_FN || ($t->id === \T_STATIC && ! self::startsHyphenatedType($stream)))
-                    && self::tryProcessDeclaration($stream, $patches, 'callable', $templates, $aliasNativeTypes, $dummyHookTags, $nl)
+                    && self::tryProcessDeclaration($stream, $patches, 'callable', $templates, $aliasNativeTypes, $dummyHookTags, $nl, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses)
                 ) {
                     continue;
                 }
@@ -2078,13 +2147,13 @@ final class Transpiler
                 }
                 if ($t->id === \ord('{')) {
                     $hasHooks = true;
-                    self::processPropertyHooks($stream, $patches, $templates, $aliasNativeTypes, $nl, $forceEraseToMixed, $hasSetHook);
+                    self::processPropertyHooks($stream, $patches, $templates, $aliasNativeTypes, $nl, $forceEraseToMixed, $hasSetHook, $namespace, $useImports, $fileClasses);
 
                     break;
                 }
                 if (TokenStream::isOpenBrace($t)) {
                     $stream->advance();
-                    self::scanBlock($stream, $patches, 'callable', $templates, $aliasNativeTypes, $dummyHookTags, true);
+                    self::scanBlock($stream, $patches, 'callable', $templates, $aliasNativeTypes, $dummyHookTags, true, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses);
 
                     continue;
                 }
@@ -2107,6 +2176,8 @@ final class Transpiler
      *
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
+     * @param array<string, string> $useImports
+     * @param FileClassMap $fileClasses
      */
     private static function processPropertyHooks(
         TokenStream $stream,
@@ -2116,6 +2187,9 @@ final class Transpiler
         string $nl,
         bool $forceEraseSetToMixed = false,
         bool &$hasSetHook = false,
+        string $namespace = '',
+        array $useImports = [],
+        array &$fileClasses = [],
     ): void {
         $stream->advance(); // consume `{`
         /** @var list<string> $hookTags */
@@ -2178,6 +2252,9 @@ final class Transpiler
                         $nl,
                         $erasedIndices,
                         $paramMixedFlags,
+                        namespace: $namespace,
+                        useImports: $useImports,
+                        fileClasses: $fileClasses,
                     );
                     if ($paramTags !== []) {
                         $existingDoc = $stream->findPrecedingDocblock($docIdx);
@@ -2192,7 +2269,7 @@ final class Transpiler
                 }
 
                 if ($bodyStart->id === \T_DOUBLE_ARROW) {
-                    self::scanArrowBody($stream, $patches, $templates, $aliasNativeTypes, $hookTags, $nl, hasThisScope: true);
+                    self::scanArrowBody($stream, $patches, $templates, $aliasNativeTypes, $hookTags, $nl, hasThisScope: true, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses);
                     $stream->skipTrivia();
                     if ($stream->currentText() === ';') {
                         $stream->advance();
@@ -2203,7 +2280,7 @@ final class Transpiler
 
                 if (TokenStream::isOpenBrace($bodyStart)) {
                     $stream->advance(); // `{`
-                    self::scanBlock($stream, $patches, 'hook', $templates, $aliasNativeTypes, $hookTags, true, hasThisScope: true);
+                    self::scanBlock($stream, $patches, 'hook', $templates, $aliasNativeTypes, $hookTags, true, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses, hasThisScope: true);
 
                     continue;
                 }
@@ -3759,6 +3836,8 @@ final class Transpiler
     /**
      * @param array<string, true> $templates
      * @param array<string, string> $aliasNativeTypes
+     * @param array<string, string> $useImports
+     * @param FileClassMap $fileClasses
      */
     private static function skipToParamEnd(
         TokenStream $stream,
@@ -3766,6 +3845,9 @@ final class Transpiler
         array $templates,
         array $aliasNativeTypes,
         string $nl,
+        string $namespace = '',
+        array $useImports = [],
+        array &$fileClasses = [],
     ): void {
         $paren = 0;
         $bracket = 0;
@@ -3783,7 +3865,7 @@ final class Transpiler
                     $afterNew !== null
                     && ($afterNew->id === \T_CLASS || ($afterNew->id === \T_READONLY && $stream->peekSignificant(2)?->id === \T_CLASS))
                 ) {
-                    self::processAnonymousClass($stream, $patches, $templates, $aliasNativeTypes, $nl);
+                    self::processAnonymousClass($stream, $patches, $templates, $aliasNativeTypes, $nl, $namespace, $useImports, $fileClasses);
 
                     continue;
                 }
