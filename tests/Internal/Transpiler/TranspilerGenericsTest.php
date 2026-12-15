@@ -3,7 +3,9 @@
 declare(strict_types=1);
 
 use TypePHP\Lang\Exception\TranspileError;
+use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
+use TypePHP\Lang\Lang;
 
 describe('Transpiler: Generics, Inheritance, Functions, Properties & Closures', function () {
     test('transpiles generic classes, bounds, defaults, variance, extends/implements/use, and properties with zero line drift', function () {
@@ -607,5 +609,99 @@ TPHP;
             ->and($php)->toContain('/** @param T $v */ set(mixed $v) {')
             ->and($php)->toContain('public Box $box = /** @var Box<int> */ new Box(1) {')
         ;
+    });
+
+    test('preserves namespace and use imports across relative namespace calls and namespace member accesses in Transpiler and HierarchySymbolScanner', function () {
+        $sameFile = <<<'TPHP'
+<?php
+
+namespace App\NsTest;
+
+interface Comparable<T of Comparable<T>>
+{
+    public function compareTo(T $other): int;
+}
+
+class User implements Comparable<User>
+{
+    public function compareTo(User $other): int
+    {
+        return 0;
+    }
+}
+
+namespace \helper();
+$obj->namespace;
+
+class AdminUser extends User
+{
+    public function compareTo(User $other): int
+    {
+        return 1;
+    }
+}
+TPHP;
+
+        $php = Transpiler::transpile($sameFile, 'src/NsTest.tphp');
+        expect(substr_count($php, '/** @param User $other */ public function compareTo(mixed $other): int'))->toBe(2);
+
+        // Also verify HierarchySymbolScanner scanning an external file containing `namespace \helper()` and `$x->namespace`
+        $tmpDir = sys_get_temp_dir() . '/tphp-ns-scan-' . bin2hex(random_bytes(4));
+        mkdir($tmpDir, 0777, true);
+        $ns = 'TphpExtNs_' . bin2hex(random_bytes(3));
+
+        try {
+            file_put_contents($tmpDir . '/MidUser.tphp', <<<TPHP
+<?php
+
+namespace {$ns};
+
+interface Comparable<T of Comparable<T>>
+{
+    public function compareTo(T \$other): int;
+}
+
+class BaseUser implements Comparable<BaseUser>
+{
+    public function compareTo(BaseUser \$other): int
+    {
+        return 0;
+    }
+}
+
+function touchNs(object \$x): void
+{
+    namespace \helper();
+    \$x->namespace;
+}
+
+class MidUser extends BaseUser {}
+TPHP);
+
+            Lang::addPsr4($ns . '\\', $tmpDir);
+            HierarchySymbolScanner::reset();
+
+            $leafSource = <<<TPHP
+<?php
+
+namespace {$ns};
+
+class LeafUser extends MidUser
+{
+    public function compareTo(BaseUser \$other): int
+    {
+        return 2;
+    }
+}
+TPHP;
+
+            $leafPhp = Transpiler::transpile($leafSource, $tmpDir . '/LeafUser.tphp');
+            expect($leafPhp)->toContain('/** @param BaseUser $other */ public function compareTo(mixed $other): int');
+        } finally {
+            Lang::reset();
+            HierarchySymbolScanner::reset();
+            @unlink($tmpDir . '/MidUser.tphp');
+            @rmdir($tmpDir);
+        }
     });
 });

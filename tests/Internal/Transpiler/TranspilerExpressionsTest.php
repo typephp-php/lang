@@ -303,4 +303,25 @@ TPHP;
             ->toThrow(TranspileError::class, 'Nullsafe operator `?->` cannot be used with first-class callable syntax')
         ;
     });
+
+    test('parenthesizes immediately invoked generic new expressions', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function run(): void
+{
+    $a = new Invokable<int>(1)(42);
+    $b = new Invokable<int>()();
+    $c = (new Invokable<int>(1))(42);
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/InvokeNew.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('$a = (/** @var Invokable<int> */ new Invokable(1))(42);')
+            ->and($php)->toContain('$b = (/** @var Invokable<int> */ new Invokable())();')
+            ->and($php)->toContain('$c = (/** @var Invokable<int> */ new Invokable(1))(42);')
+        ;
+    });
 });

@@ -205,28 +205,11 @@ final class Transpiler
             }
 
             if ($scopeKind === 'file' && $tok->id === \T_NAMESPACE) {
-                $nextSig = $stream->peekSignificant(1);
-                if ($nextSig !== null && $nextSig->text !== '\\') {
+                $parsedNs = HierarchySymbolScanner::tryConsumeNamespaceDeclaration($stream);
+                if ($parsedNs !== null) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
-                    $stream->advance();
-                    $stream->skipTrivia();
-                    $nsParts = [];
-                    while (! $stream->eof()) {
-                        $t = $stream->current();
-                        if ($t === null || $t->text === ';' || TokenStream::isOpenBrace($t)) {
-                            if ($t !== null && $t->text === ';') {
-                                $stream->advance();
-                            }
-
-                            break;
-                        }
-                        if (TokenStream::isNameToken($t) || $t->id === \T_NS_SEPARATOR) {
-                            $nsParts[] = $t->text;
-                        }
-                        $stream->advance();
-                    }
-                    $namespace = trim(implode('', $nsParts), '\\');
+                    $namespace = $parsedNs;
                     $useImports = [];
                     $atStatementStart = true;
 
@@ -2741,6 +2724,7 @@ final class Transpiler
             || $nextSigId === \T_NULLSAFE_OBJECT_OPERATOR
             || $nextSigId === \T_DOUBLE_COLON
             || $nextSigText === '['
+            || $nextSigText === '('
             || self::isPipeAhead($stream)
         );
         $stream->rollback($afterGenCp);

@@ -159,6 +159,68 @@ final class HierarchySymbolScanner
     }
 
     /**
+     * Parses a PHP 8.2+ `namespace` declaration (`namespace Foo;`, `namespace Foo\Bar {`, `namespace {`)
+     * starting at `T_NAMESPACE`, returning the normalized namespace name (`''` for global braced)
+     * or `null` when `T_NAMESPACE` is a relative call (`namespace \foo()`) or semi-reserved member name.
+     */
+    public static function tryConsumeNamespaceDeclaration(TokenStream $stream): ?string
+    {
+        $tok = $stream->current();
+        if ($tok === null || $tok->id !== \T_NAMESPACE) {
+            return null;
+        }
+
+        for ($i = $stream->index() - 1; $i >= 0; $i--) {
+            $prev = $stream->tokenAt($i);
+            if ($prev === null || TokenStream::isTrivia($prev)) {
+                continue;
+            }
+            if (
+                $prev->id === \T_DOUBLE_COLON
+                || $prev->id === \T_OBJECT_OPERATOR
+                || $prev->id === \T_NULLSAFE_OBJECT_OPERATOR
+                || $prev->id === \T_FUNCTION
+                || $prev->id === \T_CONST
+            ) {
+                return null;
+            }
+
+            break;
+        }
+
+        $nextSig = $stream->peekSignificant(1);
+        if ($nextSig === null) {
+            return null;
+        }
+
+        if (TokenStream::isOpenBrace($nextSig)) {
+            $stream->advance(); // `namespace`
+            $stream->skipTrivia();
+
+            return '';
+        }
+
+        if ($nextSig->id !== \T_STRING && $nextSig->id !== \T_NAME_QUALIFIED) {
+            return null;
+        }
+
+        $afterName = $stream->peekSignificant(2);
+        if ($afterName === null || ($afterName->text !== ';' && ! TokenStream::isOpenBrace($afterName))) {
+            return null;
+        }
+
+        $stream->advance(); // `namespace`
+        $stream->skipTrivia();
+        $stream->advance(); // name token
+        $stream->skipTrivia();
+        if ($stream->currentText() === ';') {
+            $stream->advance();
+        }
+
+        return trim($nextSig->text, '\\');
+    }
+
+    /**
      * Resolves classlike symbol name against current namespace and `use` imports.
      *
      * @param array<string, string> $useImports
@@ -326,6 +388,12 @@ final class HierarchySymbolScanner
 
         $diskPath = self::findClassFileNoAutoload($fqcn);
         if ($diskPath === null) {
+            foreach (self::$diskFileCache as $cachedEntry) {
+                if (isset($cachedEntry['classes'][$lowerFqcn])) {
+                    return $cachedEntry['classes'][$lowerFqcn];
+                }
+            }
+
             return null;
         }
 
@@ -482,26 +550,9 @@ final class HierarchySymbolScanner
             }
 
             if ($tok->id === \T_NAMESPACE) {
-                $nextSig = $stream->peekSignificant(1);
-                if ($nextSig !== null && $nextSig->text !== '\\') {
-                    $stream->advance();
-                    $stream->skipTrivia();
-                    $nsParts = [];
-                    while (! $stream->eof()) {
-                        $t = $stream->current();
-                        if ($t === null || $t->text === ';' || TokenStream::isOpenBrace($t)) {
-                            if ($t !== null && $t->text === ';') {
-                                $stream->advance();
-                            }
-
-                            break;
-                        }
-                        if (TokenStream::isNameToken($t) || $t->id === \T_NS_SEPARATOR) {
-                            $nsParts[] = $t->text;
-                        }
-                        $stream->advance();
-                    }
-                    $namespace = trim(implode('', $nsParts), '\\');
+                $parsedNs = self::tryConsumeNamespaceDeclaration($stream);
+                if ($parsedNs !== null) {
+                    $namespace = $parsedNs;
                     $useImports = [];
 
                     continue;
