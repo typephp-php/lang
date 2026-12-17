@@ -139,6 +139,7 @@ final class RunCommand
                 ? str_replace('\\', '/', $frame['file'])
                 : '';
             $frameClass = isset($frame['class']) && \is_string($frame['class']) ? $frame['class'] : '';
+            $function = $frame['function'];
 
             if (
                 str_starts_with($frameClass, 'TypePHP\\Lang\\Internal\\Cli\\')
@@ -158,6 +159,7 @@ final class RunCommand
                 || str_starts_with($frameClass, 'TypePHP\\Exception\\')
                 || $frameClass === TypePHP::class
                 || $frameClass === Lang::class
+                || ($frameClass === '' && $function === '{closure}' && self::isTypePhpWrapperClosureFrame($frame['args'] ?? [], $frameFile))
             ) {
                 continue;
             }
@@ -171,7 +173,6 @@ final class RunCommand
                 : '[internal function]';
 
             $type = isset($frame['type']) && \is_string($frame['type']) ? $frame['type'] : '';
-            $function = $frame['function'];
             $call = $frameClass . $type . $function . '(' . self::formatFrameArgs($frame['args'] ?? []) . ')';
 
             $lines[] = "#{$idx} {$location}: {$call}";
@@ -181,6 +182,24 @@ final class RunCommand
         $lines[] = "#{$idx} {main}";
 
         return $lines;
+    }
+
+    /**
+     * Detects `TypePHP\Internal\RuntimeTypeChecker::withPendingGeneric` / `withPendingTemplateBind`
+     * call frames that upstream `ErrorFactory` sanitized into `{closure}` before `RunCommand` caught `$e`.
+     *
+     * @param array<mixed> $args
+     */
+    private static function isTypePhpWrapperClosureFrame(array $args, string $frameFile): bool
+    {
+        if ($frameFile === '' || ! isset($args[0], $args[1], $args[2])) {
+            return false;
+        }
+
+        return \is_string($args[0])
+            && $args[1] instanceof \Closure
+            && \is_string($args[2])
+            && str_replace('\\', '/', $args[2]) === $frameFile;
     }
 
     /**

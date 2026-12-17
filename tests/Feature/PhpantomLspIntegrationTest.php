@@ -309,7 +309,7 @@ TPHP;
             $probeSource = <<<'TPHP'
 <?php
 
-namespace App;
+namespace TypePHP\Lang\Tests\Fixtures\Generics\ArityProbe;
 
 class Box<covariant T>
 {

@@ -15,10 +15,55 @@ final class UriMapper
 
     private readonly string $shadowRoot;
 
-    public function __construct(string $projectRoot, string $shadowRoot)
+    private string $clientUriPrefix;
+
+    public function __construct(string $projectRoot, string $shadowRoot, string $clientUriPrefix = '')
     {
         $this->projectRoot = self::normalizePath($projectRoot);
         $this->shadowRoot = self::normalizePath($shadowRoot);
+        $this->clientUriPrefix = rtrim($clientUriPrefix, '/');
+    }
+
+    public function setClientUriPrefix(string $prefix): void
+    {
+        $trimmed = rtrim($prefix, '/');
+        if ($trimmed !== '') {
+            $this->clientUriPrefix = $trimmed;
+        }
+    }
+
+    public function clientUriPrefix(): string
+    {
+        return $this->clientUriPrefix;
+    }
+
+    /**
+     * Extracts a WSL UNC URI prefix (e.g. `file://wsl.localhost/Ubuntu` or `file://wsl$/Ubuntu`)
+     * when the editor runs on Windows against a WSL project.
+     */
+    public static function extractWslUriPrefix(string $uri): string
+    {
+        if (! str_starts_with($uri, 'file://')) {
+            return '';
+        }
+
+        $rest = substr($uri, 7);
+        $trimmed = ltrim($rest, '/');
+        $lower = strtolower($trimmed);
+
+        if (! str_starts_with($lower, 'wsl.localhost/') && ! str_starts_with($lower, 'wsl$/')) {
+            return '';
+        }
+
+        $firstSlash = strpos($trimmed, '/');
+        if ($firstSlash === false) {
+            return '';
+        }
+
+        $secondSlash = strpos($trimmed, '/', $firstSlash + 1);
+        $linuxPath = $secondSlash !== false ? substr($trimmed, $secondSlash) : '/';
+
+        return rtrim(substr($uri, 0, \strlen($uri) - \strlen($linuxPath)), '/');
     }
 
     public function projectRoot(): string
@@ -51,10 +96,10 @@ final class UriMapper
         return rtrim($norm, '/');
     }
 
-    public static function pathToUri(string $path): string
+    public static function pathToUri(string $path, string $wslPrefix = ''): string
     {
         $norm = str_replace('\\', '/', $path);
-        $isWindowsDrive = \strlen($norm) >= 2 && ctype_alpha($norm[0]) && $norm[1] === ':';
+        $isWindowsDrive = $wslPrefix === '' && \strlen($norm) >= 2 && ctype_alpha($norm[0]) && $norm[1] === ':';
 
         $segments = explode('/', ltrim($norm, '/'));
         $encoded = [];
@@ -66,6 +111,10 @@ final class UriMapper
             }
         }
 
+        if ($wslPrefix !== '') {
+            return rtrim($wslPrefix, '/') . '/' . implode('/', $encoded);
+        }
+
         return 'file:///' . implode('/', $encoded);
     }
 
@@ -73,6 +122,14 @@ final class UriMapper
     {
         if (! str_starts_with($uri, 'file://')) {
             return null;
+        }
+
+        $wslPrefix = self::extractWslUriPrefix($uri);
+        if ($wslPrefix !== '') {
+            $linuxPart = substr($uri, \strlen($wslPrefix));
+            $decoded = rawurldecode($linuxPart !== '' ? $linuxPart : '/');
+
+            return self::normalizePath($decoded);
         }
 
         $rest = substr($uri, 7);
@@ -138,7 +195,7 @@ final class UriMapper
         }
 
         if ($path === $this->shadowRoot) {
-            return $this->projectRootUri();
+            return self::pathToUri($this->projectRoot, $this->clientUriPrefix);
         }
 
         if (! str_starts_with($path, $this->shadowRoot . '/')) {
@@ -151,10 +208,10 @@ final class UriMapper
         if (str_ends_with(strtolower($rel), '.php')) {
             $tphpCandidate = $this->projectRoot . '/' . substr($rel, 0, -4) . '.tphp';
             if (is_file($tphpCandidate)) {
-                return self::pathToUri($tphpCandidate);
+                return self::pathToUri($tphpCandidate, $this->clientUriPrefix);
             }
         }
 
-        return self::pathToUri($realDirect);
+        return self::pathToUri($realDirect, $this->clientUriPrefix);
     }
 }

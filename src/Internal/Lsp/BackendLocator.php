@@ -48,6 +48,15 @@ final class BackendLocator
             }
         }
 
+        // 2. Check TypePHP managed cache bin dir (`$XDG_CACHE_HOME/tphp/bin`, `~/.cache/tphp/bin`, `%LOCALAPPDATA%/tphp/bin`)
+        $cacheDir = BackendInstaller::defaultInstallDir();
+        if ($cacheDir !== null) {
+            $cacheCandidate = $cacheDir . '/' . $binName;
+            if (is_file($cacheCandidate)) {
+                return [$cacheCandidate];
+            }
+        }
+
         // 2. Check standard user locations (critical for VS Code / PhpStorm GUI PATHs)
         $home = getenv('HOME');
         if (! \is_string($home) || $home === '') {

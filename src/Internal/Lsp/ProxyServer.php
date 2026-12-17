@@ -415,6 +415,18 @@ final class ProxyServer
     {
         $params = self::asArray($msg['params'] ?? null) ?? [];
 
+        $rootUri = self::asString($params['rootUri'] ?? null);
+        $wslPrefix = $rootUri !== null ? UriMapper::extractWslUriPrefix($rootUri) : '';
+        if ($wslPrefix === '') {
+            $foldersInit = self::asArray($params['workspaceFolders'] ?? null);
+            if ($foldersInit !== null && isset($foldersInit[0]) && \is_array($foldersInit[0])) {
+                $firstFolderUri = self::asString($foldersInit[0]['uri'] ?? null);
+                if ($firstFolderUri !== null) {
+                    $wslPrefix = UriMapper::extractWslUriPrefix($firstFolderUri);
+                }
+            }
+        }
+
         if ($this->workspace === null) {
             $rootPath = $this->extractRootPath($params);
             $this->workspace = new ShadowWorkspace($rootPath);
@@ -422,6 +434,9 @@ final class ProxyServer
 
         $this->workspace->syncAll();
         $mapper = $this->workspace->uriMapper();
+        if ($wslPrefix !== '') {
+            $mapper->setClientUriPrefix($wslPrefix);
+        }
 
         $params['rootUri'] = $mapper->shadowRootUri();
         $params['rootPath'] = $mapper->shadowRoot();
@@ -475,6 +490,11 @@ final class ProxyServer
         }
 
         $workspace = $this->ensureWorkspaceForPath($realPath);
+        $wslPrefix = UriMapper::extractWslUriPrefix($realUri);
+        if ($wslPrefix !== '') {
+            $workspace->uriMapper()->setClientUriPrefix($wslPrefix);
+        }
+
         $result = Lang::transpileWithMap($text, $realPath, tolerant: true, lspMode: true);
         $shadowPath = $workspace->writeShadowFile($realPath, $result->code);
         $shadowUri = UriMapper::pathToUri($shadowPath);

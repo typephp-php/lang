@@ -1,0 +1,10 @@
+<?php
+
+namespace Demo;
+
+class Box<covariant T>
+{
+    public function __construct(private T $item) {}
+}
+
+new Box<int>('not_an_int');

@@ -287,4 +287,28 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
             removeBuildDirRecursive($tmpDir);
         }
     });
+
+    test('tphp run strips leaked TypePHP generic constructor wrapper closures from stack traces', function () {
+        $scriptFile = str_replace('\\', '/', (string) realpath(__DIR__ . '/../Fixtures/Cli/generic_ctor_error.tphp'));
+
+        $outStream = fopen('php://memory', 'r+');
+        $errStream = fopen('php://memory', 'r+');
+        /** @var resource $outStream */
+        /** @var resource $errStream */
+
+        $exitCode = CommandRunner::run(['run', $scriptFile], $outStream, $errStream);
+        rewind($errStream);
+        $errOutput = (string) stream_get_contents($errStream);
+
+        expect($exitCode)->toBe(255)
+            ->and($errOutput)->toContain('Fatal error: Uncaught TypePHP\Exception\TypeError:')
+            ->and($errOutput)->toContain('generic_ctor_error.tphp on line 10')
+            ->and($errOutput)->toContain('#0 ' . $scriptFile . "(10): Demo\\Box->__construct('not_an_int')")
+            ->and($errOutput)->toContain('#1 {main}')
+            ->and($errOutput)->not()->toContain('{closure}')
+        ;
+
+        fclose($outStream);
+        fclose($errStream);
+    });
 });

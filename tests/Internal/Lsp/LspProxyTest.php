@@ -84,6 +84,15 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 ->and($shadowPhpUri)->toBe(UriMapper::pathToUri($shadowDir . '/src/Animal.php'))
                 ->and($mapper->toRealUri($shadowPhpUri))->toBe($phpUri)
             ;
+
+            $wslMapper = new UriMapper($tmpDir, $shadowDir, 'file://wsl.localhost/Ubuntu');
+            $wslUri = 'file://wsl.localhost/Ubuntu' . $tphpFile;
+            $wslShadow = $wslMapper->toShadowUri($wslUri);
+
+            expect(UriMapper::uriToPath($wslUri))->toBe($tphpFile)
+                ->and($wslShadow)->toBe(UriMapper::pathToUri($shadowDir . '/src/Box.php'))
+                ->and($wslMapper->toRealUri($wslShadow))->toBe($wslUri)
+            ;
         } finally {
             lspTestRemoveDir($tmpDir);
             lspTestRemoveDir($shadowDir);

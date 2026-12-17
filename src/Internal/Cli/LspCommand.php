@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Internal\Cli;
 
+use TypePHP\Lang\Internal\Lsp\BackendInstaller;
 use TypePHP\Lang\Internal\Lsp\BackendLocator;
 use TypePHP\Lang\Internal\Lsp\ProxyServer;
 
 /**
- * `tphp lsp [--backend=/path/to/phpantom_lsp] [--shadow-dir=/tmp/...]`
+ * `tphp lsp [--backend=/path/to/phpantom_lsp] [--shadow-dir=/tmp/...] [--install-backend] [--no-auto-install]`
  *
  * @internal
  */
@@ -22,11 +23,23 @@ final class LspCommand
     {
         $backendOverride = null;
         $shadowDir = null;
+        $installOnly = false;
+        $allowAutoInstall = true;
         $count = \count($args);
 
         for ($i = 0; $i < $count; $i++) {
             $arg = $args[$i];
             if ($arg === 'lsp') {
+                continue;
+            }
+            if ($arg === '--install-backend') {
+                $installOnly = true;
+
+                continue;
+            }
+            if ($arg === '--no-auto-install') {
+                $allowAutoInstall = false;
+
                 continue;
             }
             if (str_starts_with($arg, '--backend=')) {
@@ -47,12 +60,33 @@ final class LspCommand
             }
         }
 
+        if ($installOnly) {
+            $installed = BackendInstaller::install();
+            if ($installed === null) {
+                fwrite($errorStream, "Error: Failed to download phpantom_lsp.\n");
+
+                return 1;
+            }
+            fwrite($errorStream, "[typephp] phpantom_lsp ready at {$installed}\n");
+
+            return 0;
+        }
+
         $backendCommand = BackendLocator::resolve($backendOverride);
+        if ($backendCommand === null && $backendOverride === null && $allowAutoInstall && ! BackendInstaller::isAutoDownloadDisabled()) {
+            fwrite($errorStream, "[typephp] phpantom_lsp not found locally; downloading automatically...\n");
+            $installed = BackendInstaller::install();
+            if ($installed !== null) {
+                fwrite($errorStream, "[typephp] Installed phpantom_lsp to {$installed}\n");
+                $backendCommand = [$installed];
+            }
+        }
+
         if ($backendCommand === null) {
             fwrite(
                 $errorStream,
-                "Error: Could not locate `phpantom_lsp` on PATH or in ~/.local/bin.\n"
-                . "Install PHPantom (https://github.com/PHPantom-dev/phpantom_lsp/releases) or pass --backend=/path/to/phpantom_lsp.\n",
+                "Error: Could not locate `phpantom_lsp` on PATH or in ~/.cache/tphp/bin.\n"
+                . "Run `tphp lsp --install-backend` or pass --backend=/path/to/phpantom_lsp.\n",
             );
 
             return 1;
