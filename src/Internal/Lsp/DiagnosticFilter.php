@@ -131,10 +131,12 @@ final class DiagnosticFilter
     /**
      * Filters upstream LSP diagnostics down to pure PHP syntax errors (red) and undefined
      * symbols (variables, classes, functions, methods/properties — yellow), remaps their ranges
-     * back into `.tphp` UTF-16 coordinates, and merges them with `.tphp` structural errors.
+     * back into `.tphp` UTF-16 coordinates, and merges them with `.tphp` structural errors
+     * and Tier A generic arity warnings.
      *
      * @param list<TranspileError> $tphpErrors
      * @param list<array<string, mixed>> $upstreamDiagnostics
+     * @param array<string, string> $openBuffers
      *
      * @return list<array<string, mixed>>
      */
@@ -143,12 +145,19 @@ final class DiagnosticFilter
         string $source,
         SourceMap $sourceMap,
         array $upstreamDiagnostics,
+        string $filePath = '',
+        ?string $projectRoot = null,
+        array $openBuffers = [],
     ): array {
         $merged = self::fromTranspileErrors($tphpErrors, $source);
 
         // Suppress cascade PHP parser noise while `.tphp` has active structural errors
         if ($tphpErrors !== []) {
             return $merged;
+        }
+
+        foreach (GenericArityChecker::check($source, $filePath, $projectRoot, $openBuffers) as $arityWarning) {
+            $merged[] = $arityWarning;
         }
 
         foreach ($upstreamDiagnostics as $diag) {

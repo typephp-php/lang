@@ -6,6 +6,7 @@ namespace TypePHP\Lang;
 
 use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
 use TypePHP\Lang\Internal\Build\Config;
+use TypePHP\Lang\Internal\Lsp\GenericArityChecker;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\TypePHP;
 
@@ -105,5 +106,6 @@ final class Lang
     {
         Config::reset();
         TphpAutoloader::reset();
+        GenericArityChecker::reset();
     }
 }

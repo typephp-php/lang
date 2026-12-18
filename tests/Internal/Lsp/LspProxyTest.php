@@ -651,4 +651,93 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
             lspTestRemoveDir($shadowDir);
         }
     });
+
+    test('ProxyServer surfaces non-generic type-argument warnings immediately across open unsaved editor buffers', function () {
+        $projectDir = lspTestCreateDir('tphp-arity-proxy-proj');
+        $shadowDir = lspTestCreateDir('tphp-arity-proxy-shadow');
+
+        try {
+            mkdir($projectDir . '/src', 0777, true);
+            $userFile = $projectDir . '/src/User.tphp';
+            $runnerFile = $projectDir . '/src/Runner.tphp';
+
+            $userGeneric = "<?php\n\nnamespace Demo;\n\nclass User<T> {}\n";
+            $runnerCode = "<?php\n\nnamespace Demo;\n\nfunction boot(): void\n{\n    \$u = new User<int>();\n}\n";
+
+            file_put_contents($userFile, $userGeneric);
+            file_put_contents($runnerFile, $runnerCode);
+            file_put_contents($projectDir . '/composer.json', (string) json_encode([
+                'autoload' => ['psr-4' => ['Demo\\' => 'src/']],
+            ]));
+
+            $workspace = new ShadowWorkspace($projectDir, $shadowDir);
+            /** @var list<array<string, mixed>> $clientInbox */
+            $clientInbox = [];
+
+            $proxy = new ProxyServer(
+                sendToClient: static function (array $msg) use (&$clientInbox): void {
+                    $clientInbox[] = $msg;
+                },
+                sendToUpstream: static function (array $msg): void {
+                },
+                workspace: $workspace,
+            );
+
+            $userUri = UriMapper::pathToUri($userFile);
+            $runnerUri = UriMapper::pathToUri($runnerFile);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => ['rootUri' => UriMapper::pathToUri($projectDir)],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
+
+            // 1. Open both files while User<T> IS generic -> 0 warnings
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => ['textDocument' => ['uri' => $userUri, 'languageId' => 'tphp', 'version' => 1, 'text' => $userGeneric]],
+            ]);
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => ['textDocument' => ['uri' => $runnerUri, 'languageId' => 'tphp', 'version' => 1, 'text' => $runnerCode]],
+            ]);
+
+            $initialDiag = end($clientInbox);
+            expect($initialDiag['params']['diagnostics'])->toBe([]);
+
+            // 2. Remove <T> from User.tphp in memory (unsaved) and re-check Runner.tphp -> immediate yellow warning
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didChange',
+                'params' => [
+                    'textDocument' => ['uri' => $userUri, 'version' => 2],
+                    'contentChanges' => [['text' => "<?php\n\nnamespace Demo;\n\nclass User {}\n"]],
+                ],
+            ]);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didChange',
+                'params' => [
+                    'textDocument' => ['uri' => $runnerUri, 'version' => 2],
+                    'contentChanges' => [['text' => $runnerCode]],
+                ],
+            ]);
+
+            $warnDiag = end($clientInbox);
+            expect($warnDiag['params']['uri'])->toBe($runnerUri)
+                ->and($warnDiag['params']['diagnostics'])->toHaveCount(1)
+                ->and($warnDiag['params']['diagnostics'][0]['severity'])->toBe(2)
+                ->and($warnDiag['params']['diagnostics'][0]['code'])->toBe('non_generic_type_arguments')
+                ->and($warnDiag['params']['diagnostics'][0]['range']['start']['line'])->toBe(6)
+            ;
+        } finally {
+            lspTestRemoveDir($projectDir);
+            lspTestRemoveDir($shadowDir);
+        }
+    });
 });

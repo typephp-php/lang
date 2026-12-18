@@ -517,7 +517,7 @@ final class ProxyServer
         $msg['params'] = $params;
 
         ($this->sendToUpstream)($msg);
-        $this->publishTphpDiagnostics($realUri, $text, $result);
+        $this->publishTphpDiagnostics($realUri, $text, $result, $realPath);
     }
 
     /**
@@ -577,7 +577,7 @@ final class ProxyServer
             ],
         ]);
 
-        $this->publishTphpDiagnostics($realUri, $newSource, $result);
+        $this->publishTphpDiagnostics($realUri, $newSource, $result, $doc['realPath']);
     }
 
     /**
@@ -892,6 +892,9 @@ final class ProxyServer
             $doc['source'],
             $doc['result']->sourceMap,
             $upstreamList,
+            $doc['realPath'],
+            $this->projectRoot(),
+            $this->collectOpenBuffers(),
         );
 
         ($this->sendToClient)([
@@ -904,10 +907,24 @@ final class ProxyServer
         ]);
     }
 
-    private function publishTphpDiagnostics(string $realUri, string $source, TranspileResult $result): void
-    {
+    private function publishTphpDiagnostics(
+        string $realUri,
+        string $source,
+        TranspileResult $result,
+        string $realPath = '',
+    ): void {
         if ($this->pullDiagnosticsActive) {
             return;
+        }
+
+        $diagnostics = DiagnosticFilter::fromTranspileErrors($result->diagnostics, $source);
+        if ($result->diagnostics === []) {
+            $diagnostics = GenericArityChecker::check(
+                $source,
+                $realPath,
+                $this->projectRoot(),
+                $this->collectOpenBuffers(),
+            );
         }
 
         ($this->sendToClient)([
@@ -915,9 +932,28 @@ final class ProxyServer
             'method' => 'textDocument/publishDiagnostics',
             'params' => [
                 'uri' => $realUri,
-                'diagnostics' => DiagnosticFilter::fromTranspileErrors($result->diagnostics, $source),
+                'diagnostics' => $diagnostics,
             ],
         ]);
+    }
+
+    private function projectRoot(): ?string
+    {
+        return $this->workspace?->uriMapper()->projectRoot();
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function collectOpenBuffers(): array
+    {
+        /** @var array<string, string> $buffers */
+        $buffers = [];
+        foreach ($this->documents as $doc) {
+            $buffers[UriMapper::normalizePath($doc['realPath'])] = $doc['source'];
+        }
+
+        return $buffers;
     }
 
     private function filterInitializeResult(mixed $result): mixed
@@ -1049,6 +1085,9 @@ final class ProxyServer
                 $doc['source'],
                 $doc['result']->sourceMap,
                 $upstreamList,
+                $doc['realPath'],
+                $this->projectRoot(),
+                $this->collectOpenBuffers(),
             ),
         ];
     }

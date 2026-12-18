@@ -1,0 +1,381 @@
+<?php
+
+declare(strict_types=1);
+
+use TypePHP\Lang\Internal\Lsp\GenericArityChecker;
+use TypePHP\Lang\Lang;
+
+function arityTestCreateDir(string $prefix): string
+{
+    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
+    mkdir($dir, 0777, true);
+    $real = realpath($dir);
+
+    return str_replace('\\', '/', $real !== false ? $real : $dir);
+}
+
+function arityTestRemoveDir(string $dir): void
+{
+    if (! is_dir($dir)) {
+        return;
+    }
+
+    $iterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST,
+    );
+
+    foreach ($iterator as $item) {
+        if (! ($item instanceof SplFileInfo)) {
+            continue;
+        }
+        if ($item->isLink() || ! $item->isDir()) {
+            @unlink($item->getPathname());
+        } else {
+            @rmdir($item->getPathname());
+        }
+    }
+
+    @rmdir($dir);
+}
+
+describe('GenericArityChecker (Tier A LSP Warnings)', function () {
+    afterEach(function () {
+        Lang::reset();
+        GenericArityChecker::reset();
+    });
+
+    test('warns when type arguments are supplied to non-generic classes, interfaces, traits, methods, and functions', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+namespace App\Arity;
+
+class PlainUser
+{
+    public function __construct(public string $name) {}
+
+    public static function create(string $name): self
+    {
+        return new self($name);
+    }
+}
+
+interface PlainContract {}
+trait PlainTrait {}
+
+function plainHelper(string $x): string
+{
+    return $x;
+}
+
+class BadChild extends PlainUser<int> implements PlainContract<string>
+{
+    use PlainTrait<bool>;
+
+    public PlainUser<int> $owner;
+
+    public function run(PlainUser<string> $u, list<PlainUser<int>> $many): PlainUser<bool>
+    {
+        PlainUser<int> $local = new PlainUser<int>('Ada');
+        $a = PlainUser::create<string>('Ada');
+        $b = plainHelper<int>('hi');
+
+        return $local;
+    }
+}
+TPHP;
+
+        $warnings = GenericArityChecker::check($tphp, 'src/Arity.tphp');
+
+        expect($warnings)->toHaveCount(11);
+
+        foreach ($warnings as $diag) {
+            expect($diag['severity'])->toBe(2)
+                ->and($diag['source'])->toBe('tphp')
+                ->and($diag['code'])->toBe('non_generic_type_arguments')
+            ;
+        }
+
+        expect($warnings[0]['message'])->toContain('PlainUser')
+            ->and($warnings[0]['range']['start']['line'])->toBe(22)
+            ->and($warnings[1]['message'])->toContain('PlainContract')
+            ->and($warnings[2]['message'])->toContain('PlainTrait')
+            ->and($warnings[6]['message'])->toContain('PlainUser')
+            ->and($warnings[9]['message'])->toContain('PlainUser::create')
+            ->and($warnings[10]['message'])->toContain('plainHelper')
+        ;
+    });
+
+    test('warns on excess or insufficient type arguments for generic classes and excess type arguments for generic callables', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+class Box<T>
+{
+    public function __construct(public T $item) {}
+
+    public static function wrap<R>(R $val): Box<R>
+    {
+        return new Box<R>($val);
+    }
+}
+
+class Pair<K, V>
+{
+    public function __construct(public K $k, public V $v) {}
+}
+
+class Map<K, V = mixed> {}
+
+function id<T>(T $v): T
+{
+    return $v;
+}
+
+function demo(): void
+{
+    $a = new Box<int, string>(1);
+    $b = new Pair<int>(1, 'a');
+    $c = Box::wrap<int, string>(1);
+    $d = id<int, string>(1);
+
+    // Valid generic usages (defaults, exact arity, omitted inference)
+    $ok1 = new Box<int>(1);
+    $ok2 = new Box(1);
+    $ok3 = new Map<string>();
+    $ok4 = new Map<string, int>();
+    $ok5 = Box::wrap<int>(1);
+    $ok6 = id<int>(1);
+}
+TPHP;
+
+        $warnings = GenericArityChecker::check($tphp, 'src/Counts.tphp');
+
+        expect($warnings)->toHaveCount(4)
+            ->and($warnings[0]['code'])->toBe('invalid_type_argument_count')
+            ->and($warnings[0]['message'])->toContain('at most 1')
+            ->and($warnings[0]['range']['start']['line'])->toBe(26)
+            ->and($warnings[1]['code'])->toBe('invalid_type_argument_count')
+            ->and($warnings[1]['message'])->toContain('at least 2')
+            ->and($warnings[1]['range']['start']['line'])->toBe(27)
+            ->and($warnings[2]['code'])->toBe('invalid_type_argument_count')
+            ->and($warnings[2]['message'])->toContain('at most 1')
+            ->and($warnings[2]['range']['start']['line'])->toBe(28)
+            ->and($warnings[3]['code'])->toBe('invalid_type_argument_count')
+            ->and($warnings[3]['message'])->toContain('at most 1')
+            ->and($warnings[3]['range']['start']['line'])->toBe(29)
+        ;
+    });
+
+    test('produces zero false positives on internal SPL/functions, vendor PHPDocs, magic methods, aliases, built-in types, instance calls, and comparisons', function () {
+        $tmpDir = arityTestCreateDir('tphp-arity-fp');
+
+        try {
+            mkdir($tmpDir . '/src', 0777, true);
+            file_put_contents($tmpDir . '/composer.json', (string) json_encode([
+                'autoload' => [
+                    'psr-4' => ['Demo\\' => 'src/'],
+                    'files' => ['src/helpers.php'],
+                ],
+            ]));
+
+            // Plain .php generic class using @template / @psalm-template & magic @method
+            file_put_contents($tmpDir . '/src/VendorCollection.php', <<<'PHP'
+<?php
+
+namespace Demo;
+
+/**
+ * @template TKey of array-key
+ * @template TVal
+ * @method static VendorCollection<int, TItem> make<TItem>(TItem ...$items)
+ */
+class VendorCollection
+{
+    /**
+     * @psalm-template TOut
+     * @return VendorCollection<int, TOut>
+     */
+    public static function single(mixed $item): self
+    {
+        return new self();
+    }
+}
+PHP);
+
+            file_put_contents($tmpDir . '/src/MagicFacade.php', <<<'PHP'
+<?php
+
+namespace Demo;
+
+class MagicFacade
+{
+    public static function __callStatic(string $name, array $args): mixed
+    {
+        return null;
+    }
+}
+PHP);
+
+            file_put_contents($tmpDir . '/src/NonGenericPhp.php', <<<'PHP'
+<?php
+
+namespace Demo;
+
+class NonGenericPhp
+{
+    public function ping(): void {}
+}
+PHP);
+
+            file_put_contents($tmpDir . '/src/helpers.php', <<<'PHP'
+<?php
+
+namespace Demo;
+
+/**
+ * @template T
+ * @param T $x
+ * @return T
+ */
+function phpId(mixed $x): mixed
+{
+    return $x;
+}
+
+function phpPlain(int $x): int
+{
+    return $x;
+}
+PHP);
+
+            $callerTphp = <<<'TPHP'
+<?php
+
+namespace Demo;
+
+use ArrayObject;
+use Iterator;
+use SplFixedArray;
+use WeakMap;
+
+class Caller<T> implements Iterator<int, T>
+{
+    type Pair<A, B = A> = array{0: A, 1: B};
+    import type RemoteAlias from UnknownRemote;
+
+    public function ok(
+        array<int, string> $map,
+        list<int> $nums,
+        int<1, 10> $bounded,
+        class-string<Caller<int>> $cls,
+        Closure<R>(R): R $cb,
+        Pair<int> $p1,
+        Pair<int, string> $p2,
+        RemoteAlias<int> $remote,
+        VendorCollection<string, int> $col,
+    ): void {
+        $wm = new WeakMap<object, int>();
+        $ao = new ArrayObject<string, int>();
+        $sf = new SplFixedArray<int>(3);
+        $mapped = array_map<int, string>(fn (int $n): string => (string) $n, $nums);
+        $vc = VendorCollection::make<int>(1, 2);
+        $vs = VendorCollection::single<string>('x');
+        $mg = MagicFacade::anything<int>(1);
+        $idVal = phpId<int>(42);
+        $dyn = $this->ok<int>($map, $nums, $bounded, $cls, $cb, $p1, $p2, $remote, $col);
+        $unknown = new UnresolvedClass<int>();
+        $selfOk = new self<int>();
+        $cmp = (1 < 2 && 3 > 1) || ($bounded <> ($nums));
+    }
+
+    public function bad(NonGenericPhp<int> $badParam): void
+    {
+        $x = new NonGenericPhp<string>();
+        $y = phpPlain<int>(1);
+    }
+
+    public function current(): mixed { return null; }
+    public function key(): mixed { return 0; }
+    public function next(): void {}
+    public function rewind(): void {}
+    public function valid(): bool { return false; }
+}
+TPHP;
+
+            $callerPath = $tmpDir . '/src/Caller.tphp';
+            file_put_contents($callerPath, $callerTphp);
+
+            $warnings = GenericArityChecker::check($callerTphp, $callerPath, $tmpDir);
+
+            // ONLY the 3 genuine errors inside `bad()` must be reported (zero false positives in `ok()`)
+            expect($warnings)->toHaveCount(3)
+                ->and($warnings[0]['message'])->toContain('NonGenericPhp')
+                ->and($warnings[0]['range']['start']['line'])->toBe(39)
+                ->and($warnings[1]['message'])->toContain('NonGenericPhp')
+                ->and($warnings[1]['range']['start']['line'])->toBe(41)
+                ->and($warnings[2]['message'])->toContain('phpPlain')
+                ->and($warnings[2]['range']['start']['line'])->toBe(42)
+            ;
+        } finally {
+            arityTestRemoveDir($tmpDir);
+        }
+    });
+
+    test('deduplicates PHPDoc @template and .tphp <T> on the same declaration and respects mutates <...>', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+class Box<T>
+{
+    /**
+     * @template R
+     */
+    public function map<R>((T) => R $fn): R
+    {
+        return $fn(1);
+    }
+}
+
+/**
+ * @template T
+ */
+function emptyBox<T>(): Box<T>
+{
+    return new Box<T>();
+}
+
+class Session<TState of 'guest'|'auth' = 'guest'>
+{
+    public function login(): $this mutates <'auth'>
+    {
+        return $this;
+    }
+}
+
+class PlainSession
+{
+    public function login(): $this mutates <'auth'>
+    {
+        return $this;
+    }
+}
+
+$b = emptyBox<int>();
+$res = $b->map<string>(fn (int $n): string => (string) $n);
+$tooMany = emptyBox<int, string>();
+TPHP;
+
+        $warnings = GenericArityChecker::check($tphp, 'src/Dedup.tphp');
+
+        expect($warnings)->toHaveCount(2)
+            ->and($warnings[0]['code'])->toBe('non_generic_type_arguments')
+            ->and($warnings[0]['message'])->toContain('PlainSession')
+            ->and($warnings[0]['range']['start']['line'])->toBe(31)
+            ->and($warnings[1]['code'])->toBe('invalid_type_argument_count')
+            ->and($warnings[1]['message'])->toContain('at most 1')
+            ->and($warnings[1]['range']['start']['line'])->toBe(39)
+        ;
+    });
+});
