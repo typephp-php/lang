@@ -11,7 +11,10 @@ use TypePHP\Lang\TranspileResult;
 
 /**
  * Structural Phase 1 transpiler converting .tphp source into valid PHP 8.2+ with squished PHPDocs
- * and exact 1-to-1 line preservation.
+ * (or multi-line PHPDocs in LSP mode) and exact 1-to-1 line preservation.
+ *
+ * Instantiated once per transpilation pass with flat declared properties for direct Zend Engine
+ * property-slot access, zero closure allocations, and zero reference-boxed scope parameters.
  *
  * @phpstan-type FileClassMap array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}>
  *
@@ -35,24 +38,6 @@ final class Transpiler
         \T_INTERFACE => true,
         \T_TRAIT => true,
         \T_ENUM => true,
-    ];
-
-    private const CAST_TOKENS = [
-        \T_INT_CAST => true,
-        \T_STRING_CAST => true,
-        \T_BOOL_CAST => true,
-        \T_DOUBLE_CAST => true,
-        \T_ARRAY_CAST => true,
-        \T_OBJECT_CAST => true,
-        \T_UNSET_CAST => true,
-    ];
-
-    private const CONTROL_PAREN_TOKENS = [
-        \T_IF => true,
-        \T_ELSEIF => true,
-        \T_WHILE => true,
-        \T_FOR => true,
-        \T_FOREACH => true,
     ];
 
     private const DISALLOWED_LOCAL_TYPE_STARTERS = [
@@ -128,6 +113,100 @@ final class Transpiler
         \T_STATIC => true,
     ];
 
+    private const CAST_TOKENS = [
+        \T_INT_CAST => true,
+        \T_STRING_CAST => true,
+        \T_BOOL_CAST => true,
+        \T_DOUBLE_CAST => true,
+        \T_ARRAY_CAST => true,
+        \T_OBJECT_CAST => true,
+        \T_UNSET_CAST => true,
+    ];
+
+    private const CONTROL_PAREN_TOKENS = [
+        \T_IF => true,
+        \T_ELSEIF => true,
+        \T_WHILE => true,
+        \T_FOR => true,
+        \T_FOREACH => true,
+    ];
+
+    private readonly string $source;
+
+    private readonly string $nl;
+
+    /**
+     * @var list<TranspileError>
+     */
+    private array $diagnostics = [];
+
+    private string $namespace = '';
+
+    /**
+     * @var array<string, string>
+     */
+    private array $useImports = [];
+
+    /**
+     * @var FileClassMap
+     */
+    private array $fileClasses;
+
+    /**
+     * @var 'file'|'classlike'|'callable'|'hook'
+     */
+    private string $scopeKind = 'file';
+
+    /**
+     * @var array<string, true>
+     */
+    private array $templates = [];
+
+    /**
+     * @var array<string, string>
+     */
+    private array $aliasNativeTypes = [];
+
+    /**
+     * @var list<string|DocblockTag>
+     */
+    private array $headerTags = [];
+
+    /**
+     * @var array<string, true>
+     */
+    private array $inheritedGenericArgTypes = [];
+
+    /**
+     * @var list<string>
+     */
+    private array $classParents = [];
+
+    /**
+     * @var array<string, list<bool>>
+     */
+    private array $classMethodMap = [];
+
+    /**
+     * @var array<string, 'untyped'|'mixed'>
+     */
+    private array $classPropMap = [];
+
+    private bool $hasThisScope = false;
+
+    private function __construct(
+        private readonly TokenStream $stream,
+        private readonly PatchSet $patches,
+        private readonly bool $tolerant,
+        private readonly bool $lspMode,
+    ) {
+        $this->source = $stream->source();
+        $this->nl = str_contains($this->source, "\r\n") ? "\r\n" : "\n";
+        $this->fileClasses = self::mayContainClassLike($this->source)
+            ? HierarchySymbolScanner::extractClassesFromStream($stream)
+            : [];
+    }
+
     public static function transpile(string $source, string $filePath = ''): string
     {
         if ($source === '') {
@@ -139,38 +218,11 @@ final class Transpiler
 
         StrictTypesEnforcer::process($stream, $patches);
 
-        /** @var list<string|DocblockTag> $fileHeaderTags */
-        $fileHeaderTags = [];
-        $namespace = '';
-        /** @var array<string, string> $useImports */
-        $useImports = [];
-        /** @var array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses */
-        $fileClasses = HierarchySymbolScanner::extractClassesFromStream($stream);
-
-        self::scanBlock(
-            stream: $stream,
-            patches: $patches,
-            scopeKind: 'file',
-            templates: [],
-            aliasNativeTypes: [],
-            enclosingHeaderTags: $fileHeaderTags,
-            stopAtCloseBrace: false,
-            namespace: $namespace,
-            useImports: $useImports,
-            fileClasses: $fileClasses,
-        );
+        $transpiler = new self($stream, $patches, tolerant: false, lspMode: false);
+        $transpiler->scanBlock(stopAtCloseBrace: false);
 
         return $patches->apply($source);
     }
-
-    /**
-     * Active diagnostic collector during tolerant transpilation (`null` in strict mode).
-     *
-     * @var list<TranspileError>|null
-     */
-    private static ?array $activeDiagnostics = null;
-
-    private static bool $lspMode = false;
 
     public static function transpileWithMap(
         string $source,
@@ -184,93 +236,40 @@ final class Transpiler
 
         $stream = TokenStream::fromSource($source, $filePath);
         $patches = new PatchSet();
-        $prevDiagnostics = self::$activeDiagnostics;
-        $prevLspMode = self::$lspMode;
-        self::$activeDiagnostics = $tolerant ? [] : null;
-        self::$lspMode = $lspMode;
+        $transpiler = new self($stream, $patches, $tolerant, $lspMode);
 
-        try {
-            if ($tolerant) {
-                $strictPatchCp = $patches->checkpoint();
+        if ($tolerant) {
+            $strictPatchCp = $patches->checkpoint();
 
-                try {
-                    StrictTypesEnforcer::process($stream, $patches);
-                } catch (TranspileError $e) {
-                    $patches->rollback($strictPatchCp);
-                    self::$activeDiagnostics[] = $e;
-                }
-            } else {
+            try {
                 StrictTypesEnforcer::process($stream, $patches);
+            } catch (TranspileError $e) {
+                $patches->rollback($strictPatchCp);
+                $transpiler->diagnostics[] = $e;
             }
-
-            /** @var list<string|DocblockTag> $fileHeaderTags */
-            $fileHeaderTags = [];
-            $namespace = '';
-            /** @var array<string, string> $useImports */
-            $useImports = [];
-            /** @var FileClassMap $fileClasses */
-            $fileClasses = HierarchySymbolScanner::extractClassesFromStream($stream);
-
-            self::scanBlock(
-                stream: $stream,
-                patches: $patches,
-                scopeKind: 'file',
-                templates: [],
-                aliasNativeTypes: [],
-                enclosingHeaderTags: $fileHeaderTags,
-                stopAtCloseBrace: false,
-                namespace: $namespace,
-                useImports: $useImports,
-                fileClasses: $fileClasses,
-            );
-
-            $applied = $patches->applyWithSegments($source);
-            $sourceMap = SourceMap::fromSegments($source, $applied['code'], $applied['segments'], $applied['relocations']);
-
-            return new TranspileResult(
-                code: $applied['code'],
-                sourceMap: $sourceMap,
-                diagnostics: self::$activeDiagnostics ?? [],
-            );
-        } finally {
-            self::$activeDiagnostics = $prevDiagnostics;
-            self::$lspMode = $prevLspMode;
+        } else {
+            StrictTypesEnforcer::process($stream, $patches);
         }
+
+        $transpiler->scanBlock(stopAtCloseBrace: false);
+
+        $applied = $patches->applyWithSegments($source);
+        $sourceMap = SourceMap::fromSegments($source, $applied['code'], $applied['segments'], $applied['relocations']);
+
+        return new TranspileResult(
+            code: $applied['code'],
+            sourceMap: $sourceMap,
+            diagnostics: $transpiler->diagnostics,
+        );
     }
 
     /**
-     * Scans statements and declarations within a file/namespace, classlike, or callable body.
-     *
-     * @param 'file'|'classlike'|'callable'|'hook' $scopeKind
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
-     * @param list<string|DocblockTag> $enclosingHeaderTags
-     * @param array<string, true> $inheritedGenericArgTypes
-     * @param array<string, string> $useImports
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses
-     * @param list<string> $classParents
-     * @param array<string, list<bool>> $classMethodMap
-     * @param array<string, 'untyped'|'mixed'> $classPropMap
-     * @param bool $hasThisScope
+     * Scans statements and declarations within a file/namespace, classlike, callable, or hook body.
      */
-    private static function scanBlock(
-        TokenStream $stream,
-        PatchSet $patches,
-        string $scopeKind,
-        array $templates,
-        array $aliasNativeTypes,
-        array &$enclosingHeaderTags,
-        bool $stopAtCloseBrace,
-        array $inheritedGenericArgTypes = [],
-        string &$namespace = '',
-        array &$useImports = [],
-        array &$fileClasses = [],
-        array $classParents = [],
-        array &$classMethodMap = [],
-        array &$classPropMap = [],
-        bool $hasThisScope = false,
-    ): void {
-        $nl = self::detectNewline($stream);
+    private function scanBlock(bool $stopAtCloseBrace): void
+    {
+        $stream = $this->stream;
+        $patches = $this->patches;
         $atStatementStart = true;
         $expectingCaseColon = false;
         $expectingControlParen = false;
@@ -301,23 +300,23 @@ final class Transpiler
                 continue;
             }
 
-            if ($scopeKind === 'file' && $tok->id === \T_NAMESPACE) {
+            if ($this->scopeKind === 'file' && $tok->id === \T_NAMESPACE) {
                 $parsedNs = HierarchySymbolScanner::tryConsumeNamespaceDeclaration($stream);
                 if ($parsedNs !== null) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
-                    $namespace = $parsedNs;
-                    $useImports = [];
+                    $this->namespace = $parsedNs;
+                    $this->useImports = [];
                     $atStatementStart = true;
 
                     continue;
                 }
             }
 
-            if ($scopeKind === 'file' && $tok->id === \T_USE) {
+            if ($this->scopeKind === 'file' && $tok->id === \T_USE) {
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
-                HierarchySymbolScanner::consumeFileUseImports($stream, $useImports);
+                HierarchySymbolScanner::consumeFileUseImports($stream, $this->useImports);
                 $atStatementStart = true;
 
                 continue;
@@ -329,7 +328,7 @@ final class Transpiler
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
                 $stream->advance();
-                self::scanBlock($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, true, $inheritedGenericArgTypes, $namespace, $useImports, $fileClasses, $classParents, $classMethodMap, $classPropMap, $hasThisScope);
+                $this->scanBlock(stopAtCloseBrace: true);
                 $atStatementStart = true;
 
                 continue;
@@ -423,26 +422,26 @@ final class Transpiler
             }
 
             $stmtStartIdx = $stream->index();
-            $stmtStreamCp = self::$activeDiagnostics !== null ? $stream->checkpoint() : null;
-            $stmtPatchCp = self::$activeDiagnostics !== null ? $patches->checkpoint() : null;
+            $stmtStreamCp = $this->tolerant ? $stream->checkpoint() : null;
+            $stmtPatchCp = $this->tolerant ? $patches->checkpoint() : null;
 
             try {
                 // Check `type Name = ...;` or `import type ...;` at statement start
                 if ($atStatementStart && $tok->id === \T_STRING) {
                     $lower = strtolower($tok->text);
-                    if ($lower === 'type' && self::isTypeAliasDeclarationStart($stream)) {
+                    if ($lower === 'type' && $this->isTypeAliasDeclarationStart()) {
                         $pendingAttrStartIdx = null;
                         $pendingAttrStartOffset = null;
-                        self::processTypeAlias($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl);
+                        $this->processTypeAlias();
                         $atStatementStart = true;
 
                         continue;
                     }
 
-                    if ($lower === 'import' && self::isImportTypeStart($stream)) {
+                    if ($lower === 'import' && $this->isImportTypeStart()) {
                         $pendingAttrStartIdx = null;
                         $pendingAttrStartOffset = null;
-                        self::processImportType($stream, $patches, $scopeKind, $aliasNativeTypes, $enclosingHeaderTags, $nl);
+                        $this->processImportType();
                         $atStatementStart = true;
 
                         continue;
@@ -450,10 +449,10 @@ final class Transpiler
                 }
 
                 // Inside class/trait/enum body: check `use TraitName<...>;` (not closure `use`)
-                if ($atStatementStart && $scopeKind === 'classlike' && $tok->id === \T_USE) {
+                if ($atStatementStart && $this->scopeKind === 'classlike' && $tok->id === \T_USE) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
-                    self::processTraitUse($stream, $patches, $templates, $aliasNativeTypes, $nl, $inheritedGenericArgTypes, $namespace, $useImports, $classParents);
+                    $this->processTraitUse();
                     $atStatementStart = true;
 
                     continue;
@@ -468,7 +467,7 @@ final class Transpiler
                     ) {
                         $pendingAttrStartIdx = null;
                         $pendingAttrStartOffset = null;
-                        self::processAnonymousClass($stream, $patches, $templates, $aliasNativeTypes, $nl, $namespace, $useImports, $fileClasses);
+                        $this->processAnonymousClass();
                         $atStatementStart = false;
 
                         continue;
@@ -478,22 +477,13 @@ final class Transpiler
                 // Generic arrow function shorthand without `fn`: `<T>(T $x): T => $x`
                 if (
                     $tok->text === '<'
-                    && self::canStartShorthandGenericArrow($stream, $pendingAttrStartIdx ?? $stream->index())
-                    && self::tryProcessShorthandGenericArrow(
-                        $stream,
-                        $patches,
-                        $templates,
-                        $aliasNativeTypes,
-                        $enclosingHeaderTags,
-                        $nl,
+                    && $this->canStartShorthandGenericArrow($pendingAttrStartIdx ?? $stream->index())
+                    && $this->tryProcessShorthandGenericArrow(
                         null,
                         null,
                         $pendingAttrStartIdx,
                         $pendingAttrStartOffset,
-                        $hasThisScope,
-                        $namespace,
-                        $useImports,
-                        $fileClasses,
+                        $this->hasThisScope,
                     )
                 ) {
                     $pendingAttrStartIdx = null;
@@ -506,30 +496,21 @@ final class Transpiler
                 // `static <T>(T $x): T => $x`
                 if (
                     $tok->id === \T_STATIC
-                    && ! self::startsHyphenatedType($stream)
+                    && ! $this->startsHyphenatedType()
                     && $stream->peekSignificant(1)?->text === '<'
-                    && self::canStartShorthandGenericArrow($stream, $pendingAttrStartIdx ?? $stream->index())
+                    && $this->canStartShorthandGenericArrow($pendingAttrStartIdx ?? $stream->index())
                 ) {
                     $staticTok = $tok;
                     $staticIdx = $stream->index();
                     $cp = $stream->checkpoint();
                     $stream->advance(); // `static`
                     $stream->skipTrivia();
-                    if (self::tryProcessShorthandGenericArrow(
-                        $stream,
-                        $patches,
-                        $templates,
-                        $aliasNativeTypes,
-                        $enclosingHeaderTags,
-                        $nl,
+                    if ($this->tryProcessShorthandGenericArrow(
                         $staticTok,
                         $staticIdx,
                         $pendingAttrStartIdx,
                         $pendingAttrStartOffset,
                         false,
-                        $namespace,
-                        $useImports,
-                        $fileClasses,
                     )) {
                         $pendingAttrStartIdx = null;
                         $pendingAttrStartOffset = null;
@@ -542,7 +523,7 @@ final class Transpiler
 
                 // Check declaration starting with modifiers, classlike, function, const, or fn
                 if (
-                    ! self::startsHyphenatedType($stream)
+                    ! $this->startsHyphenatedType()
                     && (self::isModifierToken($tok) || isset(self::CLASSLIKE_TOKENS[$tok->id]) || $tok->id === \T_FUNCTION || $tok->id === \T_FN || $tok->id === \T_CONST)
                 ) {
                     $attrIdx = $pendingAttrStartIdx;
@@ -550,7 +531,7 @@ final class Transpiler
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
 
-                    if (self::tryProcessDeclaration($stream, $patches, $scopeKind, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $attrIdx, $attrOffset, $inheritedGenericArgTypes, $namespace, $useImports, $fileClasses, $classParents, $classMethodMap, $classPropMap, $hasThisScope)) {
+                    if ($this->tryProcessDeclaration($attrIdx, $attrOffset)) {
                         $atStatementStart = true;
 
                         continue;
@@ -560,9 +541,9 @@ final class Transpiler
                 // Statement-level `$b = new Box<int>(1);` -> `/** @var Box<int> $b */ $b = new Box(1);`
                 if (
                     $atStatementStart
-                    && $scopeKind !== 'classlike'
+                    && $this->scopeKind !== 'classlike'
                     && $tok->id === \T_VARIABLE
-                    && self::tryProcessStatementVarNew($stream, $patches, $templates, $aliasNativeTypes, $nl)
+                    && $this->tryProcessStatementVarNew()
                 ) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
@@ -574,8 +555,8 @@ final class Transpiler
                 // Statement-level typed local declaration (`positive-int $x = 1;`, `Box<Dog> $b = emptyBox<Dog>();`)
                 if (
                     $atStatementStart
-                    && $scopeKind !== 'classlike'
-                    && self::tryProcessTypedLocal($stream, $patches, $templates, $aliasNativeTypes, $nl)
+                    && $this->scopeKind !== 'classlike'
+                    && $this->tryProcessTypedLocal()
                 ) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
@@ -585,7 +566,7 @@ final class Transpiler
                 }
 
                 // Expression-level `new Box<T>(...)`, call-site `fn<T>(...)`, `$obj->m<T>(...)`, `Cls::m<T>(...)`, `$fn<T>(...)`, and turbofish rejection
-                if (self::tryProcessExpressionToken($stream, $patches, $templates, $aliasNativeTypes, $nl, $hasThisScope)) {
+                if ($this->tryProcessExpressionToken()) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
                     $atStatementStart = false;
@@ -593,18 +574,18 @@ final class Transpiler
                     continue;
                 }
             } catch (TranspileError $e) {
-                if (self::$activeDiagnostics === null || $stmtStreamCp === null || $stmtPatchCp === null) {
+                if (! $this->tolerant || $stmtStreamCp === null || $stmtPatchCp === null) {
                     throw $e;
                 }
 
                 $patches->rollback($stmtPatchCp);
-                self::$activeDiagnostics[] = $e;
+                $this->diagnostics[] = $e;
                 $stream->rollback($stmtStreamCp);
-                self::recoverFromError($stream, $stmtStartIdx);
-                $pendingAttrStartIdx = null;
-                $pendingAttrStartOffset = null;
+                $this->recoverFromError($stmtStartIdx);
                 $expectingControlParen = false;
                 $controlParenDepth = 0;
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
                 $atStatementStart = true;
 
                 continue;
@@ -618,27 +599,12 @@ final class Transpiler
     }
 
     /**
-     * Scans the expression body of an arrow function (`=> expr`) using the arrow function's
-     * template and alias scopes, stopping before any unmatched `,`, `;`, `)`, `]`, or `}`.
-     *
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
-     * @param list<string|DocblockTag> $enclosingHeaderTags
-     * @param array<string, string> $useImports
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses
+     * Scans the expression body of an arrow function (`=> expr`) using active template and alias scopes,
+     * stopping before any unmatched `,`, `;`, `)`, `]`, or `}`.
      */
-    private static function scanArrowBody(
-        TokenStream $stream,
-        PatchSet $patches,
-        array $templates,
-        array $aliasNativeTypes,
-        array &$enclosingHeaderTags,
-        string $nl,
-        bool $hasThisScope = false,
-        string $namespace = '',
-        array $useImports = [],
-        array &$fileClasses = [],
-    ): void {
+    private function scanArrowBody(): void
+    {
+        $stream = $this->stream;
         $stream->skipTrivia();
         if ($stream->currentId() !== \T_DOUBLE_ARROW) {
             return;
@@ -722,7 +688,15 @@ final class Transpiler
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
                 $stream->advance();
-                self::scanBlock($stream, $patches, 'callable', $templates, $aliasNativeTypes, $enclosingHeaderTags, true, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses, hasThisScope: $hasThisScope);
+
+                $prevScope = $this->scopeKind;
+                $this->scopeKind = 'callable';
+
+                try {
+                    $this->scanBlock(stopAtCloseBrace: true);
+                } finally {
+                    $this->scopeKind = $prevScope;
+                }
 
                 continue;
             }
@@ -735,7 +709,7 @@ final class Transpiler
                 ) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
-                    self::processAnonymousClass($stream, $patches, $templates, $aliasNativeTypes, $nl, $namespace, $useImports, $fileClasses);
+                    $this->processAnonymousClass();
 
                     continue;
                 }
@@ -743,22 +717,13 @@ final class Transpiler
 
             if (
                 $tok->text === '<'
-                && self::canStartShorthandGenericArrow($stream, $pendingAttrStartIdx ?? $stream->index())
-                && self::tryProcessShorthandGenericArrow(
-                    $stream,
-                    $patches,
-                    $templates,
-                    $aliasNativeTypes,
-                    $enclosingHeaderTags,
-                    $nl,
+                && $this->canStartShorthandGenericArrow($pendingAttrStartIdx ?? $stream->index())
+                && $this->tryProcessShorthandGenericArrow(
                     null,
                     null,
                     $pendingAttrStartIdx,
                     $pendingAttrStartOffset,
-                    $hasThisScope,
-                    $namespace,
-                    $useImports,
-                    $fileClasses,
+                    $this->hasThisScope,
                 )
             ) {
                 $pendingAttrStartIdx = null;
@@ -769,30 +734,21 @@ final class Transpiler
 
             if (
                 $tok->id === \T_STATIC
-                && ! self::startsHyphenatedType($stream)
+                && ! $this->startsHyphenatedType()
                 && $stream->peekSignificant(1)?->text === '<'
-                && self::canStartShorthandGenericArrow($stream, $pendingAttrStartIdx ?? $stream->index())
+                && $this->canStartShorthandGenericArrow($pendingAttrStartIdx ?? $stream->index())
             ) {
                 $staticTok = $tok;
                 $staticIdx = $stream->index();
                 $cp = $stream->checkpoint();
                 $stream->advance();
                 $stream->skipTrivia();
-                if (self::tryProcessShorthandGenericArrow(
-                    $stream,
-                    $patches,
-                    $templates,
-                    $aliasNativeTypes,
-                    $enclosingHeaderTags,
-                    $nl,
+                if ($this->tryProcessShorthandGenericArrow(
                     $staticTok,
                     $staticIdx,
                     $pendingAttrStartIdx,
                     $pendingAttrStartOffset,
                     false,
-                    $namespace,
-                    $useImports,
-                    $fileClasses,
                 )) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
@@ -802,17 +758,25 @@ final class Transpiler
                 $stream->rollback($cp);
             }
 
-            if (($tok->id === \T_FUNCTION || $tok->id === \T_FN || $tok->id === \T_STATIC) && ! self::startsHyphenatedType($stream)) {
+            if (($tok->id === \T_FUNCTION || $tok->id === \T_FN || $tok->id === \T_STATIC) && ! $this->startsHyphenatedType()) {
                 $attrIdx = $pendingAttrStartIdx;
                 $attrOffset = $pendingAttrStartOffset;
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
-                if (self::tryProcessDeclaration($stream, $patches, 'callable', $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $attrIdx, $attrOffset, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses, hasThisScope: $hasThisScope)) {
-                    continue;
+
+                $prevScope = $this->scopeKind;
+                $this->scopeKind = 'callable';
+
+                try {
+                    if ($this->tryProcessDeclaration($attrIdx, $attrOffset)) {
+                        continue;
+                    }
+                } finally {
+                    $this->scopeKind = $prevScope;
                 }
             }
 
-            if (self::tryProcessExpressionToken($stream, $patches, $templates, $aliasNativeTypes, $nl, $hasThisScope)) {
+            if ($this->tryProcessExpressionToken()) {
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
 
@@ -827,38 +791,12 @@ final class Transpiler
 
     /**
      * Dispatches modifiers + classlike / function / fn / property / const declarations.
-     *
-     * @param 'file'|'classlike'|'callable'|'hook' $scopeKind
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
-     * @param list<string|DocblockTag> $enclosingHeaderTags
-     * @param array<string, true> $inheritedGenericArgTypes
-     * @param array<string, string> $useImports
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses
-     * @param list<string> $classParents
-     * @param array<string, list<bool>> $classMethodMap
-     * @param array<string, 'untyped'|'mixed'> $classPropMap
-     * @param bool $hasThisScope
      */
-    private static function tryProcessDeclaration(
-        TokenStream $stream,
-        PatchSet $patches,
-        string $scopeKind,
-        array $templates,
-        array $aliasNativeTypes,
-        array &$enclosingHeaderTags,
-        string $nl,
+    private function tryProcessDeclaration(
         ?int $pendingAttrStartIdx = null,
         ?int $pendingAttrStartOffset = null,
-        array $inheritedGenericArgTypes = [],
-        string &$namespace = '',
-        array &$useImports = [],
-        array &$fileClasses = [],
-        array $classParents = [],
-        array &$classMethodMap = [],
-        array &$classPropMap = [],
-        bool $hasThisScope = false,
     ): bool {
+        $stream = $this->stream;
         $startCp = $stream->checkpoint();
         $firstTokenIdx = $stream->index();
         $firstTok = $stream->current();
@@ -867,7 +805,7 @@ final class Transpiler
         }
 
         // Ignore `::class` (e.g. `User::class`)
-        $prevSig = self::previousSignificantToken($stream, $firstTokenIdx);
+        $prevSig = $this->previousSignificantToken($firstTokenIdx);
         if ($prevSig !== null && $prevSig->id === \T_DOUBLE_COLON) {
             return false;
         }
@@ -881,7 +819,7 @@ final class Transpiler
                 break;
             }
 
-            if (self::isModifierToken($curr) && ! self::startsHyphenatedType($stream)) {
+            if (self::isModifierToken($curr) && ! $this->startsHyphenatedType()) {
                 $hasModifiers = true;
                 if ($curr->id === \T_STATIC) {
                     $isStatic = true;
@@ -912,9 +850,9 @@ final class Transpiler
         $declStartOffset = $pendingAttrStartOffset ?? $firstTok->pos;
 
         // 1. Class / Interface / Trait / Enum
-        if (isset(self::CLASSLIKE_TOKENS[$targetTok->id]) && ! self::startsHyphenatedType($stream)) {
+        if (isset(self::CLASSLIKE_TOKENS[$targetTok->id]) && ! $this->startsHyphenatedType()) {
             $existingDoc = $stream->findPrecedingDocblock($docSearchIdx);
-            self::processClassLike($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $nl, $namespace, $useImports, $fileClasses);
+            $this->processClassLike($declStartOffset, $existingDoc);
 
             return true;
         }
@@ -927,24 +865,13 @@ final class Transpiler
             $isClosure = $afterAmp !== null && ($afterAmp->text === '(' || self::isGenericOpenToken($afterAmp));
 
             if ($isClosure) {
-                self::processClosure($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $nl, $isStatic ? false : $hasThisScope, $namespace, $useImports, $fileClasses);
+                $this->processClosure($declStartOffset, $existingDoc, $isStatic);
             } else {
-                self::processFunctionOrMethod(
-                    $stream,
-                    $patches,
+                $this->processFunctionOrMethod(
                     $declStartOffset,
                     $existingDoc,
-                    $scopeKind === 'classlike',
+                    $this->scopeKind === 'classlike',
                     $isStatic,
-                    $templates,
-                    $aliasNativeTypes,
-                    $nl,
-                    $inheritedGenericArgTypes,
-                    $classParents,
-                    $fileClasses,
-                    $classMethodMap,
-                    $namespace,
-                    $useImports,
                 );
             }
 
@@ -954,7 +881,7 @@ final class Transpiler
         // 3. Arrow function (`[static] fn ... => ...`)
         if ($targetTok->id === \T_FN) {
             $existingDoc = $stream->findPrecedingDocblock($docSearchIdx);
-            self::processArrowFunction($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $enclosingHeaderTags, $nl, $isStatic ? false : $hasThisScope, $namespace, $useImports, $fileClasses);
+            $this->processArrowFunction($declStartOffset, $existingDoc, $isStatic);
 
             return true;
         }
@@ -962,16 +889,16 @@ final class Transpiler
         // 4. Class or global constant (`[modifiers] const [Type] NAME = ...`)
         if ($targetTok->id === \T_CONST) {
             $existingDoc = $stream->findPrecedingDocblock($docSearchIdx);
-            self::processConst($stream, $patches, $declStartOffset, $existingDoc, $scopeKind === 'classlike', $templates, $aliasNativeTypes, $nl);
+            $this->processConst($declStartOffset, $existingDoc, $this->scopeKind === 'classlike');
 
             return true;
         }
 
         // 5. Class property (`public|protected|private|var|readonly|static Type $prop ...`)
-        if ($hasModifiers && $scopeKind === 'classlike') {
+        if ($hasModifiers && $this->scopeKind === 'classlike') {
             if ($targetTok->id === \T_VARIABLE) {
                 // Untyped property (`public $x`)
-                $classPropMap[ltrim($targetTok->text, '$')] = 'untyped';
+                $this->classPropMap[ltrim($targetTok->text, '$')] = 'untyped';
 
                 return false;
             }
@@ -984,7 +911,7 @@ final class Transpiler
             }
 
             $existingDoc = $stream->findPrecedingDocblock($docSearchIdx);
-            if (self::tryProcessTypedProperty($stream, $patches, $declStartOffset, $existingDoc, $templates, $aliasNativeTypes, $nl, $classParents, $fileClasses, $classPropMap, $hasThisScope, $namespace, $useImports)) {
+            if ($this->tryProcessTypedProperty($declStartOffset, $existingDoc)) {
                 return true;
             }
         }
@@ -994,24 +921,9 @@ final class Transpiler
         return false;
     }
 
-    /**
-     * @param array<string, true> $outerTemplates
-     * @param array<string, string> $outerAliases
-     * @param array<string, string> $useImports
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses
-     */
-    private static function processClassLike(
-        TokenStream $stream,
-        PatchSet $patches,
-        int $declStartOffset,
-        ?PhpToken $existingDoc,
-        array $outerTemplates,
-        array $outerAliases,
-        string $nl,
-        string $namespace = '',
-        array $useImports = [],
-        array &$fileClasses = [],
-    ): void {
+    private function processClassLike(int $declStartOffset, ?PhpToken $existingDoc): void
+    {
+        $stream = $this->stream;
         $stream->advance(); // `class` / `interface` / `trait` / `enum`
         $stream->skipTrivia();
 
@@ -1019,159 +931,143 @@ final class Transpiler
         if ($nameTok === null || ! TokenStream::isIdentifierLike($nameTok)) {
             return;
         }
-        $classFqcn = $namespace !== '' ? $namespace . '\\' . $nameTok->text : $nameTok->text;
+        $classFqcn = $this->namespace !== '' ? $this->namespace . '\\' . $nameTok->text : $nameTok->text;
         $stream->advance(); // class name
 
-        /** @var list<string|DocblockTag> $headerTags */
-        $headerTags = [];
-        $classTemplates = $outerTemplates;
-        /** @var array<string, true> $inheritedGenericArgTypes */
-        $inheritedGenericArgTypes = [];
-        /** @var list<string> $classParents */
-        $classParents = [];
-        /** @var array<string, list<bool>> $classMethods */
-        $classMethods = [];
-        /** @var array<string, 'untyped'|'mixed'> $classProps */
-        $classProps = [];
+        $prevScopeKind = $this->scopeKind;
+        $prevTemplates = $this->templates;
+        $prevAliases = $this->aliasNativeTypes;
+        $prevHeaderTags = $this->headerTags;
+        $prevInheritedArgs = $this->inheritedGenericArgTypes;
+        $prevClassParents = $this->classParents;
+        $prevClassMethods = $this->classMethodMap;
+        $prevClassProps = $this->classPropMap;
+        $prevHasThis = $this->hasThisScope;
 
-        // Parse optional class template declarations: `<covariant T of Animal = Dog>`
-        if (self::isGenericOpenToken($stream->rawPeek())) {
-            $tpl = self::parseTemplateDeclarationList($stream, $patches, $classTemplates, $outerAliases, $nl);
-            foreach ($tpl['tags'] as $tag) {
-                $headerTags[] = $tag;
+        $this->scopeKind = 'classlike';
+        $this->headerTags = [];
+        $this->inheritedGenericArgTypes = [];
+        $this->classParents = [];
+        $this->classMethodMap = [];
+        $this->classPropMap = [];
+        $this->hasThisScope = false;
+
+        try {
+            // Parse optional class template declarations: `<covariant T of Animal = Dog>`
+            if (self::isGenericOpenToken($stream->rawPeek())) {
+                $tpl = $this->parseTemplateDeclarationList(allowVariance: true);
+                foreach ($tpl['tags'] as $tag) {
+                    $this->headerTags[] = $tag;
+                }
             }
-        }
 
-        // Parse optional backed enum `: int` / `: string`
-        $stream->skipTrivia();
-        if ($stream->currentText() === ':') {
-            $stream->advance();
+            // Parse optional backed enum `: int` / `: string`
             $stream->skipTrivia();
-            if ($stream->current() !== null) {
+            if ($stream->currentText() === ':') {
                 $stream->advance();
-            }
-        }
-
-        // Parse optional `extends` and `implements` generic lists
-        while (! $stream->eof()) {
-            $stream->skipTrivia();
-            $curr = $stream->current();
-            if ($curr === null || TokenStream::isOpenBrace($curr)) {
-                break;
-            }
-
-            if ($curr->id === \T_EXTENDS || $curr->id === \T_IMPLEMENTS) {
-                $tagKind = $curr->id === \T_EXTENDS ? '@extends' : '@implements';
-                $stream->advance();
-
-                while (! $stream->eof()) {
-                    $stream->skipTrivia();
-                    $parentTok = $stream->current();
-                    if ($parentTok === null || ! TokenStream::isNameToken($parentTok)) {
-                        break;
-                    }
-
-                    $parentName = $parentTok->text;
-                    $classParents[] = HierarchySymbolScanner::resolveName($parentName, $namespace, $useImports);
+                $stream->skipTrivia();
+                if ($stream->current() !== null) {
                     $stream->advance();
+                }
+            }
 
-                    if (self::isGenericOpenToken($stream->rawPeek())) {
-                        $genStart = $stream->currentOffset();
-                        $gen = TypeParser::parseGenericArgumentList($stream, $classTemplates, $outerAliases, allowVariance: false);
-                        self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
-                        $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
-                        $tagPrefix = $tagKind . ' ' . $parentName;
-                        $headerTags[] = new DocblockTag($tagPrefix . $argsSpan, [[
-                            'srcStart' => $genStart,
-                            'srcEnd' => $gen['endOffset'],
-                            'tagRelStart' => \strlen($tagPrefix),
-                            'tagRelEnd' => \strlen($tagPrefix) + \strlen($argsSpan),
-                        ]]);
-                        self::recordInheritedGenericArgTypes($gen['phpDocArgs'], $inheritedGenericArgTypes);
-                    }
-
-                    $stream->skipTrivia();
-                    if ($stream->currentText() === ',') {
-                        $stream->advance();
-
-                        continue;
-                    }
-
+            // Parse optional `extends` and `implements` generic lists
+            while (! $stream->eof()) {
+                $stream->skipTrivia();
+                $curr = $stream->current();
+                if ($curr === null || TokenStream::isOpenBrace($curr)) {
                     break;
                 }
 
-                continue;
+                if ($curr->id === \T_EXTENDS || $curr->id === \T_IMPLEMENTS) {
+                    $tagKind = $curr->id === \T_EXTENDS ? '@extends' : '@implements';
+                    $stream->advance();
+
+                    while (! $stream->eof()) {
+                        $stream->skipTrivia();
+                        $parentTok = $stream->current();
+                        if ($parentTok === null || ! TokenStream::isNameToken($parentTok)) {
+                            break;
+                        }
+
+                        $parentName = $parentTok->text;
+                        $this->classParents[] = HierarchySymbolScanner::resolveName($parentName, $this->namespace, $this->useImports);
+                        $stream->advance();
+
+                        if (self::isGenericOpenToken($stream->rawPeek())) {
+                            $genStart = $stream->currentOffset();
+                            $gen = TypeParser::parseGenericArgumentList($stream, $this->templates, $prevAliases, allowVariance: false);
+                            $this->replacePreservingLines($genStart, $gen['endOffset'], '');
+                            $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
+                            $tagPrefix = $tagKind . ' ' . $parentName;
+                            $this->headerTags[] = new DocblockTag($tagPrefix . $argsSpan, [[
+                                'srcStart' => $genStart,
+                                'srcEnd' => $gen['endOffset'],
+                                'tagRelStart' => \strlen($tagPrefix),
+                                'tagRelEnd' => \strlen($tagPrefix) + \strlen($argsSpan),
+                            ]]);
+                            $this->recordInheritedGenericArgTypes($gen['phpDocArgs']);
+                        }
+
+                        $stream->skipTrivia();
+                        if ($stream->currentText() === ',') {
+                            $stream->advance();
+
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                    continue;
+                }
+
+                break;
             }
 
-            break;
+            // Pre-scan direct `type` / `import type` aliases inside the class body so forward-referenced
+            // methods/properties still know their lowered native types
+            $stream->skipTrivia();
+            $openBrace = $stream->current();
+            if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
+                $bodyCp = $stream->checkpoint();
+                $this->aliasNativeTypes = $this->prescanScopeAliasNatives($this->templates, $prevAliases);
+                $stream->rollback($bodyCp);
+
+                $stream->advance(); // consume `{`
+                $this->scanBlock(stopAtCloseBrace: true);
+            }
+
+            $lowerFqcn = strtolower($classFqcn);
+            $existingMeta = $this->fileClasses[$lowerFqcn] ?? null;
+            $mergedProps = $existingMeta !== null
+                ? [...$existingMeta['invariantProps'], ...$this->classPropMap]
+                : $this->classPropMap;
+
+            $this->fileClasses[$lowerFqcn] = [
+                'parents' => $this->classParents,
+                'methods' => $this->classMethodMap,
+                'invariantProps' => $mergedProps,
+                'inheritedGenericArgs' => $this->inheritedGenericArgTypes,
+            ];
+
+            $this->addDocblock($declStartOffset, $existingDoc, $this->headerTags);
+        } finally {
+            $this->scopeKind = $prevScopeKind;
+            $this->templates = $prevTemplates;
+            $this->aliasNativeTypes = $prevAliases;
+            $this->headerTags = $prevHeaderTags;
+            $this->inheritedGenericArgTypes = $prevInheritedArgs;
+            $this->classParents = $prevClassParents;
+            $this->classMethodMap = $prevClassMethods;
+            $this->classPropMap = $prevClassProps;
+            $this->hasThisScope = $prevHasThis;
         }
-
-        // Pre-scan direct `type` / `import type` aliases inside the class body so forward-referenced
-        // methods/properties still know their lowered native types
-        $classAliasNatives = $outerAliases;
-        $stream->skipTrivia();
-        $openBrace = $stream->current();
-        if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
-            $bodyCp = $stream->checkpoint();
-            $classAliasNatives = self::prescanScopeAliasNatives($stream, $classTemplates, $classAliasNatives);
-            $stream->rollback($bodyCp);
-
-            $stream->advance(); // consume `{`
-            self::scanBlock(
-                stream: $stream,
-                patches: $patches,
-                scopeKind: 'classlike',
-                templates: $classTemplates,
-                aliasNativeTypes: $classAliasNatives,
-                enclosingHeaderTags: $headerTags,
-                stopAtCloseBrace: true,
-                inheritedGenericArgTypes: $inheritedGenericArgTypes,
-                namespace: $namespace,
-                useImports: $useImports,
-                fileClasses: $fileClasses,
-                classParents: $classParents,
-                classMethodMap: $classMethods,
-                classPropMap: $classProps,
-                hasThisScope: false,
-            );
-        }
-
-        $lowerFqcn = strtolower($classFqcn);
-        $existingMeta = $fileClasses[$lowerFqcn] ?? null;
-        $mergedProps = $existingMeta !== null
-            ? [...$existingMeta['invariantProps'], ...$classProps]
-            : $classProps;
-
-        $fileClasses[$lowerFqcn] = [
-            'parents' => $classParents,
-            'methods' => $classMethods,
-            'invariantProps' => $mergedProps,
-            'inheritedGenericArgs' => $inheritedGenericArgTypes,
-        ];
-
-        self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, $headerTags, $nl);
     }
 
-    /**
-     * @param array<string, true> $outerTemplates
-     * @param array<string, string> $outerAliases
-     */
-    /**
-     * @param array<string, true> $outerTemplates
-     * @param array<string, string> $outerAliases
-     * @param array<string, string> $useImports
-     * @param FileClassMap $fileClasses
-     */
-    private static function processAnonymousClass(
-        TokenStream $stream,
-        PatchSet $patches,
-        array $outerTemplates,
-        array $outerAliases,
-        string $nl,
-        string $namespace = '',
-        array $useImports = [],
-        array &$fileClasses = [],
-    ): void {
+    private function processAnonymousClass(): void
+    {
+        $stream = $this->stream;
         $newTok = $stream->current();
         if ($newTok === null) {
             return;
@@ -1198,110 +1094,103 @@ final class Transpiler
             $stream->skipBalanced('(', ')');
         }
 
-        /** @var list<string|DocblockTag> $headerTags */
-        $headerTags = [];
-        /** @var array<string, true> $inheritedGenericArgTypes */
-        $inheritedGenericArgTypes = [];
-        /** @var list<string> $classParents */
-        $classParents = [];
+        $prevScopeKind = $this->scopeKind;
+        $prevAliases = $this->aliasNativeTypes;
+        $prevHeaderTags = $this->headerTags;
+        $prevInheritedArgs = $this->inheritedGenericArgTypes;
+        $prevClassParents = $this->classParents;
+        $prevClassMethods = $this->classMethodMap;
+        $prevClassProps = $this->classPropMap;
+        $prevHasThis = $this->hasThisScope;
 
-        while (! $stream->eof()) {
-            $stream->skipTrivia();
-            $curr = $stream->current();
-            if ($curr === null || TokenStream::isOpenBrace($curr)) {
-                break;
-            }
+        $this->scopeKind = 'classlike';
+        $this->headerTags = [];
+        $this->inheritedGenericArgTypes = [];
+        $this->classParents = [];
+        $this->classMethodMap = [];
+        $this->classPropMap = [];
+        $this->hasThisScope = false;
 
-            if ($curr->id === \T_EXTENDS || $curr->id === \T_IMPLEMENTS) {
-                $tagKind = $curr->id === \T_EXTENDS ? '@extends' : '@implements';
-                $stream->advance();
-
-                while (! $stream->eof()) {
-                    $stream->skipTrivia();
-                    $parentTok = $stream->current();
-                    if ($parentTok === null || ! TokenStream::isNameToken($parentTok)) {
-                        break;
-                    }
-                    $parentName = $parentTok->text;
-                    $classParents[] = HierarchySymbolScanner::resolveName($parentName, $namespace, $useImports);
-                    $stream->advance();
-
-                    if (self::isGenericOpenToken($stream->rawPeek())) {
-                        $genStart = $stream->currentOffset();
-                        $gen = TypeParser::parseGenericArgumentList($stream, $outerTemplates, $outerAliases, allowVariance: false);
-                        self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
-                        $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
-                        $tagPrefix = $tagKind . ' ' . $parentName;
-                        $headerTags[] = new DocblockTag($tagPrefix . $argsSpan, [[
-                            'srcStart' => $genStart,
-                            'srcEnd' => $gen['endOffset'],
-                            'tagRelStart' => \strlen($tagPrefix),
-                            'tagRelEnd' => \strlen($tagPrefix) + \strlen($argsSpan),
-                        ]]);
-                        self::recordInheritedGenericArgTypes($gen['phpDocArgs'], $inheritedGenericArgTypes);
-                    }
-
-                    $stream->skipTrivia();
-                    if ($stream->currentText() === ',') {
-                        $stream->advance();
-
-                        continue;
-                    }
-
+        try {
+            while (! $stream->eof()) {
+                $stream->skipTrivia();
+                $curr = $stream->current();
+                if ($curr === null || TokenStream::isOpenBrace($curr)) {
                     break;
                 }
 
-                continue;
+                if ($curr->id === \T_EXTENDS || $curr->id === \T_IMPLEMENTS) {
+                    $tagKind = $curr->id === \T_EXTENDS ? '@extends' : '@implements';
+                    $stream->advance();
+
+                    while (! $stream->eof()) {
+                        $stream->skipTrivia();
+                        $parentTok = $stream->current();
+                        if ($parentTok === null || ! TokenStream::isNameToken($parentTok)) {
+                            break;
+                        }
+                        $parentName = $parentTok->text;
+                        $this->classParents[] = HierarchySymbolScanner::resolveName($parentName, $this->namespace, $this->useImports);
+                        $stream->advance();
+
+                        if (self::isGenericOpenToken($stream->rawPeek())) {
+                            $genStart = $stream->currentOffset();
+                            $gen = TypeParser::parseGenericArgumentList($stream, $this->templates, $prevAliases, allowVariance: false);
+                            $this->replacePreservingLines($genStart, $gen['endOffset'], '');
+                            $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
+                            $tagPrefix = $tagKind . ' ' . $parentName;
+                            $this->headerTags[] = new DocblockTag($tagPrefix . $argsSpan, [[
+                                'srcStart' => $genStart,
+                                'srcEnd' => $gen['endOffset'],
+                                'tagRelStart' => \strlen($tagPrefix),
+                                'tagRelEnd' => \strlen($tagPrefix) + \strlen($argsSpan),
+                            ]]);
+                            $this->recordInheritedGenericArgTypes($gen['phpDocArgs']);
+                        }
+
+                        $stream->skipTrivia();
+                        if ($stream->currentText() === ',') {
+                            $stream->advance();
+
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                    continue;
+                }
+
+                break;
             }
 
-            break;
+            $stream->skipTrivia();
+            $openBrace = $stream->current();
+            if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
+                $bodyCp = $stream->checkpoint();
+                $this->aliasNativeTypes = $this->prescanScopeAliasNatives($this->templates, $prevAliases);
+                $stream->rollback($bodyCp);
+
+                $stream->advance(); // `{`
+                $this->scanBlock(stopAtCloseBrace: true);
+            }
+
+            $this->addDocblock($declOffset, $existingDoc, $this->headerTags);
+        } finally {
+            $this->scopeKind = $prevScopeKind;
+            $this->aliasNativeTypes = $prevAliases;
+            $this->headerTags = $prevHeaderTags;
+            $this->inheritedGenericArgTypes = $prevInheritedArgs;
+            $this->classParents = $prevClassParents;
+            $this->classMethodMap = $prevClassMethods;
+            $this->classPropMap = $prevClassProps;
+            $this->hasThisScope = $prevHasThis;
         }
-
-        $stream->skipTrivia();
-        $openBrace = $stream->current();
-        if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
-            $bodyCp = $stream->checkpoint();
-            $classAliases = self::prescanScopeAliasNatives($stream, $outerTemplates, $outerAliases);
-            $stream->rollback($bodyCp);
-
-            $stream->advance(); // `{`
-            self::scanBlock(
-                stream: $stream,
-                patches: $patches,
-                scopeKind: 'classlike',
-                templates: $outerTemplates,
-                aliasNativeTypes: $classAliases,
-                enclosingHeaderTags: $headerTags,
-                stopAtCloseBrace: true,
-                inheritedGenericArgTypes: $inheritedGenericArgTypes,
-                namespace: $namespace,
-                useImports: $useImports,
-                fileClasses: $fileClasses,
-                classParents: $classParents,
-            );
-        }
-
-        self::addDocblock($stream, $patches, $declOffset, $existingDoc, $headerTags, $nl);
     }
 
-    /**
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
-     * @param array<string, true> $inheritedGenericArgTypes
-     * @param array<string, string> $useImports
-     * @param list<string> $classParents
-     */
-    private static function processTraitUse(
-        TokenStream $stream,
-        PatchSet $patches,
-        array $templates,
-        array $aliasNativeTypes,
-        string $nl,
-        array &$inheritedGenericArgTypes,
-        string $namespace = '',
-        array $useImports = [],
-        array &$classParents = [],
-    ): void {
+    private function processTraitUse(): void
+    {
+        $stream = $this->stream;
         $useTok = $stream->current();
         if ($useTok === null) {
             return;
@@ -1311,7 +1200,7 @@ final class Transpiler
         $existingDoc = $stream->findPrecedingDocblock($useIdx);
         $stream->advance(); // `use`
 
-        /** @var list<string|DocblockTag> $useTags */
+        /** @var list<DocblockTag> $useTags */
         $useTags = [];
 
         while (! $stream->eof()) {
@@ -1322,13 +1211,13 @@ final class Transpiler
             }
 
             $traitName = $traitTok->text;
-            $classParents[] = HierarchySymbolScanner::resolveName($traitName, $namespace, $useImports);
+            $this->classParents[] = HierarchySymbolScanner::resolveName($traitName, $this->namespace, $this->useImports);
             $stream->advance();
 
             if (self::isGenericOpenToken($stream->rawPeek())) {
                 $genStart = $stream->currentOffset();
-                $gen = TypeParser::parseGenericArgumentList($stream, $templates, $aliasNativeTypes, allowVariance: false);
-                self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
+                $gen = TypeParser::parseGenericArgumentList($stream, $this->templates, $this->aliasNativeTypes, allowVariance: false);
+                $this->replacePreservingLines($genStart, $gen['endOffset'], '');
                 $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
                 $tagPrefix = '@use ' . $traitName;
                 $useTags[] = new DocblockTag($tagPrefix . $argsSpan, [[
@@ -1337,7 +1226,7 @@ final class Transpiler
                     'tagRelStart' => \strlen($tagPrefix),
                     'tagRelEnd' => \strlen($tagPrefix) + \strlen($argsSpan),
                 ]]);
-                self::recordInheritedGenericArgTypes($gen['phpDocArgs'], $inheritedGenericArgTypes);
+                $this->recordInheritedGenericArgTypes($gen['phpDocArgs']);
             }
 
             $stream->skipTrivia();
@@ -1358,35 +1247,16 @@ final class Transpiler
             $stream->advance();
         }
 
-        self::addDocblock($stream, $patches, $useTok->pos, $existingDoc, $useTags, $nl);
+        $this->addDocblock($useTok->pos, $existingDoc, $useTags);
     }
 
-    /**
-     * @param array<string, true> $outerTemplates
-     * @param array<string, string> $outerAliases
-     * @param array<string, string> $useImports
-     * @param array<string, true> $inheritedGenericArgTypes
-     * @param list<string> $classParents
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses
-     * @param array<string, list<bool>> $classMethodMap
-     */
-    private static function processFunctionOrMethod(
-        TokenStream $stream,
-        PatchSet $patches,
+    private function processFunctionOrMethod(
         int $declStartOffset,
         ?PhpToken $existingDoc,
         bool $isMethod,
         bool $isStatic,
-        array $outerTemplates,
-        array $outerAliases,
-        string $nl,
-        array $inheritedGenericArgTypes = [],
-        array $classParents = [],
-        array &$fileClasses = [],
-        array &$classMethodMap = [],
-        string $namespace = '',
-        array $useImports = [],
     ): void {
+        $stream = $this->stream;
         $stream->advance(); // `function`
         $stream->skipTrivia();
 
@@ -1402,97 +1272,103 @@ final class Transpiler
         $methodName = $nameTok->text;
         $stream->advance(); // function/method name
 
-        /** @var list<string|DocblockTag> $headerTags */
-        $headerTags = [];
-        $fnTemplates = $outerTemplates;
+        $prevScopeKind = $this->scopeKind;
+        $prevTemplates = $this->templates;
+        $prevAliases = $this->aliasNativeTypes;
+        $prevHeaderTags = $this->headerTags;
+        $prevHasThis = $this->hasThisScope;
 
-        if (self::isGenericOpenToken($stream->rawPeek())) {
-            $tpl = self::parseTemplateDeclarationList($stream, $patches, $fnTemplates, $outerAliases, $nl, allowVariance: false);
-            foreach ($tpl['tags'] as $tag) {
-                $headerTags[] = $tag;
+        $this->scopeKind = 'callable';
+        $this->headerTags = [];
+        $this->hasThisScope = $isMethod && ! $isStatic;
+
+        try {
+            if (self::isGenericOpenToken($stream->rawPeek())) {
+                $tpl = $this->parseTemplateDeclarationList(allowVariance: false);
+                foreach ($tpl['tags'] as $tag) {
+                    $this->headerTags[] = $tag;
+                }
             }
-        }
 
-        // Pre-scan aliases declared inside this function/method body so its own params/return can lower them
-        $fnAliases = self::prescanCallableBodyAliases($stream, $fnTemplates, $outerAliases);
+            // Pre-scan aliases declared inside this function/method body so its own params/return can lower them
+            $this->aliasNativeTypes = $this->prescanCallableBodyAliases($this->templates, $prevAliases);
 
-        /** @var array<int, true> $erasedParamIndices */
-        $erasedParamIndices = [];
-        $hasUnresolvedAncestor = false;
-        /** @var array<string, true> $fallbackGenericArgs */
-        $fallbackGenericArgs = $inheritedGenericArgTypes;
+            /** @var array<int, true> $erasedParamIndices */
+            $erasedParamIndices = [];
+            $hasUnresolvedAncestor = false;
+            /** @var array<string, true> $fallbackGenericArgs */
+            $fallbackGenericArgs = $this->inheritedGenericArgTypes;
 
-        if ($isMethod && strtolower($methodName) !== '__construct' && $classParents !== []) {
-            $overrideInfo = HierarchySymbolScanner::resolveMethodOverrides(
-                $classParents,
-                strtolower($methodName),
-                $fileClasses,
-            );
-            $erasedParamIndices = $overrideInfo['erasedIndices'];
-            $hasUnresolvedAncestor = $overrideInfo['hasUnresolvedAncestor'];
-            foreach ($overrideInfo['fallbackGenericArgs'] as $argName => $_) {
-                $fallbackGenericArgs[$argName] = true;
+            if ($isMethod && strtolower($methodName) !== '__construct' && $this->classParents !== []) {
+                $overrideInfo = HierarchySymbolScanner::resolveMethodOverrides(
+                    $this->classParents,
+                    strtolower($methodName),
+                    $this->fileClasses,
+                );
+                $erasedParamIndices = $overrideInfo['erasedIndices'];
+                $hasUnresolvedAncestor = $overrideInfo['hasUnresolvedAncestor'];
+                foreach ($overrideInfo['fallbackGenericArgs'] as $argName => $_) {
+                    $fallbackGenericArgs[$argName] = true;
+                }
             }
-        }
 
-        // For non-constructor methods on classes with generic `extends`/`implements`, erase specialized
-        // parameter types to `mixed` natively (+ `@param` PHPDoc) so PHP's contravariant signature check passes.
-        $paramTemplates = ($isMethod && strtolower($methodName) !== '__construct' && $hasUnresolvedAncestor && $fallbackGenericArgs !== [])
-            ? [...$fnTemplates, ...$fallbackGenericArgs]
-            : $fnTemplates;
+            /** @var list<bool> $paramMixedFlags */
+            $paramMixedFlags = [];
+            $stream->skipTrivia();
+            if ($stream->currentText() === '(') {
+                $eraseFallbackParams = $isMethod && strtolower($methodName) !== '__construct' && $hasUnresolvedAncestor && $fallbackGenericArgs !== [];
+                $savedFnTemplates = $this->templates;
+                if ($eraseFallbackParams) {
+                    $this->templates = [...$this->templates, ...$fallbackGenericArgs];
+                }
 
-        /** @var list<bool> $paramMixedFlags */
-        $paramMixedFlags = [];
-        $stream->skipTrivia();
-        if ($stream->currentText() === '(') {
-            $paramTags = self::processParameterList($stream, $patches, $paramTemplates, $fnAliases, $nl, $erasedParamIndices, $paramMixedFlags, $namespace, $useImports, $fileClasses);
-            foreach ($paramTags as $tag) {
-                $headerTags[] = $tag;
+                try {
+                    $paramTags = $this->processParameterList($erasedParamIndices, $paramMixedFlags);
+                } finally {
+                    $this->templates = $savedFnTemplates;
+                }
+
+                foreach ($paramTags as $tag) {
+                    $this->headerTags[] = $tag;
+                }
             }
-        }
 
-        if ($isMethod) {
-            $classMethodMap[strtolower($methodName)] = $paramMixedFlags;
-        }
-
-        $stream->skipTrivia();
-        if ($stream->currentText() === ':') {
-            $retTag = self::processReturnType($stream, $patches, $fnTemplates, $fnAliases, $nl);
-            if ($retTag !== null) {
-                $headerTags[] = $retTag;
+            if ($isMethod) {
+                $this->classMethodMap[strtolower($methodName)] = $paramMixedFlags;
             }
-        }
 
-        // Optional `mutates` typestate clause
-        $stream->skipTrivia();
-        $mutatesTok = $stream->current();
-        if ($mutatesTok !== null && TokenStream::isIdentifierLike($mutatesTok) && strtolower($mutatesTok->text) === 'mutates') {
-            $selfOutTag = self::processMutatesClause($stream, $patches, $isMethod && ! $isStatic, $fnTemplates, $fnAliases, $mutatesTok->line, $nl);
-            $headerTags[] = $selfOutTag;
-        }
+            $stream->skipTrivia();
+            if ($stream->currentText() === ':') {
+                $retTag = $this->processReturnType();
+                if ($retTag !== null) {
+                    $this->headerTags[] = $retTag;
+                }
+            }
 
-        $stream->skipTrivia();
-        $afterSig = $stream->current();
-        if ($afterSig !== null && TokenStream::isOpenBrace($afterSig)) {
-            $stream->advance(); // `{`
-            self::scanBlock(
-                stream: $stream,
-                patches: $patches,
-                scopeKind: 'callable',
-                templates: $fnTemplates,
-                aliasNativeTypes: $fnAliases,
-                enclosingHeaderTags: $headerTags,
-                stopAtCloseBrace: true,
-                hasThisScope: $isMethod && ! $isStatic,
-                namespace: $namespace,
-                useImports: $useImports,
-                fileClasses: $fileClasses,
-            );
-        } elseif ($afterSig !== null && $afterSig->text === ';') {
-            $stream->advance();
-        }
+            // Optional `mutates` typestate clause
+            $stream->skipTrivia();
+            $mutatesTok = $stream->current();
+            if ($mutatesTok !== null && TokenStream::isIdentifierLike($mutatesTok) && strtolower($mutatesTok->text) === 'mutates') {
+                $this->headerTags[] = $this->processMutatesClause($isMethod && ! $isStatic, $mutatesTok->line);
+            }
 
-        self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, $headerTags, $nl);
+            $stream->skipTrivia();
+            $afterSig = $stream->current();
+            if ($afterSig !== null && TokenStream::isOpenBrace($afterSig)) {
+                $stream->advance(); // `{`
+                $this->scanBlock(stopAtCloseBrace: true);
+            } elseif ($afterSig !== null && $afterSig->text === ';') {
+                $stream->advance();
+            }
+
+            $this->addDocblock($declStartOffset, $existingDoc, $this->headerTags);
+        } finally {
+            $this->scopeKind = $prevScopeKind;
+            $this->templates = $prevTemplates;
+            $this->aliasNativeTypes = $prevAliases;
+            $this->headerTags = $prevHeaderTags;
+            $this->hasThisScope = $prevHasThis;
+        }
     }
 
     /**
@@ -1500,9 +1376,8 @@ final class Transpiler
      * method parameters erase them to `mixed` natively while preserving `@param` contracts.
      *
      * @param list<string> $phpDocArgs
-     * @param array<string, true> $inheritedGenericArgTypes
      */
-    private static function recordInheritedGenericArgTypes(array $phpDocArgs, array &$inheritedGenericArgTypes): void
+    private function recordInheritedGenericArgTypes(array $phpDocArgs): void
     {
         foreach ($phpDocArgs as $arg) {
             $trimmed = ltrim($arg, "? \t");
@@ -1512,38 +1387,22 @@ final class Transpiler
                 continue;
             }
 
-            $inheritedGenericArgTypes[$baseName] = true;
+            $this->inheritedGenericArgTypes[$baseName] = true;
             $shortPos = strrpos($baseName, '\\');
             if ($shortPos !== false) {
-                $inheritedGenericArgTypes[substr($baseName, $shortPos + 1)] = true;
+                $this->inheritedGenericArgTypes[substr($baseName, $shortPos + 1)] = true;
             }
 
             [$loweredNative] = NativeTypeLowerer::lowerIdentifier($baseName);
             if ($loweredNative !== 'mixed' && ! str_contains($loweredNative, '|') && ! str_contains($loweredNative, '&')) {
-                $inheritedGenericArgTypes[$loweredNative] = true;
+                $this->inheritedGenericArgTypes[$loweredNative] = true;
             }
         }
     }
 
-    /**
-     * @param array<string, true> $outerTemplates
-     * @param array<string, string> $outerAliases
-     * @param array<string, string> $useImports
-     * @param FileClassMap $fileClasses
-     */
-    private static function processClosure(
-        TokenStream $stream,
-        PatchSet $patches,
-        int $declStartOffset,
-        ?PhpToken $existingDoc,
-        array $outerTemplates,
-        array $outerAliases,
-        string $nl,
-        bool $hasThisScope = false,
-        string $namespace = '',
-        array $useImports = [],
-        array &$fileClasses = [],
-    ): void {
+    private function processClosure(int $declStartOffset, ?PhpToken $existingDoc, bool $isStatic): void
+    {
+        $stream = $this->stream;
         $stream->advance(); // `function`
         $stream->skipTrivia();
 
@@ -1552,90 +1411,74 @@ final class Transpiler
             $stream->skipTrivia();
         }
 
-        /** @var list<string|DocblockTag> $headerTags */
-        $headerTags = [];
-        $fnTemplates = $outerTemplates;
+        $prevScopeKind = $this->scopeKind;
+        $prevTemplates = $this->templates;
+        $prevAliases = $this->aliasNativeTypes;
+        $prevHeaderTags = $this->headerTags;
+        $prevHasThis = $this->hasThisScope;
 
-        if (self::isGenericOpenToken($stream->current())) {
-            $tpl = self::parseTemplateDeclarationList($stream, $patches, $fnTemplates, $outerAliases, $nl, allowVariance: false);
-            foreach ($tpl['tags'] as $tag) {
-                $headerTags[] = $tag;
+        $this->scopeKind = 'callable';
+        $this->headerTags = [];
+        $this->hasThisScope = $isStatic ? false : $prevHasThis;
+
+        try {
+            if (self::isGenericOpenToken($stream->current())) {
+                $tpl = $this->parseTemplateDeclarationList(allowVariance: false);
+                foreach ($tpl['tags'] as $tag) {
+                    $this->headerTags[] = $tag;
+                }
             }
-        }
 
-        $fnAliases = self::prescanCallableBodyAliases($stream, $fnTemplates, $outerAliases);
+            $this->aliasNativeTypes = $this->prescanCallableBodyAliases($this->templates, $prevAliases);
 
-        $stream->skipTrivia();
-        if ($stream->currentText() === '(') {
-            foreach (self::processParameterList($stream, $patches, $fnTemplates, $fnAliases, $nl, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses) as $tag) {
-                $headerTags[] = $tag;
-            }
-        }
-
-        $stream->skipTrivia();
-        if ($stream->currentId() === \T_USE) {
-            $stream->advance();
             $stream->skipTrivia();
-            $stream->skipBalanced('(', ')');
-        }
-
-        $stream->skipTrivia();
-        if ($stream->currentText() === ':') {
-            $retTag = self::processReturnType($stream, $patches, $fnTemplates, $fnAliases, $nl);
-            if ($retTag !== null) {
-                $headerTags[] = $retTag;
+            if ($stream->currentText() === '(') {
+                foreach ($this->processParameterList() as $tag) {
+                    $this->headerTags[] = $tag;
+                }
             }
-        }
 
-        $stream->skipTrivia();
-        $mutatesTok = $stream->current();
-        if ($mutatesTok !== null && TokenStream::isIdentifierLike($mutatesTok) && strtolower($mutatesTok->text) === 'mutates') {
-            throw new TranspileError('`mutates` is only allowed on non-static instance methods', $stream->sourceFile(), $mutatesTok->line);
-        }
+            $stream->skipTrivia();
+            if ($stream->currentId() === \T_USE) {
+                $stream->advance();
+                $stream->skipTrivia();
+                $stream->skipBalanced('(', ')');
+            }
 
-        $stream->skipTrivia();
-        $openBrace = $stream->current();
-        if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
-            $stream->advance(); // `{`
-            self::scanBlock(
-                stream: $stream,
-                patches: $patches,
-                scopeKind: 'callable',
-                templates: $fnTemplates,
-                aliasNativeTypes: $fnAliases,
-                enclosingHeaderTags: $headerTags,
-                stopAtCloseBrace: true,
-                hasThisScope: $hasThisScope,
-                namespace: $namespace,
-                useImports: $useImports,
-                fileClasses: $fileClasses,
-            );
-        }
+            $stream->skipTrivia();
+            if ($stream->currentText() === ':') {
+                $retTag = $this->processReturnType();
+                if ($retTag !== null) {
+                    $this->headerTags[] = $retTag;
+                }
+            }
 
-        self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, $headerTags, $nl);
+            $stream->skipTrivia();
+            $mutatesTok = $stream->current();
+            if ($mutatesTok !== null && TokenStream::isIdentifierLike($mutatesTok) && strtolower($mutatesTok->text) === 'mutates') {
+                throw new TranspileError('`mutates` is only allowed on non-static instance methods', $stream->sourceFile(), $mutatesTok->line);
+            }
+
+            $stream->skipTrivia();
+            $openBrace = $stream->current();
+            if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
+                $stream->advance(); // `{`
+                $this->scanBlock(stopAtCloseBrace: true);
+            }
+
+            $this->addDocblock($declStartOffset, $existingDoc, $this->headerTags);
+        } finally {
+            $this->scopeKind = $prevScopeKind;
+            $this->templates = $prevTemplates;
+            $this->aliasNativeTypes = $prevAliases;
+            $this->headerTags = $prevHeaderTags;
+            $this->hasThisScope = $prevHasThis;
+        }
     }
 
-    /**
-     * @param array<string, true> $outerTemplates
-     * @param array<string, string> $outerAliases
-     * @param list<string|DocblockTag> $enclosingHeaderTags
-     * @param array<string, string> $useImports
-     * @param FileClassMap $fileClasses
-     */
-    private static function processArrowFunction(
-        TokenStream $stream,
-        PatchSet $patches,
-        int $declStartOffset,
-        ?PhpToken $existingDoc,
-        array $outerTemplates,
-        array $outerAliases,
-        array &$enclosingHeaderTags,
-        string $nl,
-        bool $hasThisScope = false,
-        string $namespace = '',
-        array $useImports = [],
-        array &$fileClasses = [],
-    ): void {
+    private function processArrowFunction(int $declStartOffset, ?PhpToken $existingDoc, bool $isStatic): void
+    {
+        $stream = $this->stream;
         $stream->advance(); // `fn`
         $stream->skipTrivia();
 
@@ -1644,69 +1487,66 @@ final class Transpiler
             $stream->skipTrivia();
         }
 
-        /** @var list<string|DocblockTag> $headerTags */
-        $headerTags = [];
-        $fnTemplates = $outerTemplates;
+        $prevTemplates = $this->templates;
+        $prevHasThis = $this->hasThisScope;
 
-        if (self::isGenericOpenToken($stream->current())) {
-            $tpl = self::parseTemplateDeclarationList($stream, $patches, $fnTemplates, $outerAliases, $nl, allowVariance: false);
-            foreach ($tpl['tags'] as $tag) {
-                $headerTags[] = $tag;
+        if ($isStatic) {
+            $this->hasThisScope = false;
+        }
+
+        try {
+            /** @var list<DocblockTag> $arrowTags */
+            $arrowTags = [];
+
+            if (self::isGenericOpenToken($stream->current())) {
+                $tpl = $this->parseTemplateDeclarationList(allowVariance: false);
+                foreach ($tpl['tags'] as $tag) {
+                    $arrowTags[] = $tag;
+                }
             }
-        }
 
-        $stream->skipTrivia();
-        if ($stream->currentText() === '(') {
-            foreach (self::processParameterList($stream, $patches, $fnTemplates, $outerAliases, $nl, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses) as $tag) {
-                $headerTags[] = $tag;
+            $stream->skipTrivia();
+            if ($stream->currentText() === '(') {
+                foreach ($this->processParameterList() as $tag) {
+                    $arrowTags[] = $tag;
+                }
             }
-        }
 
-        $stream->skipTrivia();
-        if ($stream->currentText() === ':') {
-            $retTag = self::processReturnType($stream, $patches, $fnTemplates, $outerAliases, $nl);
-            if ($retTag !== null) {
-                $headerTags[] = $retTag;
+            $stream->skipTrivia();
+            if ($stream->currentText() === ':') {
+                $retTag = $this->processReturnType();
+                if ($retTag !== null) {
+                    $arrowTags[] = $retTag;
+                }
             }
+
+            $stream->skipTrivia();
+            $mutatesTok = $stream->current();
+            if ($mutatesTok !== null && TokenStream::isIdentifierLike($mutatesTok) && strtolower($mutatesTok->text) === 'mutates') {
+                throw new TranspileError('`mutates` is only allowed on non-static instance methods', $stream->sourceFile(), $mutatesTok->line);
+            }
+
+            $this->addDocblock($declStartOffset, $existingDoc, $arrowTags);
+
+            $this->scanArrowBody();
+        } finally {
+            $this->templates = $prevTemplates;
+            $this->hasThisScope = $prevHasThis;
         }
-
-        $stream->skipTrivia();
-        $mutatesTok = $stream->current();
-        if ($mutatesTok !== null && TokenStream::isIdentifierLike($mutatesTok) && strtolower($mutatesTok->text) === 'mutates') {
-            throw new TranspileError('`mutates` is only allowed on non-static instance methods', $stream->sourceFile(), $mutatesTok->line);
-        }
-
-        self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, $headerTags, $nl);
-
-        self::scanArrowBody($stream, $patches, $fnTemplates, $outerAliases, $enclosingHeaderTags, $nl, hasThisScope: $hasThisScope, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses);
     }
 
     /**
      * Parses shorthand `<T>(T $x): T => $x` (with optional preceding `static` token)
      * and emits `/** ... * / fn ... => $x`.
-     *
-     * @param array<string, true> $outerTemplates
-     * @param array<string, string> $outerAliases
-     * @param list<string|DocblockTag> $enclosingHeaderTags
-     * @param array<string, string> $useImports
-     * @param FileClassMap $fileClasses
      */
-    private static function tryProcessShorthandGenericArrow(
-        TokenStream $stream,
-        PatchSet $patches,
-        array $outerTemplates,
-        array $outerAliases,
-        array &$enclosingHeaderTags,
-        string $nl,
-        ?PhpToken $staticTok = null,
-        ?int $staticIdx = null,
-        ?int $pendingAttrStartIdx = null,
-        ?int $pendingAttrStartOffset = null,
-        bool $hasThisScope = false,
-        string $namespace = '',
-        array $useImports = [],
-        array &$fileClasses = [],
+    private function tryProcessShorthandGenericArrow(
+        ?PhpToken $staticTok,
+        ?int $staticIdx,
+        ?int $pendingAttrStartIdx,
+        ?int $pendingAttrStartOffset,
+        bool $arrowHasThisScope,
     ): bool {
+        $stream = $this->stream;
         $cp = $stream->checkpoint();
         $openIdx = $stream->index();
         $openTok = $stream->current();
@@ -1714,12 +1554,13 @@ final class Transpiler
             return false;
         }
 
-        $fnTemplates = $outerTemplates;
-        $tempPatches = new PatchSet();
+        $prevTemplates = $this->templates;
+        $prevHasThis = $this->hasThisScope;
 
         try {
-            $tpl = self::parseTemplateDeclarationList($stream, $tempPatches, $fnTemplates, $outerAliases, $nl, allowVariance: false);
+            $tpl = $this->parseTemplateDeclarationList(allowVariance: false, emitPatch: false);
         } catch (TranspileError) {
+            $this->templates = $prevTemplates;
             $stream->rollback($cp);
 
             return false;
@@ -1727,6 +1568,7 @@ final class Transpiler
 
         $stream->skipTrivia();
         if ($stream->currentText() !== '(') {
+            $this->templates = $prevTemplates;
             $stream->rollback($cp);
 
             return false;
@@ -1734,6 +1576,7 @@ final class Transpiler
 
         $paramStartCp = $stream->checkpoint();
         if (! $stream->skipBalanced('(', ')')) {
+            $this->templates = $prevTemplates;
             $stream->rollback($cp);
 
             return false;
@@ -1745,13 +1588,15 @@ final class Transpiler
             $stream->skipTrivia();
 
             try {
-                $retTest = TypeParser::parse($stream, $fnTemplates, $outerAliases, false, true);
+                $retTest = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes, false, true);
             } catch (TranspileError) {
+                $this->templates = $prevTemplates;
                 $stream->rollback($cp);
 
                 return false;
             }
             if ($retTest === null) {
+                $this->templates = $prevTemplates;
                 $stream->rollback($cp);
 
                 return false;
@@ -1760,58 +1605,58 @@ final class Transpiler
         }
 
         if ($stream->currentId() !== \T_DOUBLE_ARROW) {
+            $this->templates = $prevTemplates;
             $stream->rollback($cp);
 
             return false;
         }
 
         // Committed as shorthand generic arrow function: rewind to `(` and emit cleanly
-        $stream->rollback($paramStartCp);
+        $this->hasThisScope = $arrowHasThisScope;
 
-        $headerTags = $tpl['tags'];
-        foreach (self::processParameterList($stream, $patches, $fnTemplates, $outerAliases, $nl, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses) as $tag) {
-            $headerTags[] = $tag;
-        }
+        try {
+            $stream->rollback($paramStartCp);
 
-        $stream->skipTrivia();
-        if ($stream->currentText() === ':') {
-            $retTag = self::processReturnType($stream, $patches, $fnTemplates, $outerAliases, $nl);
-            if ($retTag !== null) {
-                $headerTags[] = $retTag;
+            $arrowTags = $tpl['tags'];
+            foreach ($this->processParameterList() as $tag) {
+                $arrowTags[] = $tag;
             }
+
+            $stream->skipTrivia();
+            if ($stream->currentText() === ':') {
+                $retTag = $this->processReturnType();
+                if ($retTag !== null) {
+                    $arrowTags[] = $retTag;
+                }
+            }
+
+            $docSearchIdx = $pendingAttrStartIdx ?? ($staticIdx ?? $openIdx);
+            $declOffset = $pendingAttrStartOffset ?? ($staticTok !== null ? $staticTok->pos : $openTok->pos);
+            $existingDoc = $stream->findPrecedingDocblock($docSearchIdx);
+
+            $this->addDocblock($declOffset, $existingDoc, $arrowTags);
+            $this->replacePreservingLines($openTok->pos, $tpl['endOffset'], 'fn ');
+
+            $this->scanArrowBody();
+
+            return true;
+        } finally {
+            $this->templates = $prevTemplates;
+            $this->hasThisScope = $prevHasThis;
         }
-
-        $docSearchIdx = $pendingAttrStartIdx ?? ($staticIdx ?? $openIdx);
-        $declOffset = $pendingAttrStartOffset ?? ($staticTok !== null ? $staticTok->pos : $openTok->pos);
-        $existingDoc = $stream->findPrecedingDocblock($docSearchIdx);
-
-        self::addDocblock($stream, $patches, $declOffset, $existingDoc, $headerTags, $nl);
-        self::replacePreservingLines($stream, $patches, $openTok->pos, $tpl['endOffset'], 'fn ', $nl);
-
-        self::scanArrowBody($stream, $patches, $fnTemplates, $outerAliases, $enclosingHeaderTags, $nl, hasThisScope: $hasThisScope, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses);
-
-        return true;
     }
 
     /**
-     * Parses `<[covariant|contravariant] T [of Bound] [= Default], ...>`, patches `<...>` away,
-     * and populates `$templates` with newly declared template parameter names.
-     *
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
+     * Parses `<[covariant|contravariant] T [of Bound] [= Default], ...>`, patches `<...>` away
+     * (unless `$emitPatch` is false for speculative lookahead), and registers template names in `$this->templates`.
      *
      * @return array{tags: list<DocblockTag>, endOffset: int}
      *
      * @throws TranspileError
      */
-    private static function parseTemplateDeclarationList(
-        TokenStream $stream,
-        PatchSet $patches,
-        array &$templates,
-        array $aliasNativeTypes,
-        string $nl,
-        bool $allowVariance = true,
-    ): array {
+    private function parseTemplateDeclarationList(bool $allowVariance = true, bool $emitPatch = true): array
+    {
+        $stream = $this->stream;
         $openTok = $stream->current();
         if ($openTok !== null && $openTok->id === \T_IS_NOT_EQUAL && $openTok->text === '<>') {
             throw new TranspileError('Generic template declaration `<>` cannot be empty', $stream->sourceFile(), $openTok->line);
@@ -1872,9 +1717,9 @@ final class Transpiler
             }
 
             $tName = $tok->text;
-            $nameStart = $tok->pos;
-            $nameEnd = $tok->pos + \strlen($tName);
-            $templates[$tName] = true;
+            $tNameStart = $tok->pos;
+            $tNameEnd = $tok->pos + \strlen($tName);
+            $this->templates[$tName] = true;
             $stream->advance();
             $stream->skipTrivia();
 
@@ -1894,7 +1739,7 @@ final class Transpiler
             if ($currText !== null && strtolower($currText) === 'of') {
                 $stream->advance(); // `of`
                 $stream->skipTrivia();
-                $boundExpr = TypeParser::parse($stream, $templates, $aliasNativeTypes);
+                $boundExpr = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes);
                 if ($boundExpr === null) {
                     throw new TranspileError("Expected bound type after `{$tName} of`", $stream->sourceFile(), $stream->currentLine());
                 }
@@ -1910,7 +1755,7 @@ final class Transpiler
             if ($stream->currentText() === '=') {
                 $stream->advance(); // `=`
                 $stream->skipTrivia();
-                $defaultExpr = TypeParser::parse($stream, $templates, $aliasNativeTypes);
+                $defaultExpr = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes);
                 if ($defaultExpr === null) {
                     throw new TranspileError("Expected default type after `{$tName} =`", $stream->sourceFile(), $stream->currentLine());
                 }
@@ -1923,8 +1768,8 @@ final class Transpiler
             $parsedEntries[] = [
                 'tagName' => $tagName,
                 'name' => $tName,
-                'nameStart' => $nameStart,
-                'nameEnd' => $nameEnd,
+                'nameStart' => $tNameStart,
+                'nameEnd' => $tNameEnd,
                 'bound' => $boundDoc,
                 'boundStart' => $boundStart,
                 'boundEnd' => $boundEnd,
@@ -1965,8 +1810,11 @@ final class Transpiler
         }
 
         $endOffset = $closeTok->pos + 1;
-        self::replacePreservingLines($stream, $patches, $startOffset, $endOffset, '', $nl);
+        if ($emitPatch) {
+            $this->replacePreservingLines($startOffset, $endOffset, '');
+        }
 
+        /** @var list<DocblockTag> $tags */
         $tags = [];
         foreach ($parsedEntries as $entry) {
             $rels = [];
@@ -1978,6 +1826,7 @@ final class Transpiler
                 'tagRelEnd' => \strlen($tag) + \strlen($entry['name']),
             ];
             $tag .= $entry['name'];
+
             if ($entry['bound'] !== null && $entry['boundStart'] !== null && $entry['boundEnd'] !== null) {
                 $tag .= ' of ';
                 $rels[] = [
@@ -1988,6 +1837,7 @@ final class Transpiler
                 ];
                 $tag .= $entry['bound'];
             }
+
             if ($entry['default'] !== null && $entry['defaultStart'] !== null && $entry['defaultEnd'] !== null) {
                 $tag .= ' = ';
                 $rels[] = [
@@ -1998,6 +1848,7 @@ final class Transpiler
                 ];
                 $tag .= $entry['default'];
             }
+
             $tags[] = new DocblockTag($tag, $rels);
         }
 
@@ -2011,34 +1862,23 @@ final class Transpiler
      * Parses `(...)` parameter list, patching rich types and `out` parameters into valid PHP hints
      * and returning generated `@param` / `@param-out` tags.
      *
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
-     * @param array<string, string> $useImports
-     * @param FileClassMap $fileClasses
      * @param array<int, true> $erasedParamIndices
      * @param list<bool> $paramMixedFlags
      *
-     * @return list<string|DocblockTag>
+     * @return list<DocblockTag>
      *
      * @throws TranspileError
      */
-    private static function processParameterList(
-        TokenStream $stream,
-        PatchSet $patches,
-        array $templates,
-        array $aliasNativeTypes,
-        string $nl,
+    private function processParameterList(
         array $erasedParamIndices = [],
         array &$paramMixedFlags = [],
-        string $namespace = '',
-        array $useImports = [],
-        array &$fileClasses = [],
     ): array {
+        $stream = $this->stream;
         $openLine = $stream->currentLine();
         $stream->advance(); // `(`
         $stream->skipTrivia();
 
-        /** @var list<string> $tags */
+        /** @var list<DocblockTag> $tags */
         $tags = [];
 
         if ($stream->currentText() === ')') {
@@ -2089,7 +1929,7 @@ final class Transpiler
                     $outStart = $outTok->pos;
                     $stream->advance(); // `out`
                     $stream->skipTrivia();
-                    self::replacePreservingLines($stream, $patches, $outStart, $stream->currentOffset(), '', $nl);
+                    $this->replacePreservingLines($outStart, $stream->currentOffset(), '');
                 }
             }
 
@@ -2097,7 +1937,7 @@ final class Transpiler
             $paramType = null;
             $curr = $stream->current();
             if ($curr !== null && $curr->id !== \T_VARIABLE && $curr->text !== '&' && $curr->id !== \T_ELLIPSIS) {
-                $paramType = TypeParser::parse($stream, $templates, $aliasNativeTypes, isProperty: $isPromoted, isReturn: false);
+                $paramType = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes, isProperty: $isPromoted, isReturn: false);
                 $stream->skipTrivia();
             }
 
@@ -2133,7 +1973,7 @@ final class Transpiler
                 if ($isOut || $forceEraseToMixed) {
                     $emittedNative = 'mixed';
                     if ($paramType->nativePhpType !== 'mixed') {
-                        self::replacePreservingLines($stream, $patches, $paramType->startOffset, $paramType->endOffset, 'mixed', $nl);
+                        $this->replacePreservingLines($paramType->startOffset, $paramType->endOffset, 'mixed');
                     }
                     if ($varName !== null) {
                         $tagPrefix = $isOut ? '@param-out ' : '@param ';
@@ -2147,7 +1987,7 @@ final class Transpiler
                     }
                 } elseif ($paramType->isRich) {
                     if ($paramType->nativePhpType !== $paramType->phpDocType) {
-                        self::replacePreservingLines($stream, $patches, $paramType->startOffset, $paramType->endOffset, $paramType->nativePhpType, $nl);
+                        $this->replacePreservingLines($paramType->startOffset, $paramType->endOffset, $paramType->nativePhpType);
                     }
                     if ($varName !== null) {
                         $prefix = $isVariadic ? '...' : '';
@@ -2166,7 +2006,7 @@ final class Transpiler
             $paramIndex++;
 
             // Skip optional `= default_expr` and PHP 8.4 promoted property hooks `{ ... }` up to `,` or `)`
-            self::skipToParamEnd($stream, $patches, $templates, $aliasNativeTypes, $nl, $isPromoted, $namespace, $useImports, $fileClasses);
+            $this->skipToParamEnd($isPromoted);
 
             if ($stream->currentText() === ',') {
                 $stream->advance();
@@ -2191,21 +2031,14 @@ final class Transpiler
 
     /**
      * Parses `: ReturnType` after a parameter list, lowering rich types to native PHP.
-     *
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
      */
-    private static function processReturnType(
-        TokenStream $stream,
-        PatchSet $patches,
-        array $templates,
-        array $aliasNativeTypes,
-        string $nl,
-    ): ?DocblockTag {
+    private function processReturnType(): ?DocblockTag
+    {
+        $stream = $this->stream;
         $stream->advance(); // `:`
         $stream->skipTrivia();
 
-        $retType = TypeParser::parse($stream, $templates, $aliasNativeTypes, isProperty: false, isReturn: true);
+        $retType = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes, isProperty: false, isReturn: true);
         if ($retType === null) {
             throw new TranspileError('Expected return type after `:`', $stream->sourceFile(), $stream->currentLine());
         }
@@ -2215,7 +2048,7 @@ final class Transpiler
         }
 
         if ($retType->nativePhpType !== $retType->phpDocType) {
-            self::replacePreservingLines($stream, $patches, $retType->startOffset, $retType->endOffset, $retType->nativePhpType, $nl);
+            $this->replacePreservingLines($retType->startOffset, $retType->endOffset, $retType->nativePhpType);
         }
 
         return new DocblockTag('@return ' . $retType->phpDocType, [[
@@ -2229,20 +2062,12 @@ final class Transpiler
     /**
      * Parses `mutates <...>` or `mutates TypeExpr`, strips it, and returns the `@self-out` tag.
      *
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
-     *
      * @throws TranspileError
      */
-    private static function processMutatesClause(
-        TokenStream $stream,
-        PatchSet $patches,
-        bool $isAllowed,
-        array $templates,
-        array $aliasNativeTypes,
-        int $mutatesLine,
-        string $nl,
-    ): DocblockTag {
+    private function processMutatesClause(bool $isAllowed, int $mutatesLine): DocblockTag
+    {
+        $stream = $this->stream;
+
         if (! $isAllowed) {
             throw new TranspileError('`mutates` is only allowed on non-static instance methods', $stream->sourceFile(), $mutatesLine);
         }
@@ -2259,26 +2084,25 @@ final class Transpiler
 
         if (self::isGenericOpenToken($stream->current())) {
             $genStart = $stream->currentOffset();
-            $gen = TypeParser::parseGenericArgumentList($stream, $templates, $aliasNativeTypes, allowVariance: false);
-            self::replacePreservingLines($stream, $patches, $stripStart, $gen['endOffset'], '', $nl);
-
+            $gen = TypeParser::parseGenericArgumentList($stream, $this->templates, $this->aliasNativeTypes, allowVariance: false);
+            $this->replacePreservingLines($stripStart, $gen['endOffset'], '');
             $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
-            $selfPrefix = '@self-out self';
+            $prefix = '@self-out self';
 
-            return new DocblockTag($selfPrefix . $argsSpan, [[
+            return new DocblockTag($prefix . $argsSpan, [[
                 'srcStart' => $genStart,
                 'srcEnd' => $gen['endOffset'],
-                'tagRelStart' => \strlen($selfPrefix),
-                'tagRelEnd' => \strlen($selfPrefix) + \strlen($argsSpan),
+                'tagRelStart' => \strlen($prefix),
+                'tagRelEnd' => \strlen($prefix) + \strlen($argsSpan),
             ]]);
         }
 
-        $expr = TypeParser::parse($stream, $templates, $aliasNativeTypes, isProperty: false, isReturn: true);
+        $expr = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes, isProperty: false, isReturn: true);
         if ($expr === null) {
             throw new TranspileError('Expected `<...>` or type expression after `mutates`', $stream->sourceFile(), $mutatesLine);
         }
 
-        self::replacePreservingLines($stream, $patches, $stripStart, $expr->endOffset, '', $nl);
+        $this->replacePreservingLines($stripStart, $expr->endOffset, '');
 
         return new DocblockTag('@self-out ' . $expr->phpDocType, [[
             'srcStart' => $expr->startOffset,
@@ -2288,30 +2112,10 @@ final class Transpiler
         ]]);
     }
 
-    /**
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
-     * @param array<string, string> $useImports
-     * @param list<string> $classParents
-     * @param array<string, array{parents: list<string>, methods: array<string, list<bool>>, invariantProps: array<string, 'untyped'|'mixed'>, inheritedGenericArgs: array<string, true>}> $fileClasses
-     * @param array<string, 'untyped'|'mixed'> $classPropMap
-     */
-    private static function tryProcessTypedProperty(
-        TokenStream $stream,
-        PatchSet $patches,
-        int $declStartOffset,
-        ?PhpToken $existingDoc,
-        array $templates,
-        array $aliasNativeTypes,
-        string $nl,
-        array $classParents = [],
-        array &$fileClasses = [],
-        array &$classPropMap = [],
-        bool $hasThisScope = false,
-        string $namespace = '',
-        array $useImports = [],
-    ): bool {
-        $propType = TypeParser::parse($stream, $templates, $aliasNativeTypes, isProperty: true, isReturn: false);
+    private function tryProcessTypedProperty(int $declStartOffset, ?PhpToken $existingDoc): bool
+    {
+        $stream = $this->stream;
+        $propType = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes, isProperty: true, isReturn: false);
         if ($propType === null) {
             return false;
         }
@@ -2325,8 +2129,8 @@ final class Transpiler
         /** @var list<string> $propNames */
         $propNames = [ltrim($firstVarTok->text, '$')];
 
-        $propInvariance = $classParents !== []
-            ? HierarchySymbolScanner::resolvePropertyInvariance($classParents, $propNames[0], $fileClasses)
+        $propInvariance = $this->classParents !== []
+            ? HierarchySymbolScanner::resolvePropertyInvariance($this->classParents, $propNames[0], $this->fileClasses)
             : null;
 
         $emittedNative = match ($propInvariance) {
@@ -2343,22 +2147,21 @@ final class Transpiler
         ]]);
 
         if ($propInvariance === 'untyped') {
-            self::replacePreservingLines($stream, $patches, $propType->startOffset, $firstVarTok->pos, '', $nl);
-            self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, [$varTag], $nl);
+            $this->replacePreservingLines($propType->startOffset, $firstVarTok->pos, '');
+            $this->addDocblock($declStartOffset, $existingDoc, [$varTag]);
         } elseif ($propInvariance === 'mixed' || $propType->isRich) {
             if ($emittedNative !== $propType->phpDocType) {
-                self::replacePreservingLines($stream, $patches, $propType->startOffset, $propType->endOffset, $emittedNative, $nl);
+                $this->replacePreservingLines($propType->startOffset, $propType->endOffset, $emittedNative);
             }
-            if ($propInvariance === 'mixed' && $propType->phpDocType !== 'mixed') {
-                self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, [$varTag], $nl);
-            } elseif ($propType->isRich) {
-                self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, [$varTag], $nl);
+            if (($propInvariance === 'mixed' && $propType->phpDocType !== 'mixed') || $propType->isRich) {
+                $this->addDocblock($declStartOffset, $existingDoc, [$varTag]);
             }
         }
 
         $seenEquals = false;
         $hasHooks = false;
         $hasSetHook = false;
+        $forceEraseSetToMixed = $propInvariance !== null;
 
         // Advance past property name and optional `, $other` / `= default;` / PHP 8.4 `{ hooks }`
         while (! $stream->eof()) {
@@ -2390,7 +2193,7 @@ final class Transpiler
             }
             if ($t->id === \ord('{') && ! $seenEquals) {
                 $hasHooks = true;
-                self::processPropertyHooks($stream, $patches, $templates, $aliasNativeTypes, $nl, $propInvariance !== null, $hasSetHook, $namespace, $useImports, $fileClasses);
+                $this->processPropertyHooks($forceEraseSetToMixed, $hasSetHook);
 
                 break;
             }
@@ -2401,31 +2204,48 @@ final class Transpiler
                         $afterNew !== null
                         && ($afterNew->id === \T_CLASS || ($afterNew->id === \T_READONLY && $stream->peekSignificant(2)?->id === \T_CLASS))
                     ) {
-                        self::processAnonymousClass($stream, $patches, $templates, $aliasNativeTypes, $nl, $namespace, $useImports, $fileClasses);
+                        $this->processAnonymousClass();
 
                         continue;
                     }
                 }
-                /** @var list<string> $dummyHookTags */
-                $dummyHookTags = [];
-                if (
-                    ($t->id === \T_FUNCTION || $t->id === \T_FN || ($t->id === \T_STATIC && ! self::startsHyphenatedType($stream)))
-                    && self::tryProcessDeclaration($stream, $patches, 'callable', $templates, $aliasNativeTypes, $dummyHookTags, $nl, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses)
-                ) {
-                    continue;
+                if ($t->id === \T_FUNCTION || $t->id === \T_FN || ($t->id === \T_STATIC && ! $this->startsHyphenatedType())) {
+                    $prevScope = $this->scopeKind;
+                    $prevTags = $this->headerTags;
+                    $this->scopeKind = 'callable';
+                    $this->headerTags = [];
+
+                    try {
+                        if ($this->tryProcessDeclaration()) {
+                            continue;
+                        }
+                    } finally {
+                        $this->scopeKind = $prevScope;
+                        $this->headerTags = $prevTags;
+                    }
                 }
-                if (self::tryProcessExpressionToken($stream, $patches, $templates, $aliasNativeTypes, $nl, $hasThisScope)) {
+                if ($this->tryProcessExpressionToken()) {
                     continue;
                 }
                 if ($t->id === \ord('{')) {
                     $hasHooks = true;
-                    self::processPropertyHooks($stream, $patches, $templates, $aliasNativeTypes, $nl, $propInvariance !== null, $hasSetHook, $namespace, $useImports, $fileClasses);
+                    $this->processPropertyHooks($forceEraseSetToMixed, $hasSetHook);
 
                     break;
                 }
                 if (TokenStream::isOpenBrace($t)) {
                     $stream->advance();
-                    self::scanBlock($stream, $patches, 'callable', $templates, $aliasNativeTypes, $dummyHookTags, true, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses);
+                    $prevScope = $this->scopeKind;
+                    $prevTags = $this->headerTags;
+                    $this->scopeKind = 'callable';
+                    $this->headerTags = [];
+
+                    try {
+                        $this->scanBlock(stopAtCloseBrace: true);
+                    } finally {
+                        $this->scopeKind = $prevScope;
+                        $this->headerTags = $prevTags;
+                    }
 
                     continue;
                 }
@@ -2435,11 +2255,11 @@ final class Transpiler
 
         if ($emittedNative === '') {
             foreach ($propNames as $pName) {
-                $classPropMap[$pName] = 'untyped';
+                $this->classPropMap[$pName] = 'untyped';
             }
         } elseif ($emittedNative === 'mixed' && (! $hasHooks || $hasSetHook)) {
             foreach ($propNames as $pName) {
-                $classPropMap[$pName] = 'mixed';
+                $this->classPropMap[$pName] = 'mixed';
             }
         }
 
@@ -2449,145 +2269,122 @@ final class Transpiler
     /**
      * Scans PHP 8.4 property hooks `{ get { ... } set(Type $v) { ... } }` and interface hooks `{ get; set; }`.
      * Emits `@param` on `set(...)` parameters when lowered or rich, and preserves 1-to-1 line numbers.
-     *
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
-     * @param array<string, string> $useImports
-     * @param FileClassMap $fileClasses
      */
-    private static function processPropertyHooks(
-        TokenStream $stream,
-        PatchSet $patches,
-        array $templates,
-        array $aliasNativeTypes,
-        string $nl,
-        bool $forceEraseSetToMixed = false,
-        bool &$hasSetHook = false,
-        string $namespace = '',
-        array $useImports = [],
-        array &$fileClasses = [],
-    ): void {
+    private function processPropertyHooks(bool $forceEraseSetToMixed, bool &$hasSetHook): void
+    {
+        $stream = $this->stream;
         $stream->advance(); // consume `{`
-        /** @var list<string> $hookTags */
-        $hookTags = [];
+
+        $prevScopeKind = $this->scopeKind;
+        $prevHeaderTags = $this->headerTags;
+        $prevHasThis = $this->hasThisScope;
+
+        $this->scopeKind = 'hook';
+        $this->headerTags = [];
+        $this->hasThisScope = true;
+
         $hookStartIdx = null;
         $hookStartOffset = null;
 
-        while (! $stream->eof()) {
-            $stream->skipTrivia();
-            $tok = $stream->current();
-            if ($tok === null) {
-                return;
-            }
-
-            if (TokenStream::isCloseBrace($tok)) {
-                $stream->advance();
-
-                return;
-            }
-
-            if ($tok->id === \T_ATTRIBUTE) {
-                $hookStartIdx ??= $stream->index();
-                $hookStartOffset ??= $tok->pos;
-                $stream->skipAttributeGroups();
-
-                continue;
-            }
-
-            if ($tok->id === \T_FINAL || $tok->text === '&') {
-                $hookStartIdx ??= $stream->index();
-                $hookStartOffset ??= $tok->pos;
-                $stream->advance();
-
-                continue;
-            }
-
-            if (TokenStream::isIdentifierLike($tok) && \in_array(strtolower($tok->text), ['get', 'set'], true)) {
-                $isSet = strtolower($tok->text) === 'set';
-                if ($isSet) {
-                    $hasSetHook = true;
-                }
-
-                $docIdx = $hookStartIdx ?? $stream->index();
-                $docOffset = $hookStartOffset ?? $tok->pos;
-                $hookStartIdx = null;
-                $hookStartOffset = null;
-
-                $stream->advance(); // `get` / `set`
+        try {
+            while (! $stream->eof()) {
                 $stream->skipTrivia();
-
-                if ($stream->currentText() === '(') {
-                    $erasedIndices = ($isSet && $forceEraseSetToMixed) ? [0 => true] : [];
-                    /** @var list<bool> $paramMixedFlags */
-                    $paramMixedFlags = [];
-                    $paramTags = self::processParameterList(
-                        $stream,
-                        $patches,
-                        $templates,
-                        $aliasNativeTypes,
-                        $nl,
-                        $erasedIndices,
-                        $paramMixedFlags,
-                        namespace: $namespace,
-                        useImports: $useImports,
-                        fileClasses: $fileClasses,
-                    );
-                    if ($paramTags !== []) {
-                        $existingDoc = $stream->findPrecedingDocblock($docIdx);
-                        self::addDocblock($stream, $patches, $docOffset, $existingDoc, $paramTags, $nl);
-                    }
-                    $stream->skipTrivia();
-                }
-
-                $bodyStart = $stream->current();
-                if ($bodyStart === null) {
+                $tok = $stream->current();
+                if ($tok === null) {
                     return;
                 }
 
-                if ($bodyStart->id === \T_DOUBLE_ARROW) {
-                    self::scanArrowBody($stream, $patches, $templates, $aliasNativeTypes, $hookTags, $nl, hasThisScope: true, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses);
-                    $stream->skipTrivia();
-                    if ($stream->currentText() === ';') {
-                        $stream->advance();
-                    }
+                if (TokenStream::isCloseBrace($tok)) {
+                    $stream->advance();
+
+                    return;
+                }
+
+                if ($tok->id === \T_ATTRIBUTE) {
+                    $hookStartIdx ??= $stream->index();
+                    $hookStartOffset ??= $tok->pos;
+                    $stream->skipAttributeGroups();
 
                     continue;
                 }
 
-                if (TokenStream::isOpenBrace($bodyStart)) {
-                    $stream->advance(); // `{`
-                    self::scanBlock($stream, $patches, 'hook', $templates, $aliasNativeTypes, $hookTags, true, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses, hasThisScope: true);
-
-                    continue;
-                }
-
-                if ($bodyStart->text === ';') {
+                if ($tok->id === \T_FINAL || $tok->text === '&') {
+                    $hookStartIdx ??= $stream->index();
+                    $hookStartOffset ??= $tok->pos;
                     $stream->advance();
 
                     continue;
                 }
-            }
 
-            $hookStartIdx = null;
-            $hookStartOffset = null;
-            $stream->advance();
+                if (TokenStream::isIdentifierLike($tok) && \in_array(strtolower($tok->text), ['get', 'set'], true)) {
+                    $isSet = strtolower($tok->text) === 'set';
+                    if ($isSet) {
+                        $hasSetHook = true;
+                    }
+
+                    $docIdx = $hookStartIdx ?? $stream->index();
+                    $docOffset = $hookStartOffset ?? $tok->pos;
+                    $hookStartIdx = null;
+                    $hookStartOffset = null;
+
+                    $stream->advance(); // `get` / `set`
+                    $stream->skipTrivia();
+
+                    if ($stream->currentText() === '(') {
+                        $erasedIndices = ($isSet && $forceEraseSetToMixed) ? [0 => true] : [];
+                        /** @var list<bool> $paramMixedFlags */
+                        $paramMixedFlags = [];
+                        $paramTags = $this->processParameterList($erasedIndices, $paramMixedFlags);
+                        if ($paramTags !== []) {
+                            $existingDoc = $stream->findPrecedingDocblock($docIdx);
+                            $this->addDocblock($docOffset, $existingDoc, $paramTags);
+                        }
+                        $stream->skipTrivia();
+                    }
+
+                    $bodyStart = $stream->current();
+                    if ($bodyStart === null) {
+                        return;
+                    }
+
+                    if ($bodyStart->id === \T_DOUBLE_ARROW) {
+                        $this->scanArrowBody();
+                        $stream->skipTrivia();
+                        if ($stream->currentText() === ';') {
+                            $stream->advance();
+                        }
+
+                        continue;
+                    }
+
+                    if (TokenStream::isOpenBrace($bodyStart)) {
+                        $stream->advance(); // `{`
+                        $this->scanBlock(stopAtCloseBrace: true);
+
+                        continue;
+                    }
+
+                    if ($bodyStart->text === ';') {
+                        $stream->advance();
+
+                        continue;
+                    }
+                }
+
+                $hookStartIdx = null;
+                $hookStartOffset = null;
+                $stream->advance();
+            }
+        } finally {
+            $this->scopeKind = $prevScopeKind;
+            $this->headerTags = $prevHeaderTags;
+            $this->hasThisScope = $prevHasThis;
         }
     }
 
-    /**
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
-     */
-    private static function processConst(
-        TokenStream $stream,
-        PatchSet $patches,
-        int $declStartOffset,
-        ?PhpToken $existingDoc,
-        bool $isClassConst,
-        array $templates,
-        array $aliasNativeTypes,
-        string $nl,
-    ): void {
+    private function processConst(int $declStartOffset, ?PhpToken $existingDoc, bool $isClassConst): void
+    {
+        $stream = $this->stream;
         $stream->advance(); // `const`
         $stream->skipTrivia();
 
@@ -2604,20 +2401,27 @@ final class Transpiler
             return;
         }
 
-        $constType = TypeParser::parse($stream, $templates, $aliasNativeTypes);
+        $constType = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes);
         $stream->skipTrivia();
         $nameTok = $stream->current();
 
         if ($constType !== null && $nameTok !== null && TokenStream::isIdentifierLike($nameTok)) {
+            $varTag = new DocblockTag('@var ' . $constType->phpDocType, [[
+                'srcStart' => $constType->startOffset,
+                'srcEnd' => $constType->endOffset,
+                'tagRelStart' => 5,
+                'tagRelEnd' => 5 + \strlen($constType->phpDocType),
+            ]]);
+
             if (! $isClassConst) {
                 // Global/namespace `const` does not support native PHP type hints
-                self::replacePreservingLines($stream, $patches, $constType->startOffset, $nameTok->pos, '', $nl);
-                self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, [new DocblockTag('@var ' . $constType->phpDocType, [['srcStart' => $constType->startOffset, 'srcEnd' => $constType->endOffset, 'tagRelStart' => 5, 'tagRelEnd' => 5 + \strlen($constType->phpDocType)]])], $nl);
+                $this->replacePreservingLines($constType->startOffset, $nameTok->pos, '');
+                $this->addDocblock($declStartOffset, $existingDoc, [$varTag]);
             } elseif ($constType->isRich) {
                 if ($constType->nativePhpType !== $constType->phpDocType) {
-                    self::replacePreservingLines($stream, $patches, $constType->startOffset, $constType->endOffset, $constType->nativePhpType, $nl);
+                    $this->replacePreservingLines($constType->startOffset, $constType->endOffset, $constType->nativePhpType);
                 }
-                self::addDocblock($stream, $patches, $declStartOffset, $existingDoc, [new DocblockTag('@var ' . $constType->phpDocType, [['srcStart' => $constType->startOffset, 'srcEnd' => $constType->endOffset, 'tagRelStart' => 5, 'tagRelEnd' => 5 + \strlen($constType->phpDocType)]])], $nl);
+                $this->addDocblock($declStartOffset, $existingDoc, [$varTag]);
             }
         } else {
             $stream->rollback($cp);
@@ -2650,17 +2454,10 @@ final class Transpiler
      * Handles statement-level `$b = new Box<int>(1);` -> `/** @var Box<int> * / = new Box(1);`.
      * Only lifts when the `new` expression is unchained (followed directly by `;`) and no `@var` docblock
      * already annotates the assignment.
-     *
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
      */
-    private static function tryProcessStatementVarNew(
-        TokenStream $stream,
-        PatchSet $patches,
-        array $templates,
-        array $aliasNativeTypes,
-        string $nl,
-    ): bool {
+    private function tryProcessStatementVarNew(): bool
+    {
+        $stream = $this->stream;
         $varTok = $stream->current();
         if ($varTok === null || $varTok->id !== \T_VARIABLE || $varTok->text === '$this') {
             return false;
@@ -2701,7 +2498,7 @@ final class Transpiler
 
         $stream->advance(); // class name
         $genStart = $stream->currentOffset();
-        $gen = TypeParser::parseGenericArgumentList($stream, $templates, $aliasNativeTypes, allowVariance: false);
+        $gen = TypeParser::parseGenericArgumentList($stream, $this->templates, $this->aliasNativeTypes, allowVariance: false);
         $afterGenCp = $stream->checkpoint();
 
         $stream->skipTrivia();
@@ -2720,13 +2517,14 @@ final class Transpiler
         }
 
         $genericTypeDoc = $classTok->text . '<' . implode(', ', $gen['phpDocArgs']) . '>';
-        self::addDocblock($stream, $patches, $varTok->pos, $existingDoc, [new DocblockTag('@var ' . $genericTypeDoc . ' ' . $varTok->text, [[
+        $varTag = new DocblockTag('@var ' . $genericTypeDoc . ' ' . $varTok->text, [[
             'srcStart' => $genStart,
             'srcEnd' => $gen['endOffset'],
             'tagRelStart' => 5 + \strlen($classTok->text),
             'tagRelEnd' => 5 + \strlen($genericTypeDoc),
-        ]])], $nl);
-        self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
+        ]]);
+        $this->addDocblock($varTok->pos, $existingDoc, [$varTag]);
+        $this->replacePreservingLines($genStart, $gen['endOffset'], '');
 
         // Position right before `(` or `;` so constructor args are scanned for nested generics/calls
         $stream->rollback($afterGenCp);
@@ -2734,25 +2532,12 @@ final class Transpiler
         return true;
     }
 
-    private static function startsHyphenatedType(TokenStream $stream): bool
-    {
-        return $stream->rawPeek(1)?->text === '-'
-            && TokenStream::isIdentifierLike($stream->rawPeek(2));
-    }
-
     /**
      * Handles statement-level typed local declarations (`positive-int $x = 1;`, `Box<Dog> $b = emptyBox<Dog>();`).
-     *
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
      */
-    private static function tryProcessTypedLocal(
-        TokenStream $stream,
-        PatchSet $patches,
-        array $templates,
-        array $aliasNativeTypes,
-        string $nl,
-    ): bool {
+    private function tryProcessTypedLocal(): bool
+    {
+        $stream = $this->stream;
         $firstTok = $stream->current();
         if ($firstTok === null || $firstTok->id === \T_VARIABLE) {
             return false;
@@ -2760,7 +2545,16 @@ final class Transpiler
 
         if (
             isset(self::DISALLOWED_LOCAL_TYPE_STARTERS[$firstTok->id])
-            && ! (isset(self::HYPHENATED_KEYWORD_TYPE_STARTERS[$firstTok->id]) && self::startsHyphenatedType($stream))
+            && ! (isset(self::HYPHENATED_KEYWORD_TYPE_STARTERS[$firstTok->id]) && $this->startsHyphenatedType())
+        ) {
+            return false;
+        }
+
+        // Fast-path: plain function calls `foo(...)` cannot start a typed local declaration
+        if (
+            $firstTok->id === \T_STRING
+            && $stream->rawPeek(1)?->text === '('
+            && strtolower($firstTok->text) !== 'closure'
         ) {
             return false;
         }
@@ -2772,7 +2566,7 @@ final class Transpiler
         $unknownTypeError = null;
 
         try {
-            $localType = TypeParser::parse($stream, $templates, $aliasNativeTypes, false, false, true, $unknownTypeError);
+            $localType = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes, false, false, true, $unknownTypeError);
         } catch (TranspileError) {
             $stream->rollback($startCp);
 
@@ -2840,6 +2634,7 @@ final class Transpiler
             }
 
             $existingDoc = $stream->findPrecedingDocblock($startIdx);
+            /** @var list<DocblockTag> $tags */
             $tags = [];
             foreach ($varNames as $vName) {
                 $tags[] = new DocblockTag('@var ' . $localType->phpDocType . ' ' . $vName, [[
@@ -2850,8 +2645,8 @@ final class Transpiler
                 ]]);
             }
 
-            self::addDocblock($stream, $patches, $startOffset, $existingDoc, $tags, $nl);
-            self::replacePreservingLines($stream, $patches, $startOffset, $varEndOffset, 'null', $nl);
+            $this->addDocblock($startOffset, $existingDoc, $tags);
+            $this->replacePreservingLines($startOffset, $varEndOffset, 'null');
 
             return true;
         }
@@ -2870,14 +2665,17 @@ final class Transpiler
         $stream->skipTrivia();
 
         $existingDoc = $stream->findPrecedingDocblock($startIdx);
-        self::replacePreservingLines($stream, $patches, $startOffset, $varTok->pos, '', $nl);
+        $this->replacePreservingLines($startOffset, $varTok->pos, '');
 
-        $tags = [new DocblockTag('@var ' . $localType->phpDocType . ' ' . $varTok->text, [[
-            'srcStart' => $localType->startOffset,
-            'srcEnd' => $localType->endOffset,
-            'tagRelStart' => 5,
-            'tagRelEnd' => 5 + \strlen($localType->phpDocType),
-        ]])];
+        /** @var list<DocblockTag> $tags */
+        $tags = [
+            new DocblockTag('@var ' . $localType->phpDocType . ' ' . $varTok->text, [[
+                'srcStart' => $localType->startOffset,
+                'srcEnd' => $localType->endOffset,
+                'tagRelStart' => 5,
+                'tagRelEnd' => 5 + \strlen($localType->phpDocType),
+            ]]),
+        ];
 
         // Combine `@template-bind` into the same docblock when RHS is a direct unchained call:
         // `Box<Dog> $b = emptyBox<Dog>();` -> `/** @var Box<Dog> $b @template-bind <Dog> * / $b = emptyBox();`
@@ -2893,7 +2691,7 @@ final class Transpiler
             $stream->advance(); // function/closure token
 
             if ($afterRhs !== null && $afterRhs->id === \T_IS_NOT_EQUAL) {
-                if (self::isEmptyGenericCallArgs($stream)) {
+                if ($this->isEmptyGenericCallArgs()) {
                     throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $afterRhs->line);
                 }
                 $stream->rollback($rhsCp);
@@ -2902,7 +2700,7 @@ final class Transpiler
                 $gen = null;
 
                 try {
-                    $gen = TypeParser::parseGenericArgumentList($stream, $templates, $aliasNativeTypes, allowVariance: false);
+                    $gen = TypeParser::parseGenericArgumentList($stream, $this->templates, $this->aliasNativeTypes, allowVariance: false);
                 } catch (TranspileError) {
                     $gen = null;
                 }
@@ -2910,16 +2708,16 @@ final class Transpiler
                 if ($gen !== null) {
                     $afterGenCp = $stream->checkpoint();
                     $stream->skipTrivia();
-                    if ($stream->currentText() === '(' && ! self::isFirstClassCallableParens($stream) && $stream->skipBalanced('(', ')')) {
+                    if ($stream->currentText() === '(' && ! $this->isFirstClassCallableParens() && $stream->skipBalanced('(', ')')) {
                         $stream->skipTrivia();
                         if ($stream->currentText() === ';') {
-                            self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
-                            $bindArgsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
-                            $tags[] = new DocblockTag('@template-bind ' . $bindArgsSpan, [[
+                            $this->replacePreservingLines($genStart, $gen['endOffset'], '');
+                            $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
+                            $tags[] = new DocblockTag('@template-bind ' . $argsSpan, [[
                                 'srcStart' => $genStart,
                                 'srcEnd' => $gen['endOffset'],
                                 'tagRelStart' => 15,
-                                'tagRelEnd' => 15 + \strlen($bindArgsSpan),
+                                'tagRelEnd' => 15 + \strlen($argsSpan),
                             ]]);
                             $stream->rollback($afterGenCp);
                         } else {
@@ -2934,7 +2732,7 @@ final class Transpiler
             }
         }
 
-        self::addDocblock($stream, $patches, $startOffset, $existingDoc, $tags, $nl);
+        $this->addDocblock($startOffset, $existingDoc, $tags);
 
         return true;
     }
@@ -2942,25 +2740,16 @@ final class Transpiler
     /**
      * Dispatches expression-level generic `new`, member/static call-site `<T>`, direct/variable call-site `<T>`,
      * and forbidden turbofish `::<...>`.
-     *
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
      */
-    private static function tryProcessExpressionToken(
-        TokenStream $stream,
-        PatchSet $patches,
-        array $templates,
-        array $aliasNativeTypes,
-        string $nl,
-        bool $hasThisScope = false,
-    ): bool {
-        $tok = $stream->current();
+    private function tryProcessExpressionToken(): bool
+    {
+        $tok = $this->stream->current();
         if ($tok === null) {
             return false;
         }
 
         if ($tok->id === \T_NEW) {
-            return self::tryProcessGenericNew($stream, $patches, $templates, $aliasNativeTypes, $nl);
+            return $this->tryProcessGenericNew();
         }
 
         if (
@@ -2968,11 +2757,11 @@ final class Transpiler
             || $tok->id === \T_NULLSAFE_OBJECT_OPERATOR
             || $tok->id === \T_DOUBLE_COLON
         ) {
-            return self::tryProcessMemberCallGeneric($stream, $patches, $templates, $aliasNativeTypes, $nl, $hasThisScope);
+            return $this->tryProcessMemberCallGeneric();
         }
 
         if (TokenStream::isNameToken($tok) || $tok->id === \T_VARIABLE) {
-            return self::tryProcessDirectCallGeneric($stream, $patches, $templates, $aliasNativeTypes, $nl, $hasThisScope);
+            return $this->tryProcessDirectCallGeneric();
         }
 
         return false;
@@ -2980,17 +2769,10 @@ final class Transpiler
 
     /**
      * Handles `new Box<int>(1)` and `new Box<int>` -> `/** @var Box<int> * / new Box(1)`.
-     *
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
      */
-    private static function tryProcessGenericNew(
-        TokenStream $stream,
-        PatchSet $patches,
-        array $templates,
-        array $aliasNativeTypes,
-        string $nl,
-    ): bool {
+    private function tryProcessGenericNew(): bool
+    {
+        $stream = $this->stream;
         $newTok = $stream->current();
         if ($newTok === null || $newTok->id !== \T_NEW) {
             return false;
@@ -3017,7 +2799,7 @@ final class Transpiler
 
         $stream->advance(); // class name
         $genStart = $stream->currentOffset();
-        $gen = TypeParser::parseGenericArgumentList($stream, $templates, $aliasNativeTypes, allowVariance: false);
+        $gen = TypeParser::parseGenericArgumentList($stream, $this->templates, $this->aliasNativeTypes, allowVariance: false);
 
         $afterGenCp = $stream->checkpoint();
         $stream->skipTrivia();
@@ -3030,14 +2812,14 @@ final class Transpiler
         $stream->skipTrivia();
         $nextSigText = $stream->currentText();
         $nextSigId = $stream->currentId();
-        $alreadyWrapped = self::previousSignificantToken($stream, $newIdx)?->text === '(' && $nextSigText === ')';
+        $alreadyWrapped = $this->previousSignificantToken($newIdx)?->text === '(' && $nextSigText === ')';
         $isDereferenced = ! $alreadyWrapped && (
             $nextSigId === \T_OBJECT_OPERATOR
             || $nextSigId === \T_NULLSAFE_OBJECT_OPERATOR
             || $nextSigId === \T_DOUBLE_COLON
             || $nextSigText === '['
             || $nextSigText === '('
-            || self::isPipeAhead($stream)
+            || $this->isPipeAhead()
         );
         $stream->rollback($afterGenCp);
 
@@ -3045,22 +2827,25 @@ final class Transpiler
         $genericTypeDoc = $classTok->text . '<' . implode(', ', $gen['phpDocArgs']) . '>';
 
         if ($isDereferenced) {
-            $patches->add($newTok->pos, $newTok->pos, '(/** @var ' . $genericTypeDoc . ' */ ', [[
+            $prefix = '(/** @var ' . $classTok->text;
+            $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
+            $this->patches->add($newTok->pos, $newTok->pos, $prefix . $argsSpan . ' */ ', [[
                 'srcStart' => $genStart,
                 'srcEnd' => $gen['endOffset'],
-                'relGenStart' => 10 + \strlen($classTok->text),
-                'relGenEnd' => 10 + \strlen($genericTypeDoc),
+                'relGenStart' => \strlen($prefix),
+                'relGenEnd' => \strlen($prefix) + \strlen($argsSpan),
             ]]);
-            self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
-            $patches->add($afterArgsOffset, $afterArgsOffset, ')');
+            $this->replacePreservingLines($genStart, $gen['endOffset'], '');
+            $this->patches->add($afterArgsOffset, $afterArgsOffset, ')');
         } else {
-            self::addDocblock($stream, $patches, $newTok->pos, $existingDoc, [new DocblockTag('@var ' . $genericTypeDoc, [[
+            $varTag = new DocblockTag('@var ' . $genericTypeDoc, [[
                 'srcStart' => $genStart,
                 'srcEnd' => $gen['endOffset'],
                 'tagRelStart' => 5 + \strlen($classTok->text),
                 'tagRelEnd' => 5 + \strlen($genericTypeDoc),
-            ]])], $nl);
-            self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
+            ]]);
+            $this->addDocblock($newTok->pos, $existingDoc, [$varTag]);
+            $this->replacePreservingLines($genStart, $gen['endOffset'], '');
         }
 
         return true;
@@ -3068,18 +2853,10 @@ final class Transpiler
 
     /**
      * Handles `$obj->m<T>(...)`, `$obj?->m<T>(...)`, `Cls::m<T>(...)`, and rejects turbofish `::<...>`.
-     *
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
      */
-    private static function tryProcessMemberCallGeneric(
-        TokenStream $stream,
-        PatchSet $patches,
-        array $templates,
-        array $aliasNativeTypes,
-        string $nl,
-        bool $hasThisScope = false,
-    ): bool {
+    private function tryProcessMemberCallGeneric(): bool
+    {
+        $stream = $this->stream;
         $opTok = $stream->current();
         if ($opTok === null) {
             return false;
@@ -3118,7 +2895,7 @@ final class Transpiler
         $stream->advance(); // method name
 
         if ($afterMethod !== null && $afterMethod->id === \T_IS_NOT_EQUAL) {
-            if (self::isEmptyGenericCallArgs($stream)) {
+            if ($this->isEmptyGenericCallArgs()) {
                 throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $afterMethod->line);
             }
             $stream->rollback($startCp);
@@ -3130,7 +2907,7 @@ final class Transpiler
         $unknownTypeError = null;
 
         try {
-            $gen = TypeParser::parseGenericArgumentList($stream, $templates, $aliasNativeTypes, false, true, $unknownTypeError);
+            $gen = TypeParser::parseGenericArgumentList($stream, $this->templates, $this->aliasNativeTypes, false, true, $unknownTypeError);
         } catch (TranspileError) {
             $stream->rollback($startCp);
 
@@ -3149,9 +2926,11 @@ final class Transpiler
             throw $unknownTypeError;
         }
 
-        $fnKeyword = $hasThisScope ? 'fn' : 'static fn';
+        $fnKeyword = $this->hasThisScope ? 'fn' : 'static fn';
+        $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
+        $patches = $this->patches;
 
-        if (self::isFirstClassCallableParens($stream)) {
+        if ($this->isFirstClassCallableParens()) {
             if ($opTok->id === \T_NULLSAFE_OBJECT_OPERATOR) {
                 throw new TranspileError(
                     'Nullsafe operator `?->` cannot be used with first-class callable syntax `(...)`',
@@ -3164,11 +2943,10 @@ final class Transpiler
             $stream->skipBalanced('(', ')');
             $fccCloseOffset = $stream->currentOffset();
 
-            $simpleRecvPos = self::findSimpleFccReceiverPos($stream, $opIdx);
+            $simpleRecvPos = $this->findSimpleFccReceiverPos($opIdx);
             if ($simpleRecvPos !== null) {
                 $patches->prepend($simpleRecvPos, $simpleRecvPos, '(' . $fnKeyword . ' (mixed ...$__tphpArgs): mixed => ');
                 $leadingSpace = $methodTok->pos === $opEndOffset ? ' ' : '';
-                $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
                 $prefix = $leadingSpace . '/** @template-bind ';
                 $patches->add(
                     $methodTok->pos,
@@ -3181,18 +2959,17 @@ final class Transpiler
                         'relGenEnd' => \strlen($prefix) + \strlen($argsSpan),
                     ]],
                 );
-                self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
-                self::replacePreservingLines($stream, $patches, $fccParenStart, $fccCloseOffset, '(...$__tphpArgs))', $nl);
+                $this->replacePreservingLines($genStart, $gen['endOffset'], '');
+                $this->replacePreservingLines($fccParenStart, $fccCloseOffset, '(...$__tphpArgs))');
 
                 return true;
             }
 
-            $recvStartOffset = self::findReceiverStartOffset($stream, $opIdx);
+            $recvStartOffset = $this->findReceiverStartOffset($opIdx);
             $opSymbol = $opTok->id === \T_DOUBLE_COLON ? '::' : '->';
             $recvPrefix = '(' . $fnKeyword . ' (mixed $__tphpRecv): \Closure => ' . $fnKeyword . ' (mixed ...$__tphpArgs): mixed => $__tphpRecv'
                 . $opSymbol
                 . ' /** @template-bind ';
-            $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
             $patches->prepend(
                 $recvStartOffset,
                 $recvStartOffset,
@@ -3204,13 +2981,12 @@ final class Transpiler
                     'relGenEnd' => \strlen($recvPrefix) + \strlen($argsSpan),
                 ]],
             );
-            self::replacePreservingLines($stream, $patches, $opTok->pos, $fccCloseOffset, ')', $nl);
+            $this->replacePreservingLines($opTok->pos, $fccCloseOffset, ')');
 
             return true;
         }
 
         $leadingSpace = $methodTok->pos === $opEndOffset ? ' ' : '';
-        $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
         $prefix = $leadingSpace . '/** @template-bind ';
         $patches->add(
             $methodTok->pos,
@@ -3223,7 +2999,7 @@ final class Transpiler
                 'relGenEnd' => \strlen($prefix) + \strlen($argsSpan),
             ]],
         );
-        self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
+        $this->replacePreservingLines($genStart, $gen['endOffset'], '');
         $stream->rollback($afterGenCp);
 
         return true;
@@ -3231,18 +3007,10 @@ final class Transpiler
 
     /**
      * Handles direct function calls `emptyBox<Dog>()` and closure calls `$closure<string>('a')`.
-     *
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
      */
-    private static function tryProcessDirectCallGeneric(
-        TokenStream $stream,
-        PatchSet $patches,
-        array $templates,
-        array $aliasNativeTypes,
-        string $nl,
-        bool $hasThisScope = false,
-    ): bool {
+    private function tryProcessDirectCallGeneric(): bool
+    {
+        $stream = $this->stream;
         $tok = $stream->current();
         if ($tok === null) {
             return false;
@@ -3258,7 +3026,7 @@ final class Transpiler
         }
 
         $callIdx = $stream->index();
-        $prevSig = self::previousSignificantToken($stream, $callIdx);
+        $prevSig = $this->previousSignificantToken($callIdx);
         if (
             $prevSig !== null
             && (
@@ -3277,7 +3045,7 @@ final class Transpiler
         $stream->advance(); // function name or `$closure`
 
         if ($afterTarget !== null && $afterTarget->id === \T_IS_NOT_EQUAL) {
-            if (self::isEmptyGenericCallArgs($stream)) {
+            if ($this->isEmptyGenericCallArgs()) {
                 throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $afterTarget->line);
             }
             $stream->rollback($startCp);
@@ -3289,7 +3057,7 @@ final class Transpiler
         $unknownTypeError = null;
 
         try {
-            $gen = TypeParser::parseGenericArgumentList($stream, $templates, $aliasNativeTypes, false, true, $unknownTypeError);
+            $gen = TypeParser::parseGenericArgumentList($stream, $this->templates, $this->aliasNativeTypes, false, true, $unknownTypeError);
         } catch (TranspileError) {
             $stream->rollback($startCp);
 
@@ -3308,28 +3076,29 @@ final class Transpiler
             throw $unknownTypeError;
         }
 
-        $fnKeyword = $hasThisScope ? 'fn' : 'static fn';
+        $fnKeyword = $this->hasThisScope ? 'fn' : 'static fn';
+        $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
+        $patches = $this->patches;
 
-        if (self::isFirstClassCallableParens($stream)) {
+        if ($this->isFirstClassCallableParens()) {
             $fccParenStart = $stream->currentOffset();
             $stream->skipBalanced('(', ')');
             $fccCloseOffset = $stream->currentOffset();
 
-            $bindPrefix = '(' . $fnKeyword . ' (mixed ...$__tphpArgs): mixed => /** @template-bind ';
-            $bindArgsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
+            $prefix = '(' . $fnKeyword . ' (mixed ...$__tphpArgs): mixed => /** @template-bind ';
             $patches->prepend(
                 $tok->pos,
                 $tok->pos,
-                $bindPrefix . $bindArgsSpan . ' */ ',
+                $prefix . $argsSpan . ' */ ',
                 [[
                     'srcStart' => $genStart,
                     'srcEnd' => $gen['endOffset'],
-                    'relGenStart' => \strlen($bindPrefix),
-                    'relGenEnd' => \strlen($bindPrefix) + \strlen($bindArgsSpan),
+                    'relGenStart' => \strlen($prefix),
+                    'relGenEnd' => \strlen($prefix) + \strlen($argsSpan),
                 ]],
             );
-            self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
-            self::replacePreservingLines($stream, $patches, $fccParenStart, $fccCloseOffset, '(...$__tphpArgs))', $nl);
+            $this->replacePreservingLines($genStart, $gen['endOffset'], '');
+            $this->replacePreservingLines($fccParenStart, $fccCloseOffset, '(...$__tphpArgs))');
 
             return true;
         }
@@ -3339,36 +3108,36 @@ final class Transpiler
         $stream->skipTrivia();
         $nextSigText = $stream->currentText();
         $nextSigId = $stream->currentId();
-        $alreadyWrapped = self::previousSignificantToken($stream, $callIdx)?->text === '(' && $nextSigText === ')';
+        $alreadyWrapped = $this->previousSignificantToken($callIdx)?->text === '(' && $nextSigText === ')';
         $isDereferenced = ! $alreadyWrapped && (
             $nextSigId === \T_OBJECT_OPERATOR
             || $nextSigId === \T_NULLSAFE_OBJECT_OPERATOR
             || $nextSigId === \T_DOUBLE_COLON
             || $nextSigText === '['
             || $nextSigText === '('
-            || self::isPipeAhead($stream)
+            || $this->isPipeAhead()
         );
 
         if ($isDereferenced) {
-            $bindArgsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
-            $patches->add($tok->pos, $tok->pos, '(/** @template-bind ' . $bindArgsSpan . ' */ ', [[
+            $prefix = '(/** @template-bind ';
+            $patches->add($tok->pos, $tok->pos, $prefix . $argsSpan . ' */ ', [[
                 'srcStart' => $genStart,
                 'srcEnd' => $gen['endOffset'],
-                'relGenStart' => 20,
-                'relGenEnd' => 20 + \strlen($bindArgsSpan),
+                'relGenStart' => \strlen($prefix),
+                'relGenEnd' => \strlen($prefix) + \strlen($argsSpan),
             ]]);
-            self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
+            $this->replacePreservingLines($genStart, $gen['endOffset'], '');
             $patches->add($afterArgsOffset, $afterArgsOffset, ')');
         } else {
             $existingDoc = $stream->findPrecedingDocblock($callIdx);
-            $bindArgsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
-            self::addDocblock($stream, $patches, $tok->pos, $existingDoc, [new DocblockTag('@template-bind ' . $bindArgsSpan, [[
+            $bindTag = new DocblockTag('@template-bind ' . $argsSpan, [[
                 'srcStart' => $genStart,
                 'srcEnd' => $gen['endOffset'],
                 'tagRelStart' => 15,
-                'tagRelEnd' => 15 + \strlen($bindArgsSpan),
-            ]])], $nl);
-            self::replacePreservingLines($stream, $patches, $genStart, $gen['endOffset'], '', $nl);
+                'tagRelEnd' => 15 + \strlen($argsSpan),
+            ]]);
+            $this->addDocblock($tok->pos, $existingDoc, [$bindTag]);
+            $this->replacePreservingLines($genStart, $gen['endOffset'], '');
         }
 
         $stream->rollback($afterGenCp);
@@ -3380,8 +3149,9 @@ final class Transpiler
      * Distinguishes empty generic calls `fn<>()` / `fn<>(1, 2)` from PHP's legacy `<>` inequality operator `$a<>($b)`.
      * Expects the stream to be positioned on `<>` (`T_IS_NOT_EQUAL`).
      */
-    private static function isEmptyGenericCallArgs(TokenStream $stream): bool
+    private function isEmptyGenericCallArgs(): bool
     {
+        $stream = $this->stream;
         $cp = $stream->checkpoint();
 
         try {
@@ -3428,30 +3198,19 @@ final class Transpiler
      * Parses `type Name[<T of Bound = Default>] = TypeExpr;` inside a class or callable scope,
      * hoisting `@phpstan-type` onto the enclosing header and leaving blank lines in place.
      *
-     * @param 'file'|'classlike'|'callable'|'hook' $scopeKind
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
-     * @param list<string|DocblockTag> $enclosingHeaderTags
-     *
      * @throws TranspileError
      */
-    private static function processTypeAlias(
-        TokenStream $stream,
-        PatchSet $patches,
-        string $scopeKind,
-        array $templates,
-        array &$aliasNativeTypes,
-        array &$enclosingHeaderTags,
-        string $nl,
-    ): void {
+    private function processTypeAlias(): void
+    {
+        $stream = $this->stream;
         /** @var PhpToken $kwTok */
         $kwTok = $stream->advance(); // `type`
         $startOffset = $kwTok->pos;
         $startLine = $kwTok->line;
 
-        if ($scopeKind === 'file' || $scopeKind === 'hook') {
+        if ($this->scopeKind === 'file' || $this->scopeKind === 'hook') {
             throw new TranspileError(
-                $scopeKind === 'hook'
+                $this->scopeKind === 'hook'
                     ? 'Type alias declarations (`type`) are not allowed inside property hooks; declare them on the enclosing class'
                     : 'Type alias declarations (`type`) are only allowed inside classes, interfaces, traits, enums, functions, or closures',
                 $stream->sourceFile(),
@@ -3465,16 +3224,18 @@ final class Transpiler
             throw new TranspileError('Expected alias name after `type`', $stream->sourceFile(), $startLine);
         }
         $aliasName = $nameTok->text;
+        $aliasStart = $nameTok->pos;
+        $aliasEnd = $nameTok->pos + \strlen($aliasName);
         $stream->advance();
         $stream->skipTrivia();
 
-        $localTemplates = $templates;
+        $localTemplates = $this->templates;
         $templateSuffix = '';
         $isGenericAlias = false;
 
         if (self::isGenericOpenToken($stream->current())) {
             $isGenericAlias = true;
-            $tpl = self::parseAliasTemplateHeader($stream, $localTemplates, $aliasNativeTypes);
+            $tpl = $this->parseAliasTemplateHeader($localTemplates);
             $templateSuffix = '<' . implode(', ', $tpl) . '>';
             $stream->skipTrivia();
         }
@@ -3486,7 +3247,7 @@ final class Transpiler
         $stream->skipTrivia();
 
         // Allow self-reference inside recursive aliases (`type Tree = int|list<Tree>;`)
-        $localAliases = $aliasNativeTypes;
+        $localAliases = $this->aliasNativeTypes;
         $localAliases[$aliasName] = 'mixed';
 
         $rhs = TypeParser::parse($stream, $localTemplates, $localAliases);
@@ -3502,54 +3263,45 @@ final class Transpiler
         $endOffset = $semiTok->pos + 1;
         $stream->advance();
 
-        self::replacePreservingLines($stream, $patches, $startOffset, $endOffset, '', $nl);
+        $this->replacePreservingLines($startOffset, $endOffset, '');
 
-        $aliasNativeTypes[$aliasName] = $isGenericAlias ? 'mixed' : $rhs->nativePhpType;
+        $this->aliasNativeTypes[$aliasName] = $isGenericAlias ? 'mixed' : $rhs->nativePhpType;
+
         $tagPrefix = '@phpstan-type ';
-        $rels = [
+        $rhsPrefix = $tagPrefix . $aliasName . $templateSuffix . ' ';
+        $this->headerTags[] = new DocblockTag($rhsPrefix . $rhs->phpDocType, [
             [
-                'srcStart' => $nameTok->pos,
-                'srcEnd' => $nameTok->pos + \strlen($aliasName),
+                'srcStart' => $aliasStart,
+                'srcEnd' => $aliasEnd,
                 'tagRelStart' => \strlen($tagPrefix),
                 'tagRelEnd' => \strlen($tagPrefix) + \strlen($aliasName),
             ],
-        ];
-        $rhsPrefix = $tagPrefix . $aliasName . $templateSuffix . ' ';
-        $rels[] = [
-            'srcStart' => $rhs->startOffset,
-            'srcEnd' => $rhs->endOffset,
-            'tagRelStart' => \strlen($rhsPrefix),
-            'tagRelEnd' => \strlen($rhsPrefix) + \strlen($rhs->phpDocType),
-        ];
-        $enclosingHeaderTags[] = new DocblockTag($rhsPrefix . $rhs->phpDocType, $rels);
+            [
+                'srcStart' => $rhs->startOffset,
+                'srcEnd' => $rhs->endOffset,
+                'tagRelStart' => \strlen($rhsPrefix),
+                'tagRelEnd' => \strlen($rhsPrefix) + \strlen($rhs->phpDocType),
+            ],
+        ]);
     }
 
     /**
      * Parses `import type ... from Source;` inside a class or callable scope,
      * hoisting `@phpstan-import-type` onto the enclosing header and leaving blank lines in place.
      *
-     * @param 'file'|'classlike'|'callable'|'hook' $scopeKind
-     * @param array<string, string> $aliasNativeTypes
-     * @param list<string|DocblockTag> $enclosingHeaderTags
-     *
      * @throws TranspileError
      */
-    private static function processImportType(
-        TokenStream $stream,
-        PatchSet $patches,
-        string $scopeKind,
-        array &$aliasNativeTypes,
-        array &$enclosingHeaderTags,
-        string $nl,
-    ): void {
+    private function processImportType(): void
+    {
+        $stream = $this->stream;
         /** @var PhpToken $importTok */
         $importTok = $stream->advance(); // `import`
         $startOffset = $importTok->pos;
         $startLine = $importTok->line;
 
-        if ($scopeKind === 'file' || $scopeKind === 'hook') {
+        if ($this->scopeKind === 'file' || $this->scopeKind === 'hook') {
             throw new TranspileError(
-                $scopeKind === 'hook'
+                $this->scopeKind === 'hook'
                     ? 'Type alias imports (`import type`) are not allowed inside property hooks; declare them on the enclosing class'
                     : 'Type alias imports (`import type`) are only allowed inside classes, interfaces, traits, enums, functions, or closures',
                 $stream->sourceFile(),
@@ -3598,7 +3350,14 @@ final class Transpiler
                     $stream->skipTrivia();
                 }
 
-                $entries[] = ['imported' => $importedName, 'importedStart' => $importedStart, 'importedEnd' => $importedEnd, 'as' => $asName, 'asStart' => $asStart, 'asEnd' => $asEnd];
+                $entries[] = [
+                    'imported' => $importedName,
+                    'importedStart' => $importedStart,
+                    'importedEnd' => $importedEnd,
+                    'as' => $asName,
+                    'asStart' => $asStart,
+                    'asEnd' => $asEnd,
+                ];
 
                 if ($stream->currentText() === ',') {
                     $stream->advance();
@@ -3640,7 +3399,14 @@ final class Transpiler
                 $stream->advance();
             }
 
-            $entries[] = ['imported' => $importedName, 'importedStart' => $importedStart, 'importedEnd' => $importedEnd, 'as' => $asName, 'asStart' => $asStart, 'asEnd' => $asEnd];
+            $entries[] = [
+                'imported' => $importedName,
+                'importedStart' => $importedStart,
+                'importedEnd' => $importedEnd,
+                'as' => $asName,
+                'asStart' => $asStart,
+                'asEnd' => $asEnd,
+            ];
         }
 
         $stream->skipTrivia();
@@ -3654,6 +3420,7 @@ final class Transpiler
         $sourceExpr = '';
         $sourceStart = $stream->currentOffset();
         $sourceEnd = $sourceStart;
+
         if ($stream->currentId() === \T_FUNCTION) {
             $stream->advance();
             $stream->skipTrivia();
@@ -3670,6 +3437,7 @@ final class Transpiler
                 throw new TranspileError('Expected class or method name after `from`', $stream->sourceFile(), $stream->currentLine());
             }
             $sourceExpr = $targetTok->text;
+            $sourceStart = $targetTok->pos;
             $sourceEnd = $targetTok->pos + \strlen($targetTok->text);
             $stream->advance();
 
@@ -3693,11 +3461,12 @@ final class Transpiler
         $endOffset = $semiTok->pos + 1;
         $stream->advance();
 
-        self::replacePreservingLines($stream, $patches, $startOffset, $endOffset, '', $nl);
+        $this->replacePreservingLines($startOffset, $endOffset, '');
 
         foreach ($entries as $entry) {
             $localName = $entry['as'] ?? $entry['imported'];
-            $aliasNativeTypes[$localName] = 'mixed';
+            $this->aliasNativeTypes[$localName] = 'mixed';
+
             $prefix = '@phpstan-import-type ';
             $rels = [[
                 'srcStart' => $entry['importedStart'],
@@ -3705,6 +3474,7 @@ final class Transpiler
                 'tagRelStart' => \strlen($prefix),
                 'tagRelEnd' => \strlen($prefix) + \strlen($entry['imported']),
             ]];
+
             $tag = $prefix . $entry['imported'] . ' from ';
             $rels[] = [
                 'srcStart' => $sourceStart,
@@ -3713,6 +3483,7 @@ final class Transpiler
                 'tagRelEnd' => \strlen($tag) + \strlen($sourceExpr),
             ];
             $tag .= $sourceExpr;
+
             if ($entry['as'] !== null && $entry['asStart'] !== null && $entry['asEnd'] !== null) {
                 $tag .= ' as ';
                 $rels[] = [
@@ -3723,7 +3494,8 @@ final class Transpiler
                 ];
                 $tag .= $entry['as'];
             }
-            $enclosingHeaderTags[] = new DocblockTag($tag, $rels);
+
+            $this->headerTags[] = new DocblockTag($tag, $rels);
         }
     }
 
@@ -3731,15 +3503,12 @@ final class Transpiler
      * Parses `<T of Bound = Default>` on a generic type alias without emitting template removal patches.
      *
      * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
      *
      * @return list<string>
      */
-    private static function parseAliasTemplateHeader(
-        TokenStream $stream,
-        array &$templates,
-        array $aliasNativeTypes,
-    ): array {
+    private function parseAliasTemplateHeader(array &$templates): array
+    {
+        $stream = $this->stream;
         $openTok = $stream->current();
         if ($openTok !== null && $openTok->id === \T_IS_NOT_EQUAL && $openTok->text === '<>') {
             throw new TranspileError('Generic alias template list `<>` cannot be empty', $stream->sourceFile(), $openTok->line);
@@ -3779,7 +3548,7 @@ final class Transpiler
             if ($currText !== null && strtolower($currText) === 'of') {
                 $stream->advance();
                 $stream->skipTrivia();
-                $boundExpr = TypeParser::parse($stream, $templates, $aliasNativeTypes);
+                $boundExpr = TypeParser::parse($stream, $templates, $this->aliasNativeTypes);
                 if ($boundExpr === null) {
                     throw new TranspileError("Expected bound type after `{$tName} of`", $stream->sourceFile(), $stream->currentLine());
                 }
@@ -3790,7 +3559,7 @@ final class Transpiler
             if ($stream->currentText() === '=') {
                 $stream->advance();
                 $stream->skipTrivia();
-                $defaultExpr = TypeParser::parse($stream, $templates, $aliasNativeTypes);
+                $defaultExpr = TypeParser::parse($stream, $templates, $this->aliasNativeTypes);
                 if ($defaultExpr === null) {
                     throw new TranspileError("Expected default type after `{$tName} =`", $stream->sourceFile(), $stream->currentLine());
                 }
@@ -3833,11 +3602,9 @@ final class Transpiler
      *
      * @return array<string, string>
      */
-    private static function prescanCallableBodyAliases(
-        TokenStream $stream,
-        array $templates,
-        array $baseAliases,
-    ): array {
+    private function prescanCallableBodyAliases(array $templates, array $baseAliases): array
+    {
+        $stream = $this->stream;
         $cp = $stream->checkpoint();
 
         try {
@@ -3887,7 +3654,7 @@ final class Transpiler
             $stream->skipTrivia();
             $openBrace = $stream->current();
             if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
-                return self::prescanScopeAliasNatives($stream, $templates, $baseAliases);
+                return $this->prescanScopeAliasNatives($templates, $baseAliases);
             }
 
             return $baseAliases;
@@ -3905,8 +3672,9 @@ final class Transpiler
      *
      * @return array<string, string>
      */
-    private static function prescanScopeAliasNatives(TokenStream $stream, array $templates, array $baseAliases): array
+    private function prescanScopeAliasNatives(array $templates, array $baseAliases): array
     {
+        $stream = $this->stream;
         $aliases = $baseAliases;
         /** @var list<array{name: string, rhsCheckpoint: array{0: int, 1: bool}}> $deferredAliases */
         $deferredAliases = [];
@@ -3947,7 +3715,7 @@ final class Transpiler
 
             if ($depth === 1 && $atStmtStart && $tok->id === \T_STRING) {
                 $lower = strtolower($tok->text);
-                if ($lower === 'type' && self::isTypeAliasDeclarationStart($stream)) {
+                if ($lower === 'type' && $this->isTypeAliasDeclarationStart()) {
                     $stream->advance(); // `type`
                     $stream->skipTrivia();
                     $nameTok = $stream->current();
@@ -3996,13 +3764,13 @@ final class Transpiler
                         }
                     }
 
-                    self::skipPrescanStatementRest($stream);
+                    $this->skipPrescanStatementRest();
                     $atStmtStart = false;
 
                     continue;
                 }
 
-                if ($lower === 'import' && self::isImportTypeStart($stream)) {
+                if ($lower === 'import' && $this->isImportTypeStart()) {
                     $stream->advance(); // `import`
                     $stream->skipTrivia();
                     $stream->advance(); // `type`
@@ -4049,7 +3817,7 @@ final class Transpiler
                         }
                     }
 
-                    self::skipPrescanStatementRest($stream);
+                    $this->skipPrescanStatementRest();
                     $atStmtStart = false;
 
                     continue;
@@ -4088,8 +3856,9 @@ final class Transpiler
         return $aliases;
     }
 
-    private static function skipPrescanStatementRest(TokenStream $stream): void
+    private function skipPrescanStatementRest(): void
     {
+        $stream = $this->stream;
         $braceDepth = 0;
         $parenDepth = 0;
         $bracketDepth = 0;
@@ -4157,25 +3926,28 @@ final class Transpiler
         }
     }
 
-    private static function replacePreservingLines(
-        TokenStream $stream,
-        PatchSet $patches,
-        int $startOffset,
-        int $endOffset,
-        string $replacement,
-        string $nl,
-    ): void {
-        $lineCount = substr_count($stream->slice($startOffset, $endOffset), "\n");
-        $patches->add(
+    private function replacePreservingLines(int $startOffset, int $endOffset, string $replacement): void
+    {
+        $lineCount = substr_count($this->stream->slice($startOffset, $endOffset), "\n");
+        $this->patches->add(
             $startOffset,
             $endOffset,
-            $replacement . ($lineCount > 0 ? str_repeat($nl, $lineCount) : ''),
+            $replacement . ($lineCount > 0 ? str_repeat($this->nl, $lineCount) : ''),
         );
     }
 
-    private static function detectNewline(TokenStream $stream): string
+    private function startsHyphenatedType(): bool
     {
-        return str_contains($stream->source(), "\r\n") ? "\r\n" : "\n";
+        return $this->stream->rawPeek(1)?->text === '-'
+            && TokenStream::isIdentifierLike($this->stream->rawPeek(2));
+    }
+
+    private static function mayContainClassLike(string $source): bool
+    {
+        return stripos($source, 'class') !== false
+            || stripos($source, 'interface') !== false
+            || stripos($source, 'trait') !== false
+            || stripos($source, 'enum') !== false;
     }
 
     private static function isGenericOpenToken(?PhpToken $tok): bool
@@ -4184,9 +3956,9 @@ final class Transpiler
             && ($tok->text === '<' || ($tok->id === \T_IS_NOT_EQUAL && $tok->text === '<>'));
     }
 
-    private static function canStartShorthandGenericArrow(TokenStream $stream, int $beforeIndex): bool
+    private function canStartShorthandGenericArrow(int $beforeIndex): bool
     {
-        $prev = self::previousSignificantToken($stream, $beforeIndex);
+        $prev = $this->previousSignificantToken($beforeIndex);
         if ($prev === null) {
             return true;
         }
@@ -4208,14 +3980,14 @@ final class Transpiler
         return true;
     }
 
-    private static function isTypeAliasDeclarationStart(TokenStream $stream): bool
+    private function isTypeAliasDeclarationStart(): bool
     {
-        $second = $stream->peekSignificant(1);
+        $second = $this->stream->peekSignificant(1);
         if ($second === null || ! TokenStream::isIdentifierLike($second)) {
             return false;
         }
 
-        $third = $stream->peekSignificant(2);
+        $third = $this->stream->peekSignificant(2);
         if ($third === null) {
             return false;
         }
@@ -4223,35 +3995,21 @@ final class Transpiler
         return $third->text === '=' || self::isGenericOpenToken($third);
     }
 
-    private static function isImportTypeStart(TokenStream $stream): bool
+    private function isImportTypeStart(): bool
     {
-        $second = $stream->peekSignificant(1);
+        $second = $this->stream->peekSignificant(1);
         if ($second === null || strtolower($second->text) !== 'type') {
             return false;
         }
 
-        $third = $stream->peekSignificant(2);
+        $third = $this->stream->peekSignificant(2);
 
         return $third !== null && (TokenStream::isIdentifierLike($third) || $third->text === '{');
     }
 
-    /**
-     * @param array<string, true> $templates
-     * @param array<string, string> $aliasNativeTypes
-     * @param array<string, string> $useImports
-     * @param FileClassMap $fileClasses
-     */
-    private static function skipToParamEnd(
-        TokenStream $stream,
-        PatchSet $patches,
-        array $templates,
-        array $aliasNativeTypes,
-        string $nl,
-        bool $isPromoted = false,
-        string $namespace = '',
-        array $useImports = [],
-        array &$fileClasses = [],
-    ): void {
+    private function skipToParamEnd(bool $isPromoted = false): void
+    {
+        $stream = $this->stream;
         $paren = 0;
         $bracket = 0;
         $brace = 0;
@@ -4268,7 +4026,7 @@ final class Transpiler
                     $afterNew !== null
                     && ($afterNew->id === \T_CLASS || ($afterNew->id === \T_READONLY && $stream->peekSignificant(2)?->id === \T_CLASS))
                 ) {
-                    self::processAnonymousClass($stream, $patches, $templates, $aliasNativeTypes, $nl, $namespace, $useImports, $fileClasses);
+                    $this->processAnonymousClass();
 
                     continue;
                 }
@@ -4277,12 +4035,20 @@ final class Transpiler
             if (
                 $t->id === \T_FUNCTION
                 || $t->id === \T_FN
-                || ($t->id === \T_STATIC && ! self::startsHyphenatedType($stream))
+                || ($t->id === \T_STATIC && ! $this->startsHyphenatedType())
             ) {
-                /** @var list<string> $dummyTags */
-                $dummyTags = [];
-                if (self::tryProcessDeclaration($stream, $patches, 'callable', $templates, $aliasNativeTypes, $dummyTags, $nl, namespace: $namespace, useImports: $useImports, fileClasses: $fileClasses)) {
-                    continue;
+                $prevScope = $this->scopeKind;
+                $prevTags = $this->headerTags;
+                $this->scopeKind = 'callable';
+                $this->headerTags = [];
+
+                try {
+                    if ($this->tryProcessDeclaration()) {
+                        continue;
+                    }
+                } finally {
+                    $this->scopeKind = $prevScope;
+                    $this->headerTags = $prevTags;
                 }
             }
 
@@ -4294,7 +4060,7 @@ final class Transpiler
                 && $t->id === \ord('{')
             ) {
                 $hasSetHook = false;
-                self::processPropertyHooks($stream, $patches, $templates, $aliasNativeTypes, $nl, false, $hasSetHook, $namespace, $useImports, $fileClasses);
+                $this->processPropertyHooks(false, $hasSetHook);
 
                 continue;
             }
@@ -4322,7 +4088,7 @@ final class Transpiler
                 }
             } elseif ($t->text === ',' && $paren === 0 && $bracket === 0 && $brace === 0) {
                 return;
-            } elseif ($t->id === \T_NEW && self::tryProcessGenericNew($stream, $patches, $templates, $aliasNativeTypes, $nl)) {
+            } elseif ($t->id === \T_NEW && $this->tryProcessGenericNew()) {
                 continue;
             }
 
@@ -4341,10 +4107,10 @@ final class Transpiler
             || (\defined('T_PRIVATE_SET') && $tok->id === \constant('T_PRIVATE_SET'));
     }
 
-    private static function previousSignificantToken(TokenStream $stream, int $beforeIndex): ?PhpToken
+    private function previousSignificantToken(int $beforeIndex): ?PhpToken
     {
         for ($i = $beforeIndex - 1; $i >= 0; $i--) {
-            $tok = $stream->tokenAt($i);
+            $tok = $this->stream->tokenAt($i);
             if ($tok !== null && ! TokenStream::isTrivia($tok)) {
                 return $tok;
             }
@@ -4353,18 +4119,19 @@ final class Transpiler
         return null;
     }
 
-    private static function isPipeAhead(TokenStream $stream): bool
+    private function isPipeAhead(): bool
     {
-        $text = $stream->currentText();
+        $text = $this->stream->currentText();
         if ($text === '|>') {
             return true;
         }
 
-        return $text === '|' && $stream->rawPeek(1)?->text === '>';
+        return $text === '|' && $this->stream->rawPeek(1)?->text === '>';
     }
 
-    private static function isFirstClassCallableParens(TokenStream $stream): bool
+    private function isFirstClassCallableParens(): bool
     {
+        $stream = $this->stream;
         if ($stream->currentText() !== '(') {
             return false;
         }
@@ -4386,9 +4153,10 @@ final class Transpiler
         }
     }
 
-    private static function findSimpleFccReceiverPos(TokenStream $stream, int $opIdx): ?int
+    private function findSimpleFccReceiverPos(int $opIdx): ?int
     {
-        $prevIdx = self::previousSignificantIndex($stream, $opIdx);
+        $stream = $this->stream;
+        $prevIdx = $this->previousSignificantIndex($opIdx);
         if ($prevIdx === null) {
             return null;
         }
@@ -4405,7 +4173,7 @@ final class Transpiler
             return null;
         }
 
-        $beforeIdx = self::previousSignificantIndex($stream, $prevIdx);
+        $beforeIdx = $this->previousSignificantIndex($prevIdx);
         $beforeTok = $beforeIdx !== null ? $stream->tokenAt($beforeIdx) : null;
         if (
             $beforeTok !== null
@@ -4424,8 +4192,9 @@ final class Transpiler
         return $prevTok->pos;
     }
 
-    private static function findReceiverStartOffset(TokenStream $stream, int $opIdx): int
+    private function findReceiverStartOffset(int $opIdx): int
     {
+        $stream = $this->stream;
         $i = $opIdx - 1;
         $opTokAt = $stream->tokenAt($opIdx);
         $startPos = $opTokAt !== null ? $opTokAt->pos : 0;
@@ -4464,10 +4233,10 @@ final class Transpiler
                     $startPos = $openTok->pos;
                 }
 
-                $prevIdx = self::previousSignificantIndex($stream, $openIdx);
+                $prevIdx = $this->previousSignificantIndex($openIdx);
                 $prevTok = $prevIdx !== null ? $stream->tokenAt($prevIdx) : null;
                 if ($prevIdx !== null && $prevTok !== null) {
-                    $prevBeforeIdx = self::previousSignificantIndex($stream, $prevIdx);
+                    $prevBeforeIdx = $this->previousSignificantIndex($prevIdx);
                     $prevBeforeTok = $prevBeforeIdx !== null ? $stream->tokenAt($prevBeforeIdx) : null;
                     $isMemberName = $prevBeforeTok !== null && (
                         $prevBeforeTok->id === \T_OBJECT_OPERATOR
@@ -4522,7 +4291,7 @@ final class Transpiler
 
             if ($tok->id === \T_VARIABLE || TokenStream::isNameToken($tok) || TokenStream::isIdentifierLike($tok)) {
                 $startPos = $tok->pos;
-                $prevIdx = self::previousSignificantIndex($stream, $i);
+                $prevIdx = $this->previousSignificantIndex($i);
                 $prevTok = $prevIdx !== null ? $stream->tokenAt($prevIdx) : null;
                 if ($prevIdx !== null && $prevTok !== null) {
                     if ($prevTok->id === \T_NEW) {
@@ -4550,10 +4319,10 @@ final class Transpiler
         return $startPos;
     }
 
-    private static function previousSignificantIndex(TokenStream $stream, int $beforeIndex): ?int
+    private function previousSignificantIndex(int $beforeIndex): ?int
     {
         for ($i = $beforeIndex - 1; $i >= 0; $i--) {
-            $tok = $stream->tokenAt($i);
+            $tok = $this->stream->tokenAt($i);
             if ($tok !== null && ! TokenStream::isTrivia($tok)) {
                 return $i;
             }
@@ -4562,64 +4331,9 @@ final class Transpiler
         return null;
     }
 
-    /**
-     * @param list<string|DocblockTag> $tags
-     */
-    private static function addDocblock(
-        TokenStream $stream,
-        PatchSet $patches,
-        int $declStartOffset,
-        ?PhpToken $existingDoc,
-        array $tags,
-        string $nl = "\n",
-    ): void {
-        if ($tags === []) {
-            return;
-        }
-
-        $lineIndent = '';
-        if (self::$lspMode) {
-            $targetOffset = $existingDoc !== null ? $existingDoc->pos : $declStartOffset;
-            $lineIndent = self::extractLineIndent($stream->source(), $targetOffset);
-        }
-
-        DocblockMerger::addDocblockPatch(
-            $patches,
-            $declStartOffset,
-            $existingDoc,
-            $tags,
-            expandMultiline: self::$lspMode,
-            lineIndent: $lineIndent,
-            nl: $nl,
-        );
-    }
-
-    private static function extractLineIndent(string $source, int $offset): string
+    private function recoverFromError(int $stmtStartIdx): void
     {
-        if ($offset <= 0) {
-            return '';
-        }
-
-        $prefix = substr($source, 0, $offset);
-        $lastNl = strrpos($prefix, "\n");
-        $lineStart = $lastNl !== false ? $lastNl + 1 : 0;
-        $indent = '';
-        $len = \strlen($source);
-
-        for ($i = $lineStart; $i < $offset && $i < $len; $i++) {
-            $ch = $source[$i];
-            if ($ch === ' ' || $ch === "\t") {
-                $indent .= $ch;
-            } else {
-                break;
-            }
-        }
-
-        return $indent;
-    }
-
-    private static function recoverFromError(TokenStream $stream, int $stmtStartIdx): void
-    {
+        $stream = $this->stream;
         $parenDepth = 0;
         $bracketDepth = 0;
         $braceDepth = 0;
@@ -4695,5 +4409,53 @@ final class Transpiler
 
             $stream->advance();
         }
+    }
+
+    /**
+     * @param list<string|DocblockTag> $tags
+     */
+    private function addDocblock(
+        int $declStartOffset,
+        ?PhpToken $existingDoc,
+        array $tags,
+    ): void {
+        if ($tags === []) {
+            return;
+        }
+
+        $lineIndent = '';
+        if ($this->lspMode) {
+            $targetOffset = $existingDoc !== null ? $existingDoc->pos : $declStartOffset;
+            $lineIndent = $this->extractLineIndent($targetOffset);
+        }
+
+        DocblockMerger::addDocblockPatch(
+            $this->patches,
+            $declStartOffset,
+            $existingDoc,
+            $tags,
+            expandMultiline: $this->lspMode,
+            lineIndent: $lineIndent,
+            nl: $this->nl,
+        );
+    }
+
+    private function extractLineIndent(int $offset): string
+    {
+        if ($offset <= 0) {
+            return '';
+        }
+
+        $lineStart = $offset;
+        while ($lineStart > 0 && $this->source[$lineStart - 1] !== "\n") {
+            $lineStart--;
+        }
+
+        $indentEnd = $lineStart;
+        while ($indentEnd < $offset && ($this->source[$indentEnd] === ' ' || $this->source[$indentEnd] === "\t")) {
+            $indentEnd++;
+        }
+
+        return $indentEnd > $lineStart ? substr($this->source, $lineStart, $indentEnd - $lineStart) : '';
     }
 }
