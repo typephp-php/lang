@@ -394,4 +394,261 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
             lspTestRemoveDir($shadowDir);
         }
     });
+
+    test('ProxyServer returns exit code 0 only after shutdown and 1 when exiting without shutdown', function () {
+        $proxy = new ProxyServer(
+            sendToClient: static function (array $msg): void {
+            },
+            sendToUpstream: static function (array $msg): void {
+            },
+        );
+
+        expect($proxy->exitCode())->toBe(1);
+
+        $proxy->handleClientMessage(['jsonrpc' => '2.0', 'method' => 'exit', 'params' => null]);
+        expect($proxy->shouldExit())->toBeTrue()
+            ->and($proxy->exitCode())->toBe(1)
+        ;
+
+        $cleanProxy = new ProxyServer(
+            sendToClient: static function (array $msg): void {
+            },
+            sendToUpstream: static function (array $msg): void {
+            },
+        );
+        $cleanProxy->handleClientMessage(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'shutdown', 'params' => null]);
+        $cleanProxy->handleClientMessage(['jsonrpc' => '2.0', 'method' => 'exit', 'params' => null]);
+
+        expect($cleanProxy->shouldExit())->toBeTrue()
+            ->and($cleanProxy->exitCode())->toBe(0)
+        ;
+
+        if (\DIRECTORY_SEPARATOR !== '\\') {
+            $autoload = (string) realpath(__DIR__ . '/../../../vendor/autoload.php');
+            $runnerCode = 'require ' . var_export($autoload, true) . '; exit(\\TypePHP\\Lang\\Internal\\Lsp\\ProxyServer::runStdio([\\PHP_BINARY, "-r", "stream_get_contents(STDIN);"]));';
+
+            $runCase = static function (array $messages) use ($runnerCode): int {
+                $proc = proc_open([\PHP_BINARY, '-r', $runnerCode], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+                expect($proc)->not()->toBeFalse();
+                if (! \is_resource($proc)) {
+                    return -1;
+                }
+                foreach ($messages as $m) {
+                    fwrite($pipes[0], JsonRpcTransport::encode($m));
+                }
+                fclose($pipes[0]);
+                stream_get_contents($pipes[1]);
+                fclose($pipes[1]);
+                fclose($pipes[2]);
+
+                return proc_close($proc);
+            };
+
+            expect($runCase([
+                ['jsonrpc' => '2.0', 'method' => 'exit', 'params' => null],
+            ]))->toBe(1)
+                ->and($runCase([
+                    ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'shutdown', 'params' => null],
+                    ['jsonrpc' => '2.0', 'method' => 'exit', 'params' => null],
+                ]))->toBe(0)
+            ;
+        }
+    });
+
+    test('ProxyServer rewrites URIs and UTF-16 ranges on default passthrough requests and watched files', function () {
+        $projectDir = lspTestCreateDir('tphp-passthrough-proj');
+        $shadowDir = lspTestCreateDir('tphp-passthrough-shadow');
+
+        try {
+            mkdir($projectDir . '/src', 0777, true);
+            $runnerFile = $projectDir . '/src/Runner.tphp';
+            $boxFile = $projectDir . '/src/Box.tphp';
+
+            $runnerSource = "<?php\n\nclass Runner\n{\n    public function map<T>((T) => T \$fn): T\n    {\n        \$x = 1;\n\n        return \$x;\n    }\n}\n";
+            $boxSource = "<?php\n\nclass Box<T, U>\n{\n    public T \$val;\n}\n";
+            file_put_contents($runnerFile, $runnerSource);
+            file_put_contents($boxFile, $boxSource);
+
+            $workspace = new ShadowWorkspace($projectDir, $shadowDir);
+            /** @var list<array<string, mixed>> $clientInbox */
+            $clientInbox = [];
+            /** @var list<array<string, mixed>> $upstreamInbox */
+            $upstreamInbox = [];
+
+            $proxy = new ProxyServer(
+                sendToClient: static function (array $msg) use (&$clientInbox): void {
+                    $clientInbox[] = $msg;
+                },
+                sendToUpstream: static function (array $msg) use (&$upstreamInbox): void {
+                    $upstreamInbox[] = $msg;
+                },
+                workspace: $workspace,
+            );
+
+            $runnerUri = UriMapper::pathToUri($runnerFile);
+            $shadowRunnerUri = UriMapper::pathToUri($shadowDir . '/src/Runner.php');
+            $boxUri = UriMapper::pathToUri($boxFile);
+            $shadowBoxUri = UriMapper::pathToUri($shadowDir . '/src/Box.php');
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => ['rootUri' => UriMapper::pathToUri($projectDir)],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => [
+                    'textDocument' => [
+                        'uri' => $runnerUri,
+                        'languageId' => 'tphp',
+                        'version' => 1,
+                        'text' => $runnerSource,
+                    ],
+                ],
+            ]);
+
+            $transpiledLines = explode("\n", (string) file_get_contents($shadowDir . '/src/Runner.php'));
+            $genReturnLine = (int) array_search('        return $x;', $transpiledLines, true);
+            expect($genReturnLine)->toBeGreaterThan(8); // expanded docblock shifted lines down
+
+            // 1. textDocument/documentHighlight rewrites URI + position outgoing, and range incoming
+            $upstreamInbox = [];
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 10,
+                'method' => 'textDocument/documentHighlight',
+                'params' => [
+                    'textDocument' => ['uri' => $runnerUri],
+                    'position' => ['line' => 8, 'character' => 15],
+                ],
+            ]);
+
+            expect($upstreamInbox[0]['params']['textDocument']['uri'])->toBe($shadowRunnerUri)
+                ->and($upstreamInbox[0]['params']['position'])->toBe(['line' => $genReturnLine, 'character' => 15])
+            ;
+
+            $proxy->handleUpstreamMessage([
+                'jsonrpc' => '2.0',
+                'id' => 10,
+                'result' => [
+                    [
+                        'range' => [
+                            'start' => ['line' => $genReturnLine, 'character' => 15],
+                            'end' => ['line' => $genReturnLine, 'character' => 17],
+                        ],
+                        'kind' => 2,
+                    ],
+                ],
+            ]);
+
+            $hlRes = end($clientInbox);
+            expect($hlRes['result'][0]['range'])->toBe([
+                'start' => ['line' => 8, 'character' => 15],
+                'end' => ['line' => 8, 'character' => 17],
+            ]);
+
+            // 2. textDocument/inlayHint maps range outgoing and remaps position + cross-file location.uri incoming
+            $upstreamInbox = [];
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 11,
+                'method' => 'textDocument/inlayHint',
+                'params' => [
+                    'textDocument' => ['uri' => $runnerUri],
+                    'range' => [
+                        'start' => ['line' => 8, 'character' => 8],
+                        'end' => ['line' => 8, 'character' => 18],
+                    ],
+                ],
+            ]);
+
+            expect($upstreamInbox[0]['params']['textDocument']['uri'])->toBe($shadowRunnerUri)
+                ->and($upstreamInbox[0]['params']['range'])->toBe([
+                    'start' => ['line' => $genReturnLine, 'character' => 8],
+                    'end' => ['line' => $genReturnLine, 'character' => 18],
+                ])
+            ;
+
+            $boxLines = explode("\n", (string) file_get_contents($shadowDir . '/src/Box.php'));
+            $genBoxLine = (int) array_search('class Box', $boxLines, true);
+            expect($genBoxLine)->toBeGreaterThan(2);
+
+            $proxy->handleUpstreamMessage([
+                'jsonrpc' => '2.0',
+                'id' => 11,
+                'result' => [
+                    [
+                        'position' => ['line' => $genReturnLine, 'character' => 17],
+                        'label' => [
+                            [
+                                'value' => 'Box',
+                                'location' => [
+                                    'uri' => $shadowBoxUri,
+                                    'range' => [
+                                        'start' => ['line' => $genBoxLine, 'character' => 6],
+                                        'end' => ['line' => $genBoxLine, 'character' => 9],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ]);
+
+            $hintRes = end($clientInbox);
+            expect($hintRes['result'][0]['position'])->toBe(['line' => 8, 'character' => 17])
+                ->and($hintRes['result'][0]['label'][0]['location']['uri'])->toBe($boxUri)
+                ->and($hintRes['result'][0]['label'][0]['location']['range'])->toBe([
+                    'start' => ['line' => 2, 'character' => 6],
+                    'end' => ['line' => 2, 'character' => 9],
+                ])
+            ;
+
+            // 3. textDocument/foldingRange remaps startLine/endLine back to .tphp lines
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 12,
+                'method' => 'textDocument/foldingRange',
+                'params' => ['textDocument' => ['uri' => $runnerUri]],
+            ]);
+            $proxy->handleUpstreamMessage([
+                'jsonrpc' => '2.0',
+                'id' => 12,
+                'result' => [
+                    ['startLine' => $genReturnLine - 2, 'endLine' => $genReturnLine + 1],
+                ],
+            ]);
+
+            $foldRes = end($clientInbox);
+            expect($foldRes['result'][0])->toBe(['startLine' => 6, 'endLine' => 9]);
+
+            // 4. workspace/didChangeWatchedFiles syncs new disk .tphp files and rewrites change URI
+            $newTphp = $projectDir . '/src/Added.tphp';
+            $newTphpUri = UriMapper::pathToUri($newTphp);
+            $shadowAddedUri = UriMapper::pathToUri($shadowDir . '/src/Added.php');
+            file_put_contents($newTphp, "<?php\n\nclass Added<T> {}\n");
+
+            $upstreamInbox = [];
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'workspace/didChangeWatchedFiles',
+                'params' => [
+                    'changes' => [
+                        ['uri' => $newTphpUri, 'type' => 1],
+                    ],
+                ],
+            ]);
+
+            expect($upstreamInbox[0]['params']['changes'][0]['uri'])->toBe($shadowAddedUri)
+                ->and(is_file($shadowDir . '/src/Added.php'))->toBeTrue()
+            ;
+        } finally {
+            lspTestRemoveDir($projectDir);
+            lspTestRemoveDir($shadowDir);
+        }
+    });
 });

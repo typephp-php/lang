@@ -166,4 +166,43 @@ TPHP;
             removeTempDirRecursive($tmpDir);
         }
     });
+
+    test('invalidates directory classmap cache when nested subdirectories or zero-class .tphp files receive new classes', function () {
+        $tmpDir = createTempAutoloadDir();
+
+        try {
+            $subDir = $tmpDir . '/legacy/Nested/Sub';
+            mkdir($subDir, 0777, true);
+
+            file_put_contents($tmpDir . '/composer.json', (string) json_encode([
+                'autoload' => [
+                    'classmap' => ['legacy'],
+                ],
+            ]));
+
+            // Initially 0-class .tphp file + empty nested subdirectory
+            $emptyFile = $tmpDir . '/legacy/EmptyInitially.tphp';
+            file_put_contents($emptyFile, "<?php\n// placeholder\n");
+
+            ComposerAutoloadMap::setProjectRoot($tmpDir);
+            expect(TphpAutoloader::findFile('Legacy\\AppearedLater'))->toBeNull()
+                ->and(TphpAutoloader::findFile('Legacy\\Nested\\DeepClass'))->toBeNull()
+            ;
+
+            // 1. Add a class to the previously 0-class file without touching legacy/ mtime
+            file_put_contents($emptyFile, "<?php\nnamespace Legacy;\nclass AppearedLater {}\n");
+            @touch($emptyFile, time() + 5);
+
+            // 2. Add a brand new .tphp file inside the existing nested subdirectory without touching legacy/ mtime
+            $deepFile = $subDir . '/DeepClass.tphp';
+            file_put_contents($deepFile, "<?php\nnamespace Legacy\\Nested;\nclass DeepClass {}\n");
+            @touch($subDir, time() + 5);
+
+            expect(TphpAutoloader::findFile('Legacy\\AppearedLater'))->toBe($emptyFile)
+                ->and(TphpAutoloader::findFile('Legacy\\Nested\\DeepClass'))->toBe($deepFile)
+            ;
+        } finally {
+            removeTempDirRecursive($tmpDir);
+        }
+    });
 });

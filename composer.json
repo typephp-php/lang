@@ -3,7 +3,7 @@
     "description": "Typed PHP (.tphp) transpiler with runtime-first reified generics powered by TypePHP",
     "require": {
         "php": "^8.2",
-        "typephp/typephp": "dev-internal-improvements-69"
+        "typephp/typephp": "*"
     },
     "require-dev": {
         "pestphp/pest": "^5.0",

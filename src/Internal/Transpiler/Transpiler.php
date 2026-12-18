@@ -897,8 +897,8 @@ final class Transpiler
         // 5. Class property (`public|protected|private|var|readonly|static Type $prop ...`)
         if ($hasModifiers && $this->scopeKind === 'classlike') {
             if ($targetTok->id === \T_VARIABLE) {
-                // Untyped property (`public $x`)
-                $this->classPropMap[ltrim($targetTok->text, '$')] = 'untyped';
+                // Untyped property (`public $x`, `public $x = 1, $y;`)
+                $this->recordUntypedPropertyNames();
 
                 return false;
             }
@@ -2112,6 +2112,69 @@ final class Transpiler
         ]]);
     }
 
+    private function recordUntypedPropertyNames(): void
+    {
+        $stream = $this->stream;
+        $cp = $stream->checkpoint();
+
+        try {
+            $firstVar = $stream->current();
+            if ($firstVar === null || $firstVar->id !== \T_VARIABLE) {
+                return;
+            }
+
+            $this->classPropMap[ltrim($firstVar->text, '$')] = 'untyped';
+            $stream->advance();
+
+            $seenEquals = false;
+            while (! $stream->eof()) {
+                $t = $stream->current();
+                if ($t === null || $t->text === ';') {
+                    break;
+                }
+                if ($t->text === '=') {
+                    $seenEquals = true;
+                    $stream->advance();
+
+                    continue;
+                }
+                if ($t->text === ',' && $stream->peekSignificant(1)?->id === \T_VARIABLE) {
+                    $seenEquals = false;
+                    $stream->advance(); // `,`
+                    $stream->skipTrivia();
+                    $nextVar = $stream->current();
+                    if ($nextVar !== null && $nextVar->id === \T_VARIABLE) {
+                        $this->classPropMap[ltrim($nextVar->text, '$')] = 'untyped';
+                        $stream->advance();
+                    }
+
+                    continue;
+                }
+                if (! $seenEquals && $t->id === \ord('{')) {
+                    break;
+                }
+                if ($t->text === '(') {
+                    $stream->skipBalanced('(', ')');
+
+                    continue;
+                }
+                if ($t->text === '[') {
+                    $stream->skipBalanced('[', ']');
+
+                    continue;
+                }
+                if (TokenStream::isOpenBrace($t)) {
+                    $stream->skipBalanced('{', '}');
+
+                    continue;
+                }
+                $stream->advance();
+            }
+        } finally {
+            $stream->rollback($cp);
+        }
+    }
+
     private function tryProcessTypedProperty(int $declStartOffset, ?PhpToken $existingDoc): bool
     {
         $stream = $this->stream;
@@ -2161,6 +2224,8 @@ final class Transpiler
         $seenEquals = false;
         $hasHooks = false;
         $hasSetHook = false;
+        $parenDepth = 0;
+        $bracketDepth = 0;
         $forceEraseSetToMixed = $propInvariance !== null;
 
         // Advance past property name and optional `, $other` / `= default;` / PHP 8.4 `{ hooks }`
@@ -2169,18 +2234,24 @@ final class Transpiler
             if ($t === null) {
                 break;
             }
-            if ($t->text === ';') {
+            if ($t->text === ';' && $parenDepth === 0 && $bracketDepth === 0) {
                 $stream->advance();
 
                 break;
             }
-            if ($t->text === '=' && ! $seenEquals) {
+            if ($t->text === '=' && ! $seenEquals && $parenDepth === 0 && $bracketDepth === 0) {
                 $seenEquals = true;
                 $stream->advance();
 
                 continue;
             }
-            if (! $seenEquals && $t->text === ',' && $stream->peekSignificant(1)?->id === \T_VARIABLE) {
+            if (
+                $parenDepth === 0
+                && $bracketDepth === 0
+                && $t->text === ','
+                && $stream->peekSignificant(1)?->id === \T_VARIABLE
+            ) {
+                $seenEquals = false;
                 $stream->advance(); // `,`
                 $stream->skipTrivia();
                 $nextVar = $stream->current();
@@ -2191,7 +2262,7 @@ final class Transpiler
 
                 continue;
             }
-            if ($t->id === \ord('{') && ! $seenEquals) {
+            if ($t->id === \ord('{') && ! $seenEquals && $parenDepth === 0 && $bracketDepth === 0) {
                 $hasHooks = true;
                 $this->processPropertyHooks($forceEraseSetToMixed, $hasSetHook);
 
@@ -2250,6 +2321,17 @@ final class Transpiler
                     continue;
                 }
             }
+
+            if ($t->text === '(') {
+                $parenDepth++;
+            } elseif ($t->text === ')' && $parenDepth > 0) {
+                $parenDepth--;
+            } elseif ($t->text === '[') {
+                $bracketDepth++;
+            } elseif ($t->text === ']' && $bracketDepth > 0) {
+                $bracketDepth--;
+            }
+
             $stream->advance();
         }
 

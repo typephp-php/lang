@@ -204,4 +204,44 @@ describe('BackendInstaller & Auto-Download Discovery', function () {
             backendTestRemoveDir($tmpDir);
         }
     });
+
+    test('BackendLocator discovers phpantom_lsp nested multiple levels inside VS Code globalStorage', function () {
+        $tmpDir = backendTestCreateDir('tphp-locator-vscode');
+        $fakeHome = $tmpDir . '/home';
+        $binName = \DIRECTORY_SEPARATOR === '\\' ? 'phpantom_lsp.exe' : 'phpantom_lsp';
+
+        $nestedDir = \DIRECTORY_SEPARATOR === '\\'
+            ? ($tmpDir . '/appdata/Code/User/globalStorage/phpantom.phpantom/1.2.3/bin')
+            : ($fakeHome . '/.config/Code/User/globalStorage/phpantom.phpantom/1.2.3/bin');
+        $nestedBin = $nestedDir . '/' . $binName;
+
+        $backup = [];
+        foreach (['TPHP_LSP_BACKEND', 'PATH', 'HOME', 'USERPROFILE', 'APPDATA', 'XDG_CACHE_HOME', 'LOCALAPPDATA'] as $k) {
+            $backup[$k] = getenv($k);
+        }
+
+        try {
+            mkdir($nestedDir, 0777, true);
+            file_put_contents($nestedBin, "binary\n");
+
+            putenv('TPHP_LSP_BACKEND');
+            putenv('PATH=/nonexistent');
+            putenv('HOME=' . $fakeHome);
+            putenv('USERPROFILE=' . $fakeHome);
+            putenv('APPDATA=' . $tmpDir . '/appdata');
+            putenv('XDG_CACHE_HOME=' . $tmpDir . '/no-cache');
+            putenv('LOCALAPPDATA=' . $tmpDir . '/no-cache');
+
+            expect(BackendLocator::resolve())->toBe([$nestedBin]);
+        } finally {
+            foreach ($backup as $k => $v) {
+                if ($v === false) {
+                    putenv($k);
+                } else {
+                    putenv($k . '=' . $v);
+                }
+            }
+            backendTestRemoveDir($tmpDir);
+        }
+    });
 });

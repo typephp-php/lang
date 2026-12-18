@@ -372,8 +372,9 @@ final class DiagnosticFilter
             return null;
         }
 
+        $isNonEmpty = $eLine > $sLine || ($eLine === $sLine && $eChar > $sChar);
         $mappedStart = $sourceMap->toSourcePosition($sLine, $sChar, utf16: true);
-        $mappedEnd = $sourceMap->toSourcePosition($eLine, $eChar, utf16: true);
+        $mappedEnd = $sourceMap->toSourcePosition($eLine, $eChar, utf16: true, isRangeEnd: $isNonEmpty);
 
         return [
             'start' => ['line' => $mappedStart['line'], 'character' => $mappedStart['column']],

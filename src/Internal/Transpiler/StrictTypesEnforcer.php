@@ -8,7 +8,8 @@ use TypePHP\Lang\Exception\TranspileError;
 
 /**
  * Enforces strict typing in .tphp files:
- * - Rejects explicit `declare(strict_types=0)` anywhere in the file with TranspileError.
+ * - Rejects explicit `declare(strict_types=0)` (and invalid non-1 values) anywhere in the file with TranspileError.
+ * - Strips a leading UTF-8 BOM on pure PHP / shebang scripts so `declare(strict_types=1);` remains valid.
  * - Auto-injects `declare(strict_types=1);` into the opening `<?php` tag when omitted,
  *   preserving exact 1-to-1 line numbers (skipping mixed HTML templates & short echo tags).
  *
@@ -23,6 +24,7 @@ final class StrictTypesEnforcer
         try {
             $firstOpenTag = null;
             $hasLeadingHtml = false;
+            $leadingBomPos = null;
             $hasStrictTypesOne = false;
 
             while (! $stream->eof()) {
@@ -32,7 +34,15 @@ final class StrictTypesEnforcer
                 }
 
                 if ($tok->id === \T_INLINE_HTML && $firstOpenTag === null) {
-                    if (! self::isCliShebang($tok->text)) {
+                    $html = $tok->text;
+                    if ($tok->pos === 0 && str_starts_with($html, "\xEF\xBB\xBF")) {
+                        $afterBom = substr($html, 3);
+                        if ($afterBom === '' || self::isCliShebang($afterBom)) {
+                            $leadingBomPos = 0;
+                        } else {
+                            $hasLeadingHtml = true;
+                        }
+                    } elseif (! self::isCliShebang($html)) {
                         $hasLeadingHtml = true;
                     }
                     $stream->advance();
@@ -71,6 +81,10 @@ final class StrictTypesEnforcer
                 }
 
                 $stream->advance();
+            }
+
+            if ($leadingBomPos !== null && $firstOpenTag !== null && ! $hasLeadingHtml) {
+                $patches->add($leadingBomPos, $leadingBomPos + 3, '');
             }
 
             if ($firstOpenTag !== null && ! $hasLeadingHtml && ! $hasStrictTypesOne) {
@@ -125,7 +139,10 @@ final class StrictTypesEnforcer
                     $stream->skipTrivia();
 
                     $valTok = $stream->current();
-                    if ($valTok !== null && $valTok->text === '0') {
+                    $afterVal = $stream->peekSignificant(1);
+                    $endsCleanly = $afterVal !== null && ($afterVal->text === ',' || $afterVal->text === ')');
+
+                    if ($valTok !== null && $valTok->text === '0' && $endsCleanly) {
                         throw new TranspileError(
                             'declare(strict_types=0) is not allowed in .tphp files',
                             $stream->sourceFile(),
@@ -133,8 +150,14 @@ final class StrictTypesEnforcer
                         );
                     }
 
-                    if ($valTok !== null && $valTok->text === '1') {
+                    if ($valTok !== null && $valTok->text === '1' && $endsCleanly) {
                         $foundStrictOne = true;
+                    } else {
+                        throw new TranspileError(
+                            'Invalid declare(strict_types=...) value in .tphp files; only strict_types=1 is allowed',
+                            $stream->sourceFile(),
+                            $directiveLine,
+                        );
                     }
                 }
             }

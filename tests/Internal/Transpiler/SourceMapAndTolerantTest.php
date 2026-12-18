@@ -177,4 +177,46 @@ TPHP;
             ->and($result->code)->toContain('/** @param positive-int $x */ public function ok(int $x): int')
         ;
     });
+
+    test('maps non-empty range ends before deleted generic arguments while preserving full replaced type spans', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+class Box<T, U>
+{
+    public function take(positive-int $n): void {}
+}
+TPHP;
+
+        $res = Lang::transpileWithMap($tphp, 'src/RangeEnd.tphp', tolerant: true, lspMode: true);
+        $map = $res->sourceMap;
+        $genLines = explode("\n", $res->code);
+
+        $genBoxLine = (int) array_search('class Box', $genLines, true);
+        expect($map->toSourcePosition($genBoxLine, 6, utf16: true))
+            ->toBe(['line' => 2, 'column' => 6])
+            ->and($map->toSourcePosition($genBoxLine, 9, utf16: true, isRangeEnd: true))
+            ->toBe(['line' => 2, 'column' => 9])
+            // Point cursor at `\n` right after `Box` still maps after `<T, U>`
+            ->and($map->toSourcePosition($genBoxLine, 9, utf16: true, isRangeEnd: false))
+            ->toBe(['line' => 2, 'column' => 15])
+        ;
+
+        $genMethodLine = null;
+        foreach ($genLines as $idx => $lineText) {
+            if (str_contains($lineText, 'public function take(')) {
+                $genMethodLine = $idx;
+
+                break;
+            }
+        }
+        expect($genMethodLine)->not()->toBeNull();
+        /** @var int $genMethodLine */
+        $genIntStart = (int) strpos($genLines[$genMethodLine], 'take(int $n)') + 5;
+        expect($map->toSourcePosition($genMethodLine, $genIntStart, utf16: true))
+            ->toBe(['line' => 4, 'column' => 25])
+            ->and($map->toSourcePosition($genMethodLine, $genIntStart + 3, utf16: true, isRangeEnd: true))
+            ->toBe(['line' => 4, 'column' => 37])
+        ;
+    });
 });

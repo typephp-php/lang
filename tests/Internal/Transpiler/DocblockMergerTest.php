@@ -136,4 +136,39 @@ PHP;
             ->and($out)->toContain('@phpstan-import-type Money from MoneyTypes as Price')
         ;
     });
+
+    test('deduplicates @phpstan-type, @psalm-type, and @type aliases consistently', function () {
+        $src = <<<'PHP'
+<?php
+
+/**
+ * @psalm-type UserId positive-int
+ * @phpstan-type OrderId positive-int
+ */
+class Aliased {}
+PHP;
+
+        $stream = TokenStream::fromSource($src);
+        while (! $stream->eof() && $stream->currentId() !== \T_CLASS) {
+            $stream->advance();
+        }
+        $tok = $stream->current();
+        expect($tok)->not()->toBeNull();
+        /** @var PhpToken $tok */
+        $existingDoc = $stream->findPrecedingDocblock($stream->index());
+
+        $patches = new PatchSet();
+        DocblockMerger::addDocblockPatch($patches, $tok->pos, $existingDoc, [
+            '@phpstan-type UserId positive-int',
+            '@phpstan-type OrderId int',
+            '@phpstan-type FreshId positive-int',
+        ]);
+        $out = $patches->apply($src);
+
+        expect(substr_count($out, "\n"))->toBe(substr_count($src, "\n"))
+            ->and($out)->not()->toContain('@phpstan-type UserId')
+            ->and($out)->not()->toContain('@phpstan-type OrderId int')
+            ->and($out)->toContain('@phpstan-type FreshId positive-int')
+        ;
+    });
 });

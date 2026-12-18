@@ -484,7 +484,7 @@ final class DocblockMerger
             return $tName !== null ? ('template:' . $tName) : null;
         }
 
-        if ($normalized === '@phpstan-type' || $normalized === '@type') {
+        if ($normalized === '@type') {
             $aName = self::extractFirstIdentifier($rest);
 
             return $aName !== null ? ('type:' . $aName) : null;

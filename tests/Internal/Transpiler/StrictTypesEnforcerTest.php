@@ -91,4 +91,49 @@ describe('StrictTypesEnforcer', function () {
             expect(enforceStrictTypes($short))->toBe("<?php declare(strict_types=1);\n\nclass Box {}\n");
         }
     });
+
+    test('strips leading UTF-8 BOM on pure PHP and shebang .tphp files while leaving BOM-prefixed HTML templates untouched', function () {
+        $bom = "\xEF\xBB\xBF";
+
+        $bomPhp = $bom . "<?php\n\nfunction add(int \$a): int\n{\n    return \$a;\n}\n";
+        $bomOut = enforceStrictTypes($bomPhp, 'src/Bom.tphp');
+
+        expect($bomOut)->toBe("<?php declare(strict_types=1);\n\nfunction add(int \$a): int\n{\n    return \$a;\n}\n")
+            ->and(substr_count($bomOut, "\n"))->toBe(substr_count($bomPhp, "\n"))
+        ;
+
+        $bomExplicit = $bom . "<?php\n\ndeclare(strict_types=1);\n\necho 1;\n";
+        expect(enforceStrictTypes($bomExplicit))->toBe("<?php\n\ndeclare(strict_types=1);\n\necho 1;\n");
+
+        $bomCli = $bom . "#!/usr/bin/env php\n<?php\n\necho 1;\n";
+        expect(enforceStrictTypes($bomCli))->toBe("#!/usr/bin/env php\n<?php declare(strict_types=1);\n\necho 1;\n");
+
+        $bomHtml = $bom . "<div>Hello</div>\n<?php echo 'world'; ?>\n";
+        expect(enforceStrictTypes($bomHtml))->toBe($bomHtml);
+
+        $bomShortEcho = $bom . "<?= \$title ?>\n";
+        expect(enforceStrictTypes($bomShortEcho))->toBe($bomShortEcho);
+    });
+
+    test('throws TranspileError when declare(strict_types=...) uses invalid non-0/1 values', function () {
+        $invalidTwo = "<?php\n\ndeclare(strict_types=2);\n";
+        $invalidString = "<?php\n\ndeclare(strict_types='1');\n";
+
+        expect(static fn () => enforceStrictTypes($invalidTwo, 'src/BadStrict.tphp'))
+            ->toThrow(TranspileError::class, 'Invalid declare(strict_types=...)')
+        ;
+
+        expect(static fn () => enforceStrictTypes($invalidString, 'src/BadStrict.tphp'))
+            ->toThrow(TranspileError::class, 'Invalid declare(strict_types=...)')
+        ;
+
+        try {
+            enforceStrictTypes($invalidTwo, 'src/BadStrict.tphp');
+            expect(false)->toBeTrue('Expected TranspileError');
+        } catch (TranspileError $e) {
+            expect($e->getFile())->toBe('src/BadStrict.tphp')
+                ->and($e->getLine())->toBe(3)
+            ;
+        }
+    });
 });

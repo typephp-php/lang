@@ -39,7 +39,7 @@ final class ClassMapScanner
     private static array $fileCache = [];
 
     /**
-     * @var array<string, array{mtime: int, map: array<string, string>}>
+     * @var array<string, array{dirs: array<string, int>, files: list<string>, map: array<string, string>}>
      */
     private static array $dirCache = [];
 
@@ -83,17 +83,18 @@ final class ClassMapScanner
         $realDir = realpath($directory);
         $normDir = str_replace('\\', '/', $realDir !== false ? $realDir : $directory);
 
-        clearstatcache(true, $normDir);
-        $dirMtime = @filemtime($normDir);
-        $mtimeInt = $dirMtime !== false ? $dirMtime : 0;
+        if (! is_dir($normDir)) {
+            return [];
+        }
 
-        if (isset(self::$dirCache[$normDir]) && self::$dirCache[$normDir]['mtime'] === $mtimeInt) {
-            $cachedMap = self::$dirCache[$normDir]['map'];
+        if (isset(self::$dirCache[$normDir])) {
+            $cached = self::$dirCache[$normDir];
             $allFresh = true;
-            foreach (array_unique(array_values($cachedMap)) as $file) {
-                clearstatcache(true, $file);
-                $fMtime = @filemtime($file);
-                if ($fMtime === false || ! isset(self::$fileCache[$file]) || self::$fileCache[$file]['mtime'] !== $fMtime) {
+
+            foreach ($cached['dirs'] as $cachedDir => $expectedDirMtime) {
+                clearstatcache(true, $cachedDir);
+                $curDirMtime = @filemtime($cachedDir);
+                if ($curDirMtime === false || $curDirMtime !== $expectedDirMtime) {
                     $allFresh = false;
 
                     break;
@@ -101,33 +102,67 @@ final class ClassMapScanner
             }
 
             if ($allFresh) {
-                return $cachedMap;
+                foreach ($cached['files'] as $file) {
+                    clearstatcache(true, $file);
+                    $fMtime = @filemtime($file);
+                    if ($fMtime === false || ! isset(self::$fileCache[$file]) || self::$fileCache[$file]['mtime'] !== $fMtime) {
+                        $allFresh = false;
+
+                        break;
+                    }
+                }
+            }
+
+            if ($allFresh) {
+                return $cached['map'];
             }
         }
 
+        clearstatcache(true, $normDir);
+        $rootMtime = @filemtime($normDir);
+        /** @var array<string, int> $dirs */
+        $dirs = [$normDir => $rootMtime !== false ? $rootMtime : 0];
+        /** @var list<string> $files */
+        $files = [];
         /** @var array<string, string> $map */
         $map = [];
+
         $iterator = new RecursiveIteratorIterator(
             new RecursiveDirectoryIterator($normDir, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::SELF_FIRST,
         );
 
         foreach ($iterator as $fileInfo) {
-            if (! ($fileInfo instanceof SplFileInfo) || ! $fileInfo->isFile()) {
+            if (! ($fileInfo instanceof SplFileInfo)) {
                 continue;
             }
-            if (strtolower($fileInfo->getExtension()) !== 'tphp') {
+
+            if ($fileInfo->isDir()) {
+                $realSub = $fileInfo->getRealPath();
+                $normSub = str_replace('\\', '/', $realSub !== false ? $realSub : $fileInfo->getPathname());
+                clearstatcache(true, $normSub);
+                $subMtime = @filemtime($normSub);
+                $dirs[$normSub] = $subMtime !== false ? $subMtime : 0;
+
+                continue;
+            }
+
+            if (! $fileInfo->isFile() || strtolower($fileInfo->getExtension()) !== 'tphp') {
                 continue;
             }
 
             $realFile = $fileInfo->getRealPath();
-            $filePath = $realFile !== false ? $realFile : $fileInfo->getPathname();
+            $filePath = str_replace('\\', '/', $realFile !== false ? $realFile : $fileInfo->getPathname());
+            $files[] = $filePath;
+
             foreach (self::scanFile($filePath) as $lowerFqcn => $resolvedPath) {
                 $map[$lowerFqcn] = $resolvedPath;
             }
         }
 
         self::$dirCache[$normDir] = [
-            'mtime' => $mtimeInt,
+            'dirs' => $dirs,
+            'files' => $files,
             'map' => $map,
         ];
 

@@ -944,7 +944,8 @@ final class HierarchySymbolScanner
 
                 continue;
             }
-            if (! $seenEquals && $t->text === ',' && $stream->peekSignificant(1)?->id === \T_VARIABLE) {
+            if ($t->text === ',' && $stream->peekSignificant(1)?->id === \T_VARIABLE) {
+                $seenEquals = false;
                 $stream->advance(); // `,`
                 $stream->skipTrivia();
                 $nextVar = $stream->current();
@@ -955,7 +956,7 @@ final class HierarchySymbolScanner
 
                 continue;
             }
-            if ($t->id === \ord('{')) {
+            if (! $seenEquals && $t->id === \ord('{')) {
                 $hasHooks = true;
                 $hasSet = self::scanHookBlockHasSet($stream);
 
@@ -968,6 +969,11 @@ final class HierarchySymbolScanner
             }
             if ($t->text === '[') {
                 $stream->skipBalanced('[', ']');
+
+                continue;
+            }
+            if (TokenStream::isOpenBrace($t)) {
+                $stream->skipBalanced('{', '}');
 
                 continue;
             }

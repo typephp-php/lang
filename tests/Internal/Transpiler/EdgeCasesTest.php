@@ -349,4 +349,72 @@ TPHP;
             ->toBe(['line' => 2, 'column' => (int) $srcVarUtf16Col])
         ;
     });
+
+    // Edge Case #8: Multi-property declarations with defaults (untyped & mixed/template)
+    test('handles multi-property declarations with initializers across untyped and generic mixed overrides', function () {
+        $sameFile = <<<'TPHP'
+<?php
+
+class MultiUntypedParent
+{
+    public $first = 1, $second = [1, 2], $third;
+}
+
+class MultiUntypedChild extends MultiUntypedParent
+{
+    public positive-int $first;
+    public positive-int $second;
+    public non-empty-string $third;
+}
+
+class MultiMixedParent<T>
+{
+    public mixed $a = null, $b = null;
+    public ?T $c = null, $d = null;
+}
+
+class MultiMixedChild extends MultiMixedParent<int>
+{
+    public int $a = 1;
+    public int $b = 2;
+    public int $c = 3;
+    public int $d = 4;
+}
+TPHP;
+
+        $php = Transpiler::transpile($sameFile, 'src/MultiProps.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($sameFile, "\n"))
+            ->and($php)->toContain('/** @var positive-int */ public $first;')
+            ->and($php)->toContain('/** @var positive-int */ public $second;')
+            ->and($php)->toContain('/** @var non-empty-string */ public $third;')
+            ->and($php)->toContain('/** @var int */ public mixed $a = 1;')
+            ->and($php)->toContain('/** @var int */ public mixed $b = 2;')
+            ->and($php)->toContain('/** @var int */ public mixed $c = 3;')
+            ->and($php)->toContain('/** @var int */ public mixed $d = 4;')
+        ;
+
+        // Also verify forward-declared multi-property parent
+        $forwardFile = <<<'TPHP'
+<?php
+
+class ForwardMultiChild extends ForwardMultiParent
+{
+    public positive-int $alpha;
+    public non-empty-string $beta;
+}
+
+class ForwardMultiParent
+{
+    public $alpha = 10, $beta;
+}
+TPHP;
+
+        $forwardPhp = Transpiler::transpile($forwardFile, 'src/ForwardMulti.tphp');
+
+        expect(substr_count($forwardPhp, "\n"))->toBe(substr_count($forwardFile, "\n"))
+            ->and($forwardPhp)->toContain('/** @var positive-int */ public $alpha;')
+            ->and($forwardPhp)->toContain('/** @var non-empty-string */ public $beta;')
+        ;
+    });
 });

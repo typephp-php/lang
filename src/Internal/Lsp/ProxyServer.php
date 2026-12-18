@@ -30,8 +30,6 @@ use TypePHP\Lang\TranspileResult;
  *     inTypePosition: bool,
  *     typePrefix: string,
  *     cursorOffset: int,
- *     virtualInsertOffset: ?int,
- *     virtualInsertLength: int,
  *     probeLine: ?int,
  *     probeVersion: ?int,
  *     realLine: int,
@@ -93,6 +91,11 @@ final class ProxyServer
     public function shouldExit(): bool
     {
         return $this->exitRequested;
+    }
+
+    public function exitCode(): int
+    {
+        return $this->shutdownRequested ? 0 : 1;
     }
 
     /**
@@ -190,11 +193,7 @@ final class ProxyServer
             return;
         }
 
-        // Default pass-through with basic URI rewriting
-        if ($id !== null) {
-            $this->pendingRequests[$id] = self::emptyPending($method);
-        }
-        ($this->sendToUpstream)($msg);
+        $this->handleDefaultPassthrough($msg, $method, $id);
     }
 
     /**
@@ -292,6 +291,7 @@ final class ProxyServer
             return;
         }
 
+        $msg['result'] = $this->rewritePassthroughResult($msg['result'] ?? null, $pending['sourceMap']);
         ($this->sendToClient)($msg);
     }
 
@@ -405,7 +405,7 @@ final class ProxyServer
         }
         @proc_close($proc);
 
-        return $proxy->shutdownRequested ? 0 : 0;
+        return $proxy->exitCode();
     }
 
     /**
@@ -721,8 +721,6 @@ final class ProxyServer
                     'inTypePosition' => true,
                     'typePrefix' => $typePrefix,
                     'cursorOffset' => $prep['cursorOffset'],
-                    'virtualInsertOffset' => null,
-                    'virtualInsertLength' => 0,
                     'probeLine' => $probe['line'],
                     'probeVersion' => $probeVer,
                     'realLine' => $line,
@@ -751,8 +749,6 @@ final class ProxyServer
                 'inTypePosition' => $prep['inTypePosition'],
                 'typePrefix' => $typePrefix,
                 'cursorOffset' => $prep['cursorOffset'],
-                'virtualInsertOffset' => null,
-                'virtualInsertLength' => 0,
                 'probeLine' => null,
                 'probeVersion' => null,
                 'realLine' => $line,
@@ -809,8 +805,6 @@ final class ProxyServer
                 'inTypePosition' => false,
                 'typePrefix' => '',
                 'cursorOffset' => 0,
-                'virtualInsertOffset' => null,
-                'virtualInsertLength' => 0,
                 'probeLine' => null,
                 'probeVersion' => null,
                 'realLine' => 0,
@@ -854,8 +848,6 @@ final class ProxyServer
                 'inTypePosition' => false,
                 'typePrefix' => '',
                 'cursorOffset' => 0,
-                'virtualInsertOffset' => null,
-                'virtualInsertLength' => 0,
                 'probeLine' => null,
                 'probeVersion' => null,
                 'realLine' => 0,
@@ -1016,8 +1008,6 @@ final class ProxyServer
                 'inTypePosition' => false,
                 'typePrefix' => '',
                 'cursorOffset' => 0,
-                'virtualInsertOffset' => null,
-                'virtualInsertLength' => 0,
                 'probeLine' => null,
                 'probeVersion' => null,
                 'realLine' => 0,
@@ -1196,30 +1186,6 @@ final class ProxyServer
         $mappedRange = self::mapRangeToSource($range, $map);
         if ($mappedRange === null) {
             return null;
-        }
-
-        // If a virtual `>` or `mixed>` was inserted at the cursor during completion,
-        // ensure the mapped edit range never extends past the real cursor into inserted bytes
-        if ($pending['virtualInsertOffset'] !== null && $pending['source'] !== null) {
-            $cursorOffset = $pending['virtualInsertOffset'];
-            $endOffset = CompletionEnricher::utf16PositionToByteOffset(
-                $pending['source'],
-                $mappedRange['end']['line'],
-                $mappedRange['end']['character'],
-            );
-            if ($endOffset > $cursorOffset) {
-                $clamped = $map->toSourcePosition($mappedRange['start']['line'], $mappedRange['start']['character'], utf16: true);
-                // Recompute real cursor (line, utf16Col) from `$cursorOffset`
-                $realCursorPos = self::byteOffsetToUtf16Position($pending['source'], $cursorOffset);
-                $mappedRange['end'] = ['line' => $realCursorPos['line'], 'character' => $realCursorPos['column']];
-                if (
-                    $mappedRange['start']['line'] > $mappedRange['end']['line']
-                    || ($mappedRange['start']['line'] === $mappedRange['end']['line'] && $mappedRange['start']['character'] > $mappedRange['end']['character'])
-                ) {
-                    $mappedRange['start'] = $mappedRange['end'];
-                }
-                unset($clamped);
-            }
         }
 
         $textEdit['range'] = $mappedRange;
@@ -1447,6 +1413,334 @@ final class ProxyServer
     }
 
     /**
+     * @param array<string, mixed> $msg
+     */
+    private function handleDefaultPassthrough(array $msg, string $method, int|string|null $id): void
+    {
+        $params = self::asArray($msg['params'] ?? null);
+        $realUri = null;
+        $sourceMap = null;
+
+        if ($params !== null) {
+            $textDoc = self::asArray($params['textDocument'] ?? null);
+            if ($textDoc !== null) {
+                $docUri = self::asString($textDoc['uri'] ?? null);
+                if ($docUri !== null) {
+                    $resolved = $this->resolveShadowTarget($docUri);
+                    if ($resolved !== null) {
+                        $realUri = $docUri;
+                        $sourceMap = $resolved['sourceMap'];
+                        $textDoc['uri'] = $resolved['shadowUri'];
+                        $params['textDocument'] = $textDoc;
+                    }
+                }
+            }
+
+            $item = self::asArray($params['item'] ?? null);
+            if ($item !== null) {
+                $itemUri = self::asString($item['uri'] ?? null);
+                if ($itemUri !== null) {
+                    $resolved = $this->resolveShadowTarget($itemUri);
+                    if ($resolved !== null) {
+                        $realUri ??= $itemUri;
+                        $sourceMap ??= $resolved['sourceMap'];
+                        $item['uri'] = $resolved['shadowUri'];
+                        if ($resolved['sourceMap'] !== null) {
+                            foreach (['range', 'selectionRange'] as $rKey) {
+                                if (isset($item[$rKey]) && \is_array($item[$rKey])) {
+                                    $mapped = self::mapRangeToGenerated(self::asArray($item[$rKey]), $resolved['sourceMap']);
+                                    if ($mapped !== null) {
+                                        $item[$rKey] = $mapped;
+                                    }
+                                }
+                            }
+                        }
+                        $params['item'] = $item;
+                    }
+                }
+            }
+
+            if ($sourceMap !== null) {
+                if (isset($params['position']) && \is_array($params['position'])) {
+                    $mappedPos = self::mapPositionToGenerated(self::asArray($params['position']), $sourceMap);
+                    if ($mappedPos !== null) {
+                        $params['position'] = $mappedPos;
+                    }
+                }
+
+                if (isset($params['positions']) && \is_array($params['positions'])) {
+                    $mappedPositions = [];
+                    foreach ($params['positions'] as $posItem) {
+                        $mappedPos = self::mapPositionToGenerated(self::asArray($posItem), $sourceMap);
+                        $mappedPositions[] = $mappedPos ?? $posItem;
+                    }
+                    $params['positions'] = $mappedPositions;
+                }
+
+                if (isset($params['range']) && \is_array($params['range'])) {
+                    $mappedRange = self::mapRangeToGenerated(self::asArray($params['range']), $sourceMap);
+                    if ($mappedRange !== null) {
+                        $params['range'] = $mappedRange;
+                    }
+                }
+            }
+
+            if ($method === 'workspace/didChangeWatchedFiles' && isset($params['changes']) && \is_array($params['changes'])) {
+                $rewrittenChanges = [];
+                foreach ($params['changes'] as $change) {
+                    $cArr = self::asArray($change);
+                    if ($cArr === null) {
+                        continue;
+                    }
+                    $cUri = self::asString($cArr['uri'] ?? null);
+                    if ($cUri !== null) {
+                        $resolved = $this->resolveShadowTarget($cUri);
+                        if ($resolved !== null) {
+                            $cPath = UriMapper::uriToPath($cUri);
+                            $cType = self::asInt($cArr['type'] ?? null);
+                            if (
+                                $cPath !== null
+                                && UriMapper::isTphpPath($cPath)
+                                && ! isset($this->documents[$cUri])
+                                && $this->workspace !== null
+                            ) {
+                                if ($cType === 3) {
+                                    $shadowPath = $this->workspace->uriMapper()->toShadowPath($cPath);
+                                    if (is_file($shadowPath)) {
+                                        @unlink($shadowPath);
+                                    }
+                                } elseif (is_file($cPath)) {
+                                    $src = @file_get_contents($cPath);
+                                    if ($src !== false) {
+                                        $transpiled = Lang::transpileWithMap($src, $cPath, tolerant: true, lspMode: true);
+                                        $this->workspace->writeShadowFile($cPath, $transpiled->code);
+                                    }
+                                }
+                            }
+                            $cArr['uri'] = $resolved['shadowUri'];
+                        }
+                    }
+                    $rewrittenChanges[] = $cArr;
+                }
+                $params['changes'] = $rewrittenChanges;
+            }
+
+            $msg['params'] = $params;
+        }
+
+        if ($id !== null) {
+            $pending = self::emptyPending($method);
+            $pending['realUri'] = $realUri;
+            $pending['sourceMap'] = $sourceMap;
+            if ($realUri !== null && isset($this->documents[$realUri])) {
+                $pending['source'] = $this->documents[$realUri]['source'];
+            }
+            $this->pendingRequests[$id] = $pending;
+        }
+
+        ($this->sendToUpstream)($msg);
+    }
+
+    /**
+     * @return array{shadowUri: string, sourceMap: ?SourceMap}|null
+     */
+    private function resolveShadowTarget(string $realUri): ?array
+    {
+        if (isset($this->documents[$realUri])) {
+            $doc = $this->documents[$realUri];
+
+            return [
+                'shadowUri' => $doc['shadowUri'],
+                'sourceMap' => $doc['result']->sourceMap,
+            ];
+        }
+
+        $path = UriMapper::uriToPath($realUri);
+        if ($path === null || ! UriMapper::isTphpPath($path) || $this->workspace === null) {
+            return null;
+        }
+
+        $shadowUri = $this->workspace->uriMapper()->toShadowUri($realUri);
+        if ($shadowUri === $realUri) {
+            return null;
+        }
+
+        return [
+            'shadowUri' => $shadowUri,
+            'sourceMap' => $this->getSourceMapForUri($realUri),
+        ];
+    }
+
+    private function rewritePassthroughResult(mixed $value, ?SourceMap $defaultMap): mixed
+    {
+        if (! \is_array($value) || $value === []) {
+            return $value;
+        }
+
+        $activeMap = $defaultMap;
+
+        if (isset($value['uri']) && \is_string($value['uri'])) {
+            $realUri = $this->resolveRealUri($value['uri']);
+            $value['uri'] = $realUri;
+            $activeMap = $this->getSourceMapForUri($realUri);
+        } elseif (isset($value['targetUri']) && \is_string($value['targetUri'])) {
+            $realTarget = $this->resolveRealUri($value['targetUri']);
+            $value['targetUri'] = $realTarget;
+            $activeMap = $this->getSourceMapForUri($realTarget);
+        } elseif (isset($value['target']) && \is_string($value['target'])) {
+            $value['target'] = $this->resolveRealUri($value['target']);
+        }
+
+        if ($activeMap !== null) {
+            foreach (['range', 'selectionRange', 'targetRange', 'targetSelectionRange'] as $rangeKey) {
+                if (isset($value[$rangeKey]) && \is_array($value[$rangeKey])) {
+                    $mapped = self::mapRangeToSource(self::asArray($value[$rangeKey]), $activeMap);
+                    if ($mapped !== null) {
+                        $value[$rangeKey] = $mapped;
+                    }
+                }
+            }
+
+            if (isset($value['position']) && \is_array($value['position'])) {
+                $mappedPos = self::mapPositionToSource(self::asArray($value['position']), $activeMap);
+                if ($mappedPos !== null) {
+                    $value['position'] = $mappedPos;
+                }
+            }
+
+            if (
+                isset($value['startLine'], $value['endLine'])
+                && \is_int($value['startLine'])
+                && \is_int($value['endLine'])
+            ) {
+                $startChar = self::asInt($value['startCharacter'] ?? null) ?? 0;
+                $endChar = self::asInt($value['endCharacter'] ?? null) ?? 0;
+                $mappedStart = $activeMap->toSourcePosition($value['startLine'], $startChar, utf16: true);
+                $mappedEnd = $activeMap->toSourcePosition($value['endLine'], $endChar, utf16: true);
+                $value['startLine'] = $mappedStart['line'];
+                $value['endLine'] = $mappedEnd['line'];
+                if (isset($value['startCharacter']) && \is_int($value['startCharacter'])) {
+                    $value['startCharacter'] = $mappedStart['column'];
+                }
+                if (isset($value['endCharacter']) && \is_int($value['endCharacter'])) {
+                    $value['endCharacter'] = $mappedEnd['column'];
+                }
+            }
+        }
+
+        // For CallHierarchyIncomingCall, `fromRanges` lives inside `from['uri']`
+        if (isset($value['fromRanges']) && \is_array($value['fromRanges'])) {
+            $fromMap = $activeMap;
+            $fromArr = self::asArray($value['from'] ?? null);
+            $fromUri = self::asString($fromArr['uri'] ?? null);
+            if ($fromUri !== null) {
+                $fromMap = $this->getSourceMapForUri($this->resolveRealUri($fromUri));
+            }
+            if ($fromMap !== null) {
+                $mappedRanges = [];
+                foreach ($value['fromRanges'] as $r) {
+                    $mapped = self::mapRangeToSource(self::asArray($r), $fromMap);
+                    $mappedRanges[] = $mapped ?? $r;
+                }
+                $value['fromRanges'] = $mappedRanges;
+            }
+        }
+
+        $skipKeys = [
+            'range' => true,
+            'selectionRange' => true,
+            'targetRange' => true,
+            'targetSelectionRange' => true,
+            'position' => true,
+            'fromRanges' => true,
+        ];
+
+        foreach ($value as $k => $child) {
+            if (\is_string($k) && isset($skipKeys[$k])) {
+                continue;
+            }
+            if (\is_array($child)) {
+                $value[$k] = $this->rewritePassthroughResult($child, $activeMap);
+            }
+        }
+
+        return $value;
+    }
+
+    /**
+     * @param array<string, mixed>|null $position
+     *
+     * @return array{line: int, character: int}|null
+     */
+    private static function mapPositionToGenerated(?array $position, SourceMap $map): ?array
+    {
+        if ($position === null) {
+            return null;
+        }
+
+        $line = self::asInt($position['line'] ?? null);
+        $char = self::asInt($position['character'] ?? null);
+        if ($line === null || $char === null) {
+            return null;
+        }
+
+        $mapped = $map->toGeneratedPosition($line, $char, utf16: true);
+
+        return ['line' => $mapped['line'], 'character' => $mapped['column']];
+    }
+
+    /**
+     * @param array<string, mixed>|null $position
+     *
+     * @return array{line: int, character: int}|null
+     */
+    private static function mapPositionToSource(?array $position, SourceMap $map): ?array
+    {
+        if ($position === null) {
+            return null;
+        }
+
+        $line = self::asInt($position['line'] ?? null);
+        $char = self::asInt($position['character'] ?? null);
+        if ($line === null || $char === null) {
+            return null;
+        }
+
+        $mapped = $map->toSourcePosition($line, $char, utf16: true);
+
+        return ['line' => $mapped['line'], 'character' => $mapped['column']];
+    }
+
+    /**
+     * @param array<string, mixed>|null $range
+     *
+     * @return array{start: array{line: int, character: int}, end: array{line: int, character: int}}|null
+     */
+    private static function mapRangeToGenerated(?array $range, SourceMap $map): ?array
+    {
+        if ($range === null) {
+            return null;
+        }
+
+        $start = self::asArray($range['start'] ?? null);
+        $end = self::asArray($range['end'] ?? null);
+        if ($start === null || $end === null) {
+            return null;
+        }
+
+        $mappedStart = self::mapPositionToGenerated($start, $map);
+        $mappedEnd = self::mapPositionToGenerated($end, $map);
+        if ($mappedStart === null || $mappedEnd === null) {
+            return null;
+        }
+
+        return [
+            'start' => $mappedStart,
+            'end' => $mappedEnd,
+        ];
+    }
+
+    /**
      * @return PendingRequest
      */
     private static function emptyPending(string $method): array
@@ -1459,8 +1753,6 @@ final class ProxyServer
             'inTypePosition' => false,
             'typePrefix' => '',
             'cursorOffset' => 0,
-            'virtualInsertOffset' => null,
-            'virtualInsertLength' => 0,
             'probeLine' => null,
             'probeVersion' => null,
             'realLine' => 0,
@@ -1495,8 +1787,9 @@ final class ProxyServer
             return null;
         }
 
+        $isNonEmpty = $eLine > $sLine || ($eLine === $sLine && $eChar > $sChar);
         $mappedStart = $map->toSourcePosition($sLine, $sChar, utf16: true);
-        $mappedEnd = $map->toSourcePosition($eLine, $eChar, utf16: true);
+        $mappedEnd = $map->toSourcePosition($eLine, $eChar, utf16: true, isRangeEnd: $isNonEmpty);
 
         return [
             'start' => ['line' => $mappedStart['line'], 'character' => $mappedStart['column']],

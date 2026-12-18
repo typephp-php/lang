@@ -4,6 +4,12 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Internal\Lsp;
 
+use FilesystemIterator;
+use RecursiveDirectoryIterator;
+use RecursiveIteratorIterator;
+use SplFileInfo;
+use Throwable;
+
 /**
  * Locates the upstream PHP LSP executable (`phpantom_lsp` by default).
  *
@@ -57,7 +63,7 @@ final class BackendLocator
             }
         }
 
-        // 2. Check standard user locations (critical for VS Code / PhpStorm GUI PATHs)
+        // 3. Check standard user locations (critical for VS Code / PhpStorm GUI PATHs)
         $home = getenv('HOME');
         if (! \is_string($home) || $home === '') {
             $userProfile = getenv('USERPROFILE');
@@ -80,23 +86,53 @@ final class BackendLocator
                 }
             }
 
-            // 3. Check VS Code PHPantom extension globalStorage if installed
-            $vscodePatterns = [
-                $normHome . '/.config/Code/User/globalStorage/phpantom.phpantom/**/' . $binName,
-                $normHome . '/.config/Code/User/globalStorage/phpantom.phpantom/' . $binName,
-                $normHome . '/Library/Application Support/Code/User/globalStorage/phpantom.phpantom/' . $binName,
+            // 4. Check VS Code PHPantom extension globalStorage recursively
+            $vscodeDirs = [
+                $normHome . '/.config/Code/User/globalStorage/phpantom.phpantom',
+                $normHome . '/Library/Application Support/Code/User/globalStorage/phpantom.phpantom',
             ];
 
-            foreach ($vscodePatterns as $pattern) {
-                $matches = glob($pattern);
-                if (\is_array($matches)) {
-                    foreach ($matches as $match) {
-                        if (is_file($match)) {
-                            return [$match];
-                        }
-                    }
+            if ($isWindows) {
+                $appData = getenv('APPDATA');
+                if (\is_string($appData) && trim($appData) !== '') {
+                    $vscodeDirs[] = rtrim(str_replace('\\', '/', trim($appData)), '/') . '/Code/User/globalStorage/phpantom.phpantom';
                 }
             }
+
+            foreach ($vscodeDirs as $storageDir) {
+                $found = self::findBinaryRecursive($storageDir, $binName);
+                if ($found !== null) {
+                    return [$found];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static function findBinaryRecursive(string $directory, string $binName): ?string
+    {
+        if (! is_dir($directory)) {
+            return null;
+        }
+
+        $direct = $directory . '/' . $binName;
+        if (is_file($direct)) {
+            return $direct;
+        }
+
+        try {
+            $iterator = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS),
+            );
+
+            foreach ($iterator as $item) {
+                if ($item instanceof SplFileInfo && $item->isFile() && $item->getFilename() === $binName) {
+                    return str_replace('\\', '/', $item->getPathname());
+                }
+            }
+        } catch (Throwable) {
+            return null;
         }
 
         return null;

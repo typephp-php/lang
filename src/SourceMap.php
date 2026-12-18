@@ -132,13 +132,21 @@ final class SourceMap
     /**
      * Maps a byte offset in transpiled PHP back to the corresponding byte offset in `.tphp` source.
      */
-    public function toSourceOffset(int $generatedOffset): int
+    public function toSourceOffset(int $generatedOffset, bool $isRangeEnd = false): int
     {
         if ($generatedOffset <= 0) {
             return 0;
         }
-        if ($generatedOffset >= $this->generatedLength) {
+        if ($generatedOffset > $this->generatedLength) {
             return $this->sourceLength;
+        }
+
+        if ($isRangeEnd) {
+            foreach ($this->relocations as $rel) {
+                if ($generatedOffset === $rel['genEnd']) {
+                    return $rel['srcEnd'];
+                }
+            }
         }
 
         foreach ($this->relocations as $rel) {
@@ -159,7 +167,7 @@ final class SourceMap
         $delta = 0;
 
         foreach ($this->segments as $seg) {
-            if ($generatedOffset < $seg['genStart']) {
+            if ($generatedOffset < $seg['genStart'] || ($isRangeEnd && $generatedOffset === $seg['genStart'])) {
                 return $generatedOffset - $delta;
             }
 
@@ -198,10 +206,10 @@ final class SourceMap
      *
      * @return array{line: int, column: int}
      */
-    public function toSourcePosition(int $line, int $column, bool $utf16 = false): array
+    public function toSourcePosition(int $line, int $column, bool $utf16 = false, bool $isRangeEnd = false): array
     {
         $genOffset = self::positionToOffset($this->generated, $this->generatedLineStarts, $this->generatedLength, $line, $column, $utf16);
-        $srcOffset = $this->toSourceOffset($genOffset);
+        $srcOffset = $this->toSourceOffset($genOffset, $isRangeEnd);
 
         return self::offsetToPosition($this->source, $this->sourceLineStarts, $srcOffset, $utf16);
     }
