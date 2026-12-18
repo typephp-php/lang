@@ -307,6 +307,7 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                         'codeActionProvider' => true,
                         'renameProvider' => true,
                         'semanticTokensProvider' => ['full' => true],
+                        'inlayHintProvider' => true,
                     ],
                 ],
             ]);
@@ -317,6 +318,8 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 ->and($initCaps['documentRangeFormattingProvider'])->toBeTrue()
                 ->and($initCaps['codeActionProvider'])->toBeFalse()
                 ->and($initCaps['renameProvider'])->toBeFalse()
+                ->and(\array_key_exists('semanticTokensProvider', $initCaps))->toBeFalse()
+                ->and(\array_key_exists('inlayHintProvider', $initCaps))->toBeFalse()
             ;
 
             // 2. didOpen transpiles `.tphp` -> shadow `.php` and publishes `.tphp` structural error for unclosed `<`
@@ -553,23 +556,31 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 'end' => ['line' => 8, 'character' => 17],
             ]);
 
-            // 2. textDocument/inlayHint maps range outgoing and remaps position + cross-file location.uri incoming
+            // 2. callHierarchy/incomingCalls maps params.item outgoing and remaps cross-file from.uri + fromRanges incoming
             $upstreamInbox = [];
             $proxy->handleClientMessage([
                 'jsonrpc' => '2.0',
                 'id' => 11,
-                'method' => 'textDocument/inlayHint',
+                'method' => 'callHierarchy/incomingCalls',
                 'params' => [
-                    'textDocument' => ['uri' => $runnerUri],
-                    'range' => [
-                        'start' => ['line' => 8, 'character' => 8],
-                        'end' => ['line' => 8, 'character' => 18],
+                    'item' => [
+                        'name' => 'map',
+                        'kind' => 6,
+                        'uri' => $runnerUri,
+                        'range' => [
+                            'start' => ['line' => 8, 'character' => 8],
+                            'end' => ['line' => 8, 'character' => 18],
+                        ],
+                        'selectionRange' => [
+                            'start' => ['line' => 8, 'character' => 8],
+                            'end' => ['line' => 8, 'character' => 18],
+                        ],
                     ],
                 ],
             ]);
 
-            expect($upstreamInbox[0]['params']['textDocument']['uri'])->toBe($shadowRunnerUri)
-                ->and($upstreamInbox[0]['params']['range'])->toBe([
+            expect($upstreamInbox[0]['params']['item']['uri'])->toBe($shadowRunnerUri)
+                ->and($upstreamInbox[0]['params']['item']['range'])->toBe([
                     'start' => ['line' => $genReturnLine, 'character' => 8],
                     'end' => ['line' => $genReturnLine, 'character' => 18],
                 ])
@@ -584,27 +595,36 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 'id' => 11,
                 'result' => [
                     [
-                        'position' => ['line' => $genReturnLine, 'character' => 17],
-                        'label' => [
+                        'from' => [
+                            'name' => 'Box',
+                            'kind' => 5,
+                            'uri' => $shadowBoxUri,
+                            'range' => [
+                                'start' => ['line' => $genBoxLine, 'character' => 6],
+                                'end' => ['line' => $genBoxLine, 'character' => 9],
+                            ],
+                            'selectionRange' => [
+                                'start' => ['line' => $genBoxLine, 'character' => 6],
+                                'end' => ['line' => $genBoxLine, 'character' => 9],
+                            ],
+                        ],
+                        'fromRanges' => [
                             [
-                                'value' => 'Box',
-                                'location' => [
-                                    'uri' => $shadowBoxUri,
-                                    'range' => [
-                                        'start' => ['line' => $genBoxLine, 'character' => 6],
-                                        'end' => ['line' => $genBoxLine, 'character' => 9],
-                                    ],
-                                ],
+                                'start' => ['line' => $genBoxLine, 'character' => 6],
+                                'end' => ['line' => $genBoxLine, 'character' => 9],
                             ],
                         ],
                     ],
                 ],
             ]);
 
-            $hintRes = end($clientInbox);
-            expect($hintRes['result'][0]['position'])->toBe(['line' => 8, 'character' => 17])
-                ->and($hintRes['result'][0]['label'][0]['location']['uri'])->toBe($boxUri)
-                ->and($hintRes['result'][0]['label'][0]['location']['range'])->toBe([
+            $callRes = end($clientInbox);
+            expect($callRes['result'][0]['from']['uri'])->toBe($boxUri)
+                ->and($callRes['result'][0]['from']['range'])->toBe([
+                    'start' => ['line' => 2, 'character' => 6],
+                    'end' => ['line' => 2, 'character' => 9],
+                ])
+                ->and($callRes['result'][0]['fromRanges'][0])->toBe([
                     'start' => ['line' => 2, 'character' => 6],
                     'end' => ['line' => 2, 'character' => 9],
                 ])
@@ -1368,219 +1388,47 @@ TPHP;
         }
     });
 
-    test('ProxyServer prevents inlayHint and codeLens flicker during type probes, transient errors, and ContentModified cancellations while allowing real updates', function () {
-        $projectDir = lspTestCreateDir('tphp-flicker-proj');
-        $shadowDir = lspTestCreateDir('tphp-flicker-shadow');
+    test('ProxyServer disables inlayHint requests and swallows workspace/inlayHint/refresh locally by default', function () {
+        /** @var list<array<string, mixed>> $clientInbox */
+        $clientInbox = [];
+        /** @var list<array<string, mixed>> $upstreamInbox */
+        $upstreamInbox = [];
 
-        try {
-            mkdir($projectDir . '/src', 0777, true);
-            $file = $projectDir . '/src/Index.tphp';
-            $validSrc = "<?php\n\nfunction foo<T>(list<T> \$bar): void {}\n\nfoo<int>([1, 2]);\n";
-            file_put_contents($file, $validSrc);
+        $proxy = new ProxyServer(
+            sendToClient: static function (array $msg) use (&$clientInbox): void {
+                $clientInbox[] = $msg;
+            },
+            sendToUpstream: static function (array $msg) use (&$upstreamInbox): void {
+                $upstreamInbox[] = $msg;
+            },
+        );
 
-            $workspace = new ShadowWorkspace($projectDir, $shadowDir);
-            /** @var list<array<string, mixed>> $clientInbox */
-            $clientInbox = [];
-            /** @var list<array<string, mixed>> $upstreamInbox */
-            $upstreamInbox = [];
+        $proxy->handleClientMessage([
+            'jsonrpc' => '2.0',
+            'id' => 60,
+            'method' => 'textDocument/inlayHint',
+            'params' => [
+                'textDocument' => ['uri' => 'file:///tmp/Index.tphp'],
+                'range' => ['start' => ['line' => 0, 'character' => 0], 'end' => ['line' => 5, 'character' => 0]],
+            ],
+        ]);
 
-            $proxy = new ProxyServer(
-                sendToClient: static function (array $msg) use (&$clientInbox): void {
-                    $clientInbox[] = $msg;
-                },
-                sendToUpstream: static function (array $msg) use (&$upstreamInbox): void {
-                    $upstreamInbox[] = $msg;
-                },
-                workspace: $workspace,
-            );
+        expect($upstreamInbox)->toBe([])
+            ->and($clientInbox)->toHaveCount(1)
+            ->and($clientInbox[0])->toBe(['jsonrpc' => '2.0', 'id' => 60, 'result' => []])
+        ;
 
-            $uri = UriMapper::pathToUri($file);
+        $clientInbox = [];
+        $proxy->handleUpstreamMessage([
+            'jsonrpc' => '2.0',
+            'id' => 900,
+            'method' => 'workspace/inlayHint/refresh',
+            'params' => null,
+        ]);
 
-            $proxy->handleClientMessage([
-                'jsonrpc' => '2.0',
-                'id' => 1,
-                'method' => 'initialize',
-                'params' => ['rootUri' => UriMapper::pathToUri($projectDir)],
-            ]);
-            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
-
-            $proxy->handleClientMessage([
-                'jsonrpc' => '2.0',
-                'method' => 'textDocument/didOpen',
-                'params' => [
-                    'textDocument' => ['uri' => $uri, 'languageId' => 'tphp', 'version' => 1, 'text' => $validSrc],
-                ],
-            ]);
-
-            $shadowLines = explode("\n", (string) file_get_contents($shadowDir . '/src/Index.php'));
-            $genCallLine = (int) array_search('foo([1, 2]);', $shadowLines, true);
-            if ($genCallLine === 0) {
-                foreach ($shadowLines as $idx => $lineText) {
-                    if (str_contains($lineText, 'foo([1, 2]);')) {
-                        $genCallLine = $idx;
-
-                        break;
-                    }
-                }
-            }
-
-            // 1. Seed valid inlayHint & codeLens caches
-            $proxy->handleClientMessage([
-                'jsonrpc' => '2.0',
-                'id' => 50,
-                'method' => 'textDocument/inlayHint',
-                'params' => [
-                    'textDocument' => ['uri' => $uri],
-                    'range' => ['start' => ['line' => 0, 'character' => 0], 'end' => ['line' => 5, 'character' => 0]],
-                ],
-            ]);
-            $proxy->handleUpstreamMessage([
-                'jsonrpc' => '2.0',
-                'id' => 50,
-                'result' => [
-                    [
-                        'position' => ['line' => $genCallLine, 'character' => 4],
-                        'label' => 'bar:',
-                    ],
-                ],
-            ]);
-            expect(end($clientInbox)['result'][0]['label'])->toBe('bar:');
-
-            $proxy->handleClientMessage([
-                'jsonrpc' => '2.0',
-                'id' => 51,
-                'method' => 'textDocument/codeLens',
-                'params' => ['textDocument' => ['uri' => $uri]],
-            ]);
-            $proxy->handleUpstreamMessage([
-                'jsonrpc' => '2.0',
-                'id' => 51,
-                'result' => [
-                    [
-                        'range' => ['start' => ['line' => $genCallLine - 2, 'character' => 0], 'end' => ['line' => $genCallLine - 2, 'character' => 10]],
-                        'command' => ['title' => '1 reference', 'command' => ''],
-                    ],
-                ],
-            ]);
-            expect(end($clientInbox)['result'][0]['command']['title'])->toBe('1 reference');
-
-            // 2. Trigger a type-position completion probe (simulating typing inside `foo<int>`)
-            $probeSrc = "<?php\n\nfunction foo<T>(list<T> \$bar): void {}\n\nfoo<i\n";
-            $proxy->handleClientMessage([
-                'jsonrpc' => '2.0',
-                'method' => 'textDocument/didChange',
-                'params' => [
-                    'textDocument' => ['uri' => $uri, 'version' => 2],
-                    'contentChanges' => [['text' => $probeSrc]],
-                ],
-            ]);
-
-            $upstreamInbox = [];
-            $clientInbox = [];
-            $proxy->handleClientMessage([
-                'jsonrpc' => '2.0',
-                'id' => 52,
-                'method' => 'textDocument/completion',
-                'params' => [
-                    'textDocument' => ['uri' => $uri],
-                    'position' => ['line' => 4, 'character' => 5],
-                ],
-            ]);
-
-            // While probe is active: workspace/inlayHint/refresh & codeLens/refresh are swallowed locally
-            $upstreamInbox = [];
-            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 900, 'method' => 'workspace/inlayHint/refresh', 'params' => null]);
-            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 901, 'method' => 'workspace/codeLens/refresh', 'params' => null]);
-            expect($clientInbox)->toBe([])
-                ->and($upstreamInbox)->toHaveCount(2)
-                ->and($upstreamInbox[0])->toBe(['jsonrpc' => '2.0', 'id' => 900, 'result' => null])
-                ->and($upstreamInbox[1])->toBe(['jsonrpc' => '2.0', 'id' => 901, 'result' => null])
-            ;
-
-            // While probe is active (and TranspileError active): inlayHint & codeLens serve cached results immediately
-            $proxy->handleClientMessage([
-                'jsonrpc' => '2.0',
-                'id' => 53,
-                'method' => 'textDocument/inlayHint',
-                'params' => [
-                    'textDocument' => ['uri' => $uri],
-                    'range' => ['start' => ['line' => 0, 'character' => 0], 'end' => ['line' => 5, 'character' => 0]],
-                ],
-            ]);
-            expect(end($clientInbox)['id'])->toBe(53)
-                ->and(end($clientInbox)['result'][0]['label'])->toBe('bar:')
-            ;
-
-            $proxy->handleClientMessage([
-                'jsonrpc' => '2.0',
-                'id' => 54,
-                'method' => 'textDocument/codeLens',
-                'params' => ['textDocument' => ['uri' => $uri]],
-            ]);
-            expect(end($clientInbox)['id'])->toBe(54)
-                ->and(end($clientInbox)['result'][0]['command']['title'])->toBe('1 reference')
-            ;
-
-            // Finish probe -> immediate post-restore refresh is also suppressed once
-            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 52, 'result' => []]);
-            $clientInbox = [];
-            $upstreamInbox = [];
-            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 902, 'method' => 'workspace/inlayHint/refresh', 'params' => null]);
-            expect($clientInbox)->toBe([])
-                ->and($upstreamInbox[0])->toBe(['jsonrpc' => '2.0', 'id' => 902, 'result' => null])
-            ;
-
-            // Subsequent unrelated refresh DOES pass through to client
-            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 903, 'method' => 'workspace/inlayHint/refresh', 'params' => null]);
-            expect($clientInbox)->toHaveCount(1)
-                ->and($clientInbox[0]['method'])->toBe('workspace/inlayHint/refresh')
-            ;
-
-            // 3. Valid buffer, upstream returns ContentModified (-32801) -> cached hints preserved
-            $removedCallSrc = "<?php\n\nfunction foo<T>(list<T> \$bar): void {}\n";
-            $proxy->handleClientMessage([
-                'jsonrpc' => '2.0',
-                'method' => 'textDocument/didChange',
-                'params' => [
-                    'textDocument' => ['uri' => $uri, 'version' => 3],
-                    'contentChanges' => [['text' => $removedCallSrc]],
-                ],
-            ]);
-            $proxy->handleClientMessage([
-                'jsonrpc' => '2.0',
-                'id' => 55,
-                'method' => 'textDocument/inlayHint',
-                'params' => [
-                    'textDocument' => ['uri' => $uri],
-                    'range' => ['start' => ['line' => 0, 'character' => 0], 'end' => ['line' => 5, 'character' => 0]],
-                ],
-            ]);
-            $proxy->handleUpstreamMessage([
-                'jsonrpc' => '2.0',
-                'id' => 55,
-                'error' => ['code' => -32801, 'message' => 'Content modified'],
-            ]);
-            expect(end($clientInbox)['id'])->toBe(55)
-                ->and(end($clientInbox)['result'][0]['label'])->toBe('bar:')
-            ;
-
-            // 4. Valid buffer with 0 errors and genuine empty result [] -> clears stale hints
-            $proxy->handleClientMessage([
-                'jsonrpc' => '2.0',
-                'id' => 56,
-                'method' => 'textDocument/inlayHint',
-                'params' => [
-                    'textDocument' => ['uri' => $uri],
-                    'range' => ['start' => ['line' => 0, 'character' => 0], 'end' => ['line' => 5, 'character' => 0]],
-                ],
-            ]);
-            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 56, 'result' => []]);
-            expect(end($clientInbox)['id'])->toBe(56)
-                ->and(end($clientInbox)['result'])->toBe([])
-            ;
-        } finally {
-            lspTestRemoveDir($projectDir);
-            lspTestRemoveDir($shadowDir);
-        }
+        expect($clientInbox)->toBe([])
+            ->and($upstreamInbox)->toHaveCount(1)
+            ->and($upstreamInbox[0])->toBe(['jsonrpc' => '2.0', 'id' => 900, 'result' => null])
+        ;
     });
 });

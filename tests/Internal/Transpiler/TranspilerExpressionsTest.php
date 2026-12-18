@@ -348,4 +348,30 @@ TPHP;
             ->and($php)->toContain('$c = (/** @var Invokable<int> */ new Invokable(1))(42);')
         ;
     });
+
+    test('rejects unclosed generic call sites with unambiguous type keywords while preserving compact PHP comparisons', function () {
+        expect(static fn () => Transpiler::transpile("<?php\nfoo<string([1, 2, 3, 4, 5]);\n", 'src/UnclosedCall.tphp'))
+            ->toThrow(TranspileError::class, 'Expected `,` or `>` in generic argument list')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\n\$obj->map<string(\$fn);\n", 'src/UnclosedMethod.tphp'))
+            ->toThrow(TranspileError::class, 'Expected `,` or `>` in generic argument list')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nCls::make<positive-int(\$x);\n", 'src/UnclosedStatic.tphp'))
+            ->toThrow(TranspileError::class, 'Expected `,` or `>` in generic argument list')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nfoo<int, string([1, 2]);\n", 'src/UnclosedMulti.tphp'))
+            ->toThrow(TranspileError::class, 'Expected `,` or `>` in generic argument list')
+        ;
+
+        // Compact PHP comparisons must remain untouched
+        $comparisons = "<?php\n\$x = \$a<B && \$c>D;\n\$y = \$a<getItems([1, 2]);\nbar(\$a<int, \$b);\n\$z = \$a < string([1]);\n";
+        expect(Transpiler::transpile($comparisons, 'src/Cmp.tphp'))->toContain('$x = $a<B && $c>D;')
+            ->and(Transpiler::transpile($comparisons, 'src/Cmp.tphp'))->toContain('$y = $a<getItems([1, 2]);')
+            ->and(Transpiler::transpile($comparisons, 'src/Cmp.tphp'))->toContain('bar($a<int, $b);')
+            ->and(Transpiler::transpile($comparisons, 'src/Cmp.tphp'))->toContain('$z = $a < string([1]);')
+        ;
+    });
 });

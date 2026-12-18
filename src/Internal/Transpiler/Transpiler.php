@@ -162,6 +162,32 @@ final class Transpiler
         'falsey' => true,
     ];
 
+    private const UNAMBIGUOUS_CALL_TYPE_NAMES = [
+        'int' => true,
+        'integer' => true,
+        'string' => true,
+        'float' => true,
+        'double' => true,
+        'bool' => true,
+        'boolean' => true,
+        'object' => true,
+        'mixed' => true,
+        'void' => true,
+        'never' => true,
+        'iterable' => true,
+        'callable' => true,
+        'self' => true,
+        'parent' => true,
+        'static' => true,
+        'scalar' => true,
+        'number' => true,
+        'numeric' => true,
+        'array-key' => true,
+        'resource' => true,
+        'closure' => true,
+        '\closure' => true,
+    ];
+
     private readonly string $source;
 
     private readonly string $nl;
@@ -3135,6 +3161,88 @@ final class Transpiler
     }
 
     /**
+     * Detects unambiguously malformed unclosed generic calls such as `foo<string([1])`,
+     * `$obj->map<string($fn)`, or `foo<int, string([1])` without misclassifying PHP comparisons
+     * like `$a<B && $c>D`, `$a<getItems([1])`, `bar($a<int, $b)`, or `$a < string([1])`.
+     *
+     * @param array{0: int, 1: bool} $genStartCp
+     */
+    private function looksLikeBrokenGenericCall(array $genStartCp, PhpToken $targetTok): bool
+    {
+        $stream = $this->stream;
+        $curCp = $stream->checkpoint();
+
+        try {
+            $stream->rollback($genStartCp);
+            $openTok = $stream->current();
+            if (
+                $openTok === null
+                || $openTok->text !== '<'
+                || $targetTok->pos + \strlen($targetTok->text) !== $openTok->pos
+            ) {
+                return false;
+            }
+
+            $stream->advance(); // `<`
+            $stream->skipTrivia();
+
+            $firstType = $this->readGluedTypeAtomName();
+            if ($firstType === null || ! self::isUnambiguousGenericTypeName($firstType)) {
+                return false;
+            }
+
+            $stream->skipTrivia();
+            $next = $stream->current();
+
+            while ($next !== null && $next->text === ',') {
+                $stream->advance(); // `,`
+                $stream->skipTrivia();
+                $nextType = $this->readGluedTypeAtomName();
+                if ($nextType === null || ! self::isUnambiguousGenericTypeName($nextType)) {
+                    return false;
+                }
+                $stream->skipTrivia();
+                $next = $stream->current();
+            }
+
+            return $next !== null && $next->text === '(';
+        } finally {
+            $stream->rollback($curCp);
+        }
+    }
+
+    private function readGluedTypeAtomName(): ?string
+    {
+        $stream = $this->stream;
+        $first = $stream->current();
+        if ($first === null || (! TokenStream::isNameToken($first) && ! TokenStream::isIdentifierLike($first))) {
+            return null;
+        }
+
+        $name = $first->text;
+        $stream->advance();
+
+        if (TokenStream::isIdentifierLike($first)) {
+            while ($stream->peekText() === '-' && TokenStream::isIdentifierLike($stream->rawPeek(1))) {
+                $stream->advance(); // `-`
+                /** @var PhpToken $part */
+                $part = $stream->advance();
+                $name .= '-' . $part->text;
+            }
+        }
+
+        return $name;
+    }
+
+    private static function isUnambiguousGenericTypeName(string $name): bool
+    {
+        $lower = strtolower($name);
+
+        return isset(self::UNAMBIGUOUS_CALL_TYPE_NAMES[$lower])
+            || (str_contains($lower, '-') && NativeTypeLowerer::isKnownHyphenatedType($lower));
+    }
+
+    /**
      * Handles `$obj->m<T>(...)`, `$obj?->m<T>(...)`, `Cls::m<T>(...)`, and rejects turbofish `::<...>`.
      */
     private function tryProcessMemberCallGeneric(): bool
@@ -3186,12 +3294,16 @@ final class Transpiler
             return false;
         }
 
+        $genStartCp = $stream->checkpoint();
         $genStart = $stream->currentOffset();
         $unknownTypeError = null;
 
         try {
             $gen = TypeParser::parseGenericArgumentList($stream, $this->templates, $this->aliasNativeTypes, false, true, $unknownTypeError);
-        } catch (TranspileError) {
+        } catch (TranspileError $e) {
+            if ($this->looksLikeBrokenGenericCall($genStartCp, $methodTok)) {
+                throw $e;
+            }
             $stream->rollback($startCp);
 
             return false;
@@ -3337,12 +3449,16 @@ final class Transpiler
             return false;
         }
 
+        $genStartCp = $stream->checkpoint();
         $genStart = $stream->currentOffset();
         $unknownTypeError = null;
 
         try {
             $gen = TypeParser::parseGenericArgumentList($stream, $this->templates, $this->aliasNativeTypes, false, true, $unknownTypeError);
-        } catch (TranspileError) {
+        } catch (TranspileError $e) {
+            if ($this->looksLikeBrokenGenericCall($genStartCp, $tok)) {
+                throw $e;
+            }
             $stream->rollback($startCp);
 
             return false;

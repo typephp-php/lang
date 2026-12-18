@@ -239,6 +239,18 @@ final class ProxyServer
             return;
         }
 
+        if ($method === 'textDocument/inlayHint') {
+            if ($id !== null) {
+                ($this->sendToClient)([
+                    'jsonrpc' => '2.0',
+                    'id' => $id,
+                    'result' => [],
+                ]);
+            }
+
+            return;
+        }
+
         if (str_starts_with($method, 'textDocument/semanticTokens/')) {
             if ($id !== null) {
                 ($this->sendToClient)([
@@ -1173,6 +1185,10 @@ final class ProxyServer
 
     private function shouldSuppressUpstreamRefresh(string $method): bool
     {
+        if ($method === 'workspace/inlayHint/refresh') {
+            return true;
+        }
+
         if ($method !== 'workspace/inlayHint/refresh' && $method !== 'workspace/codeLens/refresh') {
             return false;
         }
@@ -1317,12 +1333,13 @@ final class ProxyServer
             ];
         }
 
-        // Disable formatting, code actions, rename, and semantic tokens so upstream never overwrites
-        // `.tphp` syntax or paints shifted shadow-file token deltas over TextMate highlighting
+        // Disable formatting overrides (handled locally), code actions, rename, semantic tokens,
+        // and inlay hints (which visually resemble PHP 8 named args and flicker over full-doc sync)
         $caps['documentFormattingProvider'] = true;
         $caps['documentRangeFormattingProvider'] = true;
         unset($caps['documentOnTypeFormattingProvider']);
         unset($caps['semanticTokensProvider']);
+        unset($caps['inlayHintProvider']);
         $caps['codeActionProvider'] = false;
         $caps['renameProvider'] = false;
 
