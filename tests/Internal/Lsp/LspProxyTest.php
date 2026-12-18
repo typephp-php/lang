@@ -740,4 +740,275 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
             lspTestRemoveDir($shadowDir);
         }
     });
+
+    test('CompletionEnricher detects parameter, union, intersection, shape, multi-line generic, and statement-start type alias contexts without value-expression false positives', function () {
+        // 1. Function/method/closure parameter positions
+        $paramSrc = "<?php\nclass Svc { public function build(UserI";
+        $prepParam = CompletionEnricher::prepareForCompletion($paramSrc, 1, 39);
+        expect($prepParam['inTypePosition'])->toBeTrue();
+
+        $secondParamSrc = "<?php\nfunction run(int \$a, UserI";
+        $prepSecond = CompletionEnricher::prepareForCompletion($secondParamSrc, 1, 26);
+        expect($prepSecond['inTypePosition'])->toBeTrue();
+
+        // Default value expression after `=` must NOT be treated as a parameter type
+        $defaultExprSrc = "<?php\nfunction run(int \$a = UserI";
+        $prepDefault = CompletionEnricher::prepareForCompletion($defaultExprSrc, 1, 26);
+        expect($prepDefault['inTypePosition'])->toBeFalse();
+
+        // 2. Return/property unions, intersections, and array shapes
+        $unionRet = "<?php\nfunction run(): int|UserI";
+        expect(CompletionEnricher::prepareForCompletion($unionRet, 1, 25)['inTypePosition'])->toBeTrue();
+
+        $intersectProp = "<?php\nclass C { public Countable&UserI";
+        expect(CompletionEnricher::prepareForCompletion($intersectProp, 1, 32)['inTypePosition'])->toBeTrue();
+
+        $shapeSrc = "<?php\nclass C { public array{id: UserI";
+        expect(CompletionEnricher::prepareForCompletion($shapeSrc, 1, 32)['inTypePosition'])->toBeTrue();
+
+        // Bitwise OR inside value expression must NOT be treated as a type position
+        $bitwiseSrc = "<?php\nfunction run(): void { \$m = FLAG_A | FLAG_B";
+        expect(CompletionEnricher::prepareForCompletion($bitwiseSrc, 1, 44)['inTypePosition'])->toBeFalse();
+
+        // 3. Multi-line unclosed generic `<`
+        $multiLineGeneric = "<?php\n\$b = new Box<\n    UserI\n";
+        $prepMulti = CompletionEnricher::prepareForCompletion($multiLineGeneric, 2, 9);
+        expect($prepMulti['inTypePosition'])->toBeTrue()
+            ->and($prepMulti['insertedLength'])->toBe(1)
+            ->and($prepMulti['source'])->toBe("<?php\n\$b = new Box<\n    UserI>\n")
+        ;
+
+        // 4. Statement start inside function allows local typed-local alias completion without triggering type probe
+        $stmtSrc = "<?php\nfunction run(): void {\n    UserI";
+        $prepStmt = CompletionEnricher::prepareForCompletion($stmtSrc, 2, 9);
+        expect($prepStmt['inTypePosition'])->toBeFalse()
+            ->and($prepStmt['includeLocalSymbols'])->toBeTrue()
+        ;
+    });
+
+    test('CompletionEnricher scopes templates and type aliases strictly while resolving forward-declared class aliases', function () {
+        $src = <<<'TPHP'
+<?php
+
+class ClosedFirst<TClosed>
+{
+    type SecretId = positive-int;
+}
+
+function closedHelper<TFunc>(): void {}
+
+class OrderService<TState>
+{
+    type OrderId = positive-int;
+    import type RemoteRow from VendorRepo;
+
+    public function pay<R>(
+        
+    ): void {
+        type LocalRow = array{ok: bool};
+    }
+
+    type ForwardId = positive-int;
+}
+TPHP;
+
+        // Cursor inside OrderService::pay( | ) (line 15, col 8)
+        $cursorOffset = CompletionEnricher::utf16PositionToByteOffset($src, 15, 8);
+        $items = CompletionEnricher::localTypeSymbolCompletions($src, $cursorOffset);
+        $labels = array_column($items, 'label');
+
+        expect($labels)->toContain('TState')
+            ->and($labels)->toContain('R')
+            ->and($labels)->toContain('OrderId')
+            ->and($labels)->toContain('RemoteRow')
+            ->and($labels)->toContain('ForwardId')
+            ->and($labels)->not()->toContain('TClosed')
+            ->and($labels)->not()->toContain('SecretId')
+            ->and($labels)->not()->toContain('TFunc')
+        ;
+    });
+
+    test('ProxyServer completes scoped type aliases in parameter lists, unions, shapes, typed locals, and cross-file import type statements', function () {
+        $projectDir = lspTestCreateDir('tphp-alias-comp-proj');
+        $shadowDir = lspTestCreateDir('tphp-alias-comp-shadow');
+
+        try {
+            mkdir($projectDir . '/src', 0777, true);
+            $typesFile = $projectDir . '/src/UserTypes.tphp';
+            $serviceFile = $projectDir . '/src/UserService.tphp';
+
+            file_put_contents($typesFile, <<<'TPHP'
+<?php
+
+namespace Demo;
+
+class UserTypes
+{
+    type UserId = positive-int;
+    type UserRow = array{id: UserId, name: non-empty-string};
+}
+
+function buildMeta(): void
+{
+    type MetaId = non-empty-string;
+}
+TPHP);
+            file_put_contents($projectDir . '/composer.json', (string) json_encode([
+                'autoload' => ['psr-4' => ['Demo\\' => 'src/']],
+            ]));
+
+            $serviceSource = <<<'TPHP'
+<?php
+
+namespace Demo;
+
+class UserService
+{
+    import type { UserId, User } from UserTypes;
+    type ServiceCode = non-empty-string;
+
+    public function build(UserI
+    public function shape(array{id: Serv
+    public function union(): int|UserI
+    public function local(): void
+    {
+        Serv
+    }
+
+    type ForwardCode = positive-int;
+}
+TPHP;
+            file_put_contents($serviceFile, $serviceSource);
+
+            $workspace = new ShadowWorkspace($projectDir, $shadowDir);
+            /** @var list<array<string, mixed>> $clientInbox */
+            $clientInbox = [];
+            /** @var list<array<string, mixed>> $upstreamInbox */
+            $upstreamInbox = [];
+
+            $proxy = new ProxyServer(
+                sendToClient: static function (array $msg) use (&$clientInbox): void {
+                    $clientInbox[] = $msg;
+                },
+                sendToUpstream: static function (array $msg) use (&$upstreamInbox): void {
+                    $upstreamInbox[] = $msg;
+                },
+                workspace: $workspace,
+            );
+
+            $serviceUri = UriMapper::pathToUri($serviceFile);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => ['rootUri' => UriMapper::pathToUri($projectDir)],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => [
+                    'textDocument' => [
+                        'uri' => $serviceUri,
+                        'languageId' => 'tphp',
+                        'version' => 1,
+                        'text' => $serviceSource,
+                    ],
+                ],
+            ]);
+
+            // 1. Cross-file `import type { UserId, User| } from UserTypes;` (line 6, col 31)
+            $upstreamInbox = [];
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 20,
+                'method' => 'textDocument/completion',
+                'params' => [
+                    'textDocument' => ['uri' => $serviceUri],
+                    'position' => ['line' => 6, 'character' => 31],
+                ],
+            ]);
+
+            // Resolved directly without sending a type probe to upstream
+            expect($upstreamInbox)->toBe([]);
+            $importComp = end($clientInbox);
+            $importLabels = array_column($importComp['result'], 'label');
+            expect($importLabels)->toContain('UserRow')
+                ->and($importLabels)->not()->toContain('UserId') // already imported in `{ UserId, ... }`
+            ;
+
+            // 2. Parameter position `public function build(UserI|` (line 9, col 31)
+            $upstreamInbox = [];
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 21,
+                'method' => 'textDocument/completion',
+                'params' => [
+                    'textDocument' => ['uri' => $serviceUri],
+                    'position' => ['line' => 9, 'character' => 31],
+                ],
+            ]);
+            expect($upstreamInbox)->toHaveCount(2); // didChange probe + completion
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 21, 'result' => []]);
+            $paramLabels = array_column(end($clientInbox)['result'], 'label');
+            expect($paramLabels)->toContain('UserId')
+                ->and($paramLabels)->not()->toContain('User')
+            ;
+
+            // 3. Array shape position `array{id: Serv|` (line 10, col 40)
+            $upstreamInbox = [];
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 22,
+                'method' => 'textDocument/completion',
+                'params' => [
+                    'textDocument' => ['uri' => $serviceUri],
+                    'position' => ['line' => 10, 'character' => 40],
+                ],
+            ]);
+            expect($upstreamInbox)->toHaveCount(2);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 22, 'result' => []]);
+            $shapeLabels = array_column(end($clientInbox)['result'], 'label');
+            expect($shapeLabels)->toContain('ServiceCode');
+
+            // 4. Union return position `: int|UserI|` (line 11, col 38)
+            $upstreamInbox = [];
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 23,
+                'method' => 'textDocument/completion',
+                'params' => [
+                    'textDocument' => ['uri' => $serviceUri],
+                    'position' => ['line' => 11, 'character' => 38],
+                ],
+            ]);
+            expect($upstreamInbox)->toHaveCount(2);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 23, 'result' => []]);
+            $unionLabels = array_column(end($clientInbox)['result'], 'label');
+            expect($unionLabels)->toContain('UserId');
+
+            // 5. Statement-start typed local `Serv|` inside method body (line 14, col 12) — NO type probe!
+            $upstreamInbox = [];
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 24,
+                'method' => 'textDocument/completion',
+                'params' => [
+                    'textDocument' => ['uri' => $serviceUri],
+                    'position' => ['line' => 14, 'character' => 12],
+                ],
+            ]);
+            expect($upstreamInbox)->toHaveCount(1)
+                ->and($upstreamInbox[0]['method'])->toBe('textDocument/completion')
+            ;
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 24, 'result' => []]);
+            $localLabels = array_column(end($clientInbox)['result'], 'label');
+            expect($localLabels)->toContain('ServiceCode');
+        } finally {
+            lspTestRemoveDir($projectDir);
+            lspTestRemoveDir($shadowDir);
+        }
+    });
 });

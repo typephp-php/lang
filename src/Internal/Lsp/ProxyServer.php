@@ -28,6 +28,7 @@ use TypePHP\Lang\TranspileResult;
  *     sourceMap: ?SourceMap,
  *     source: ?string,
  *     inTypePosition: bool,
+ *     includeLocalSymbols: bool,
  *     typePrefix: string,
  *     cursorOffset: int,
  *     probeLine: ?int,
@@ -673,7 +674,28 @@ final class ProxyServer
 
         $doc = $this->documents[$realUri];
         $prep = CompletionEnricher::prepareForCompletion($doc['source'], $line, $char);
-        $typePrefix = $prep['inTypePosition']
+
+        // Handle `import type { ... } from Source;` directly without querying upstream PHP parser
+        $importComp = CompletionEnricher::importTypeCompletions(
+            $doc['source'],
+            $prep['cursorOffset'],
+            $doc['realPath'],
+            $this->projectRoot(),
+            $this->collectOpenBuffers(),
+        );
+        if ($importComp['matched']) {
+            if ($id !== null) {
+                ($this->sendToClient)([
+                    'jsonrpc' => '2.0',
+                    'id' => $id,
+                    'result' => $importComp['items'],
+                ]);
+            }
+
+            return;
+        }
+
+        $typePrefix = ($prep['inTypePosition'] || $prep['includeLocalSymbols'])
             ? CompletionEnricher::extractTypePrefix($doc['source'], $prep['cursorOffset'])
             : '';
 
@@ -681,8 +703,9 @@ final class ProxyServer
         $usedVirtual = $prep['insertedLength'] > 0;
 
         if ($prep['inTypePosition']) {
+            $startNeutralize = $prep['unclosedOpenLine'] >= 0 ? min($prep['unclosedOpenLine'], $line) : $line;
             $probeSource = $usedVirtual
-                ? CompletionEnricher::neutralizeLine($doc['source'], $line)
+                ? CompletionEnricher::neutralizeLines($doc['source'], $startNeutralize, $line)
                 : $doc['source'];
             $basePhp = $usedVirtual
                 ? Lang::transpileWithMap($probeSource, $doc['realPath'], tolerant: true, lspMode: true)->code
@@ -719,6 +742,7 @@ final class ProxyServer
                     'sourceMap' => $doc['result']->sourceMap,
                     'source' => $doc['source'],
                     'inTypePosition' => true,
+                    'includeLocalSymbols' => true,
                     'typePrefix' => $typePrefix,
                     'cursorOffset' => $prep['cursorOffset'],
                     'probeLine' => $probe['line'],
@@ -746,7 +770,8 @@ final class ProxyServer
                 'realUri' => $realUri,
                 'sourceMap' => $activeMap,
                 'source' => $doc['source'],
-                'inTypePosition' => $prep['inTypePosition'],
+                'inTypePosition' => false,
+                'includeLocalSymbols' => $prep['includeLocalSymbols'],
                 'typePrefix' => $typePrefix,
                 'cursorOffset' => $prep['cursorOffset'],
                 'probeLine' => null,
@@ -803,6 +828,7 @@ final class ProxyServer
                 'sourceMap' => $doc['result']->sourceMap,
                 'source' => $doc['source'],
                 'inTypePosition' => false,
+                'includeLocalSymbols' => false,
                 'typePrefix' => '',
                 'cursorOffset' => 0,
                 'probeLine' => null,
@@ -846,6 +872,7 @@ final class ProxyServer
                 'sourceMap' => $doc['result']->sourceMap,
                 'source' => $doc['source'],
                 'inTypePosition' => false,
+                'includeLocalSymbols' => false,
                 'typePrefix' => '',
                 'cursorOffset' => 0,
                 'probeLine' => null,
@@ -1042,6 +1069,7 @@ final class ProxyServer
                 'sourceMap' => $doc['result']->sourceMap,
                 'source' => $doc['source'],
                 'inTypePosition' => false,
+                'includeLocalSymbols' => false,
                 'typePrefix' => '',
                 'cursorOffset' => 0,
                 'probeLine' => null,
@@ -1167,7 +1195,7 @@ final class ProxyServer
             $transformed[] = $item;
         }
 
-        if ($pending['inTypePosition'] && $pending['source'] !== null) {
+        if (($pending['inTypePosition'] || $pending['includeLocalSymbols']) && $pending['source'] !== null) {
             foreach (CompletionEnricher::localTypeSymbolCompletions($pending['source'], $pending['cursorOffset'], $pending['typePrefix']) as $localItem) {
                 $localLabel = self::asString($localItem['label'] ?? null);
                 if ($localLabel !== null && ! isset($seenLabels[$localLabel])) {
@@ -1790,6 +1818,7 @@ final class ProxyServer
             'sourceMap' => null,
             'source' => null,
             'inTypePosition' => false,
+            'includeLocalSymbols' => false,
             'typePrefix' => '',
             'cursorOffset' => 0,
             'probeLine' => null,
