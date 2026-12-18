@@ -66,6 +66,13 @@ final class TypeParser
         'object' => 'object',
     ];
 
+    private const VALID_STANDALONE_KEYWORD_TOKENS = [
+        \T_ARRAY => true,
+        \T_LIST => true,
+        \T_CALLABLE => true,
+        \T_STATIC => true,
+    ];
+
     /**
      * Parses a complete .tphp type expression starting at the current stream position.
      *
@@ -598,6 +605,21 @@ final class TypeParser
                 $endOffset = $part->pos + \strlen($part->text);
                 $endLine = $part->line;
             }
+        }
+
+        // Reject standalone PHP reserved keywords (e.g. `return`, `echo`, `if`, `class`, `function`, `public`)
+        // that are not valid type keywords, hyphenated types (e.g. `class-string`), or `new<...>`
+        if (
+            ! TokenStream::isNameToken($first)
+            && ! str_contains($name, '-')
+            && ! isset(self::VALID_STANDALONE_KEYWORD_TOKENS[$first->id])
+            && ! ($first->id === \T_NEW && $stream->rawPeek()?->text === '<')
+        ) {
+            throw new TranspileError(
+                "Invalid type keyword '{$name}'",
+                $stream->sourceFile(),
+                $first->line,
+            );
         }
 
         // Validate unknown hyphenated types (PHP identifiers/classes can never contain `-`)

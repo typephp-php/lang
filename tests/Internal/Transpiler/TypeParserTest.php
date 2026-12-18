@@ -364,4 +364,23 @@ describe('TypeParser & NativeTypeLowerer', function () {
             ->and($maybeCbParam->nativePhpType)->toBe('?callable')
         ;
     });
+
+    test('rejects standalone PHP keywords as type names while preserving valid type keywords, hyphenated types, shape keys, and new<...>', function () {
+        foreach (['return', 'echo', 'if', 'class', 'function', 'public', 'yield', 'throw', 'match', 'readonly', 'new'] as $badKeyword) {
+            expect(static fn () => parseType($badKeyword))
+                ->toThrow(TranspileError::class, "Invalid type keyword '{$badKeyword}'")
+            ;
+        }
+
+        // Valid keyword-based types still parse cleanly
+        expect(parseType('class-string<Animal>')->nativePhpType)->toBe('string')
+            ->and(parseType('static-closure')->nativePhpType)->toBe('\Closure')
+            ->and(parseType('callable-string')->nativePhpType)->toBe('string')
+            ->and(parseType('list<int>')->nativePhpType)->toBe('array')
+            ->and(parseType('array{class: string, return: int, default: bool}')->nativePhpType)->toBe('array')
+            ->and(parseType('new<stdClass>')->nativePhpType)->toBe('object')
+            ->and(parseType('static', isReturn: true)->nativePhpType)->toBe('static')
+            ->and(parseType('static::MODE')->nativePhpType)->toBe('mixed')
+        ;
+    });
 });

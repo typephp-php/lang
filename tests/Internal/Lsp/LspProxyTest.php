@@ -306,6 +306,7 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                         'documentFormattingProvider' => true,
                         'codeActionProvider' => true,
                         'renameProvider' => true,
+                        'semanticTokensProvider' => ['full' => true],
                     ],
                 ],
             ]);
@@ -315,6 +316,7 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 ->and($initCaps['documentFormattingProvider'])->toBeFalse()
                 ->and($initCaps['codeActionProvider'])->toBeFalse()
                 ->and($initCaps['renameProvider'])->toBeFalse()
+                ->and(\array_key_exists('semanticTokensProvider', $initCaps))->toBeFalse()
             ;
 
             // 2. didOpen transpiles `.tphp` -> shadow `.php` and publishes `.tphp` structural error for unclosed `<`
@@ -1006,6 +1008,267 @@ TPHP;
             $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 24, 'result' => []]);
             $localLabels = array_column(end($clientInbox)['result'], 'label');
             expect($localLabels)->toContain('ServiceCode');
+        } finally {
+            lspTestRemoveDir($projectDir);
+            lspTestRemoveDir($shadowDir);
+        }
+    });
+
+    test('CompletionEnricher suggests file-scoped top-level and forward-declared file aliases across functions and classes without leaking across namespaces', function () {
+        $src = <<<'TPHP'
+<?php
+
+namespace Alpha {
+    type AlphaId = positive-int;
+}
+
+namespace Beta {
+    import type RemoteId from UserTypes;
+    type BetaId = positive-int;
+
+    function run(
+        
+    ): void {}
+
+    type ForwardBeta = non-empty-string;
+}
+TPHP;
+
+        $cursorOffset = CompletionEnricher::utf16PositionToByteOffset($src, 11, 8);
+        $items = CompletionEnricher::localTypeSymbolCompletions($src, $cursorOffset);
+        $labels = array_column($items, 'label');
+
+        expect($labels)->toContain('RemoteId')
+            ->and($labels)->toContain('BetaId')
+            ->and($labels)->toContain('ForwardBeta')
+            ->and($labels)->not()->toContain('AlphaId')
+        ;
+    });
+
+    test('DiagnosticFilter suppresses upstream unknown_class false positives for in-scope type aliases while keeping out-of-scope, missing, and new-instantiated warnings', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+namespace App;
+
+interface ClosedTypes
+{
+    type SecretAlias = int;
+}
+
+type StringOrInt = int|string;
+
+function foo(StringOrInt $bar, SecretAlias $outOfScope, MissingClass $missing): void
+{
+    new StringOrInt();
+}
+
+function withBodyAlias(LocalRow $row): LocalRow
+{
+    type LocalRow = array{id: positive-int};
+
+    return $row;
+}
+TPHP;
+
+        $res = Lang::transpileWithMap($tphp, 'src/AliasDiag.tphp', tolerant: true, lspMode: true);
+        $genLines = explode("\n", $res->code);
+
+        $findPos = static function (string $needle) use ($genLines): array {
+            foreach ($genLines as $lineIdx => $text) {
+                $col = strpos($text, $needle);
+                if ($col !== false) {
+                    return ['line' => $lineIdx, 'character' => $col];
+                }
+            }
+
+            throw new RuntimeException("Missing needle: {$needle}");
+        };
+
+        $fooParamAlias = $findPos('@param StringOrInt $bar');
+        $fooParamAlias['character'] += 7; // `StringOrInt`
+
+        $fooOutOfScope = $findPos('SecretAlias $outOfScope');
+        $fooMissing = $findPos('MissingClass $missing');
+        $newAlias = $findPos('new StringOrInt()');
+        $newAlias['character'] += 4; // `StringOrInt`
+
+        $bodyAlias = $findPos('@param LocalRow $row');
+        $bodyAlias['character'] += 7; // `LocalRow`
+
+        $upstream = [
+            // 1. In-scope file alias on standalone function (MUST be suppressed, including namespace-qualified message)
+            [
+                'range' => ['start' => $fooParamAlias, 'end' => ['line' => $fooParamAlias['line'], 'character' => $fooParamAlias['character'] + 11]],
+                'severity' => 2,
+                'code' => 'unknown_class',
+                'message' => 'Class App\\StringOrInt not found',
+            ],
+            // 2. Out-of-scope alias from ClosedTypes without import type (MUST remain)
+            [
+                'range' => ['start' => $fooOutOfScope, 'end' => ['line' => $fooOutOfScope['line'], 'character' => $fooOutOfScope['character'] + 11]],
+                'severity' => 2,
+                'code' => 'unknown_class',
+                'message' => 'Class App\\SecretAlias not found',
+            ],
+            // 3. Truly missing class (MUST remain)
+            [
+                'range' => ['start' => $fooMissing, 'end' => ['line' => $fooMissing['line'], 'character' => $fooMissing['character'] + 12]],
+                'severity' => 2,
+                'code' => 'unknown_class',
+                'message' => 'Class App\\MissingClass not found',
+            ],
+            // 4. Misusing alias with `new StringOrInt()` (MUST remain)
+            [
+                'range' => ['start' => $newAlias, 'end' => ['line' => $newAlias['line'], 'character' => $newAlias['character'] + 11]],
+                'severity' => 2,
+                'code' => 'unknown_class',
+                'message' => 'Class App\\StringOrInt not found',
+            ],
+            // 5. Function-body `type LocalRow` used in function signature (MUST be suppressed)
+            [
+                'range' => ['start' => $bodyAlias, 'end' => ['line' => $bodyAlias['line'], 'character' => $bodyAlias['character'] + 8]],
+                'severity' => 2,
+                'code' => 'unknown_class',
+                'message' => 'Class LocalRow not found',
+            ],
+        ];
+
+        $merged = DiagnosticFilter::merge($res->diagnostics, $tphp, $res->sourceMap, $upstream);
+
+        expect($merged)->toHaveCount(3)
+            ->and($merged[0]['message'])->toContain('SecretAlias')
+            ->and($merged[1]['message'])->toContain('MissingClass')
+            ->and($merged[2]['message'])->toContain('StringOrInt')
+            ->and($merged[2]['range']['start']['line'])->toBe(13)
+        ;
+    });
+
+    test('CompletionEnricher suggests contextual .tphp keywords (type, import type, from, as, covariant, contravariant, of, mutates) only in valid positions', function () {
+        // 1. Statement start in file, class, and function suggests `type` and `import type`
+        $fileStart = "<?php\n\nty";
+        $fileItems = CompletionEnricher::contextualKeywordCompletions($fileStart, \strlen($fileStart), 'ty');
+        expect(array_column($fileItems, 'label'))->toContain('type');
+
+        $classStart = "<?php\nclass Box {\n    imp";
+        $classItems = CompletionEnricher::contextualKeywordCompletions($classStart, \strlen($classStart), 'imp');
+        expect(array_column($classItems, 'label'))->toContain('import type');
+
+        $afterImport = "<?php\nclass Box {\n    import t";
+        $afterImportItems = CompletionEnricher::contextualKeywordCompletions($afterImport, \strlen($afterImport), 't');
+        expect(array_column($afterImportItems, 'label'))->toContain('type');
+
+        $importFrom = "<?php\nclass Box {\n    import type UserId f";
+        $importFromItems = CompletionEnricher::contextualKeywordCompletions($importFrom, \strlen($importFrom), 'f');
+        expect(array_column($importFromItems, 'label'))->toContain('from');
+
+        $importAs = "<?php\nclass Box {\n    import type { UserId a";
+        $importAsItems = CompletionEnricher::contextualKeywordCompletions($importAs, \strlen($importAs), 'a');
+        expect(array_column($importAsItems, 'label'))->toContain('as');
+
+        // Forbidden inside property hooks and value expressions
+        $inHook = "<?php\nclass Box { public int \$x { get {\n    ty";
+        expect(CompletionEnricher::contextualKeywordCompletions($inHook, \strlen($inHook), 'ty'))->toBe([]);
+
+        $inExpr = "<?php\nfunction f(): void { \$x = ty";
+        expect(CompletionEnricher::contextualKeywordCompletions($inExpr, \strlen($inExpr), 'ty'))->toBe([]);
+
+        // 2. Class template header suggests `covariant`, `contravariant`, and `of`; function template suggests `of` only
+        $classTplStart = "<?php\nclass Box<co";
+        $classTplLabels = array_column(CompletionEnricher::contextualKeywordCompletions($classTplStart, \strlen($classTplStart), 'co'), 'label');
+        expect($classTplLabels)->toContain('covariant')
+            ->and($classTplLabels)->toContain('contravariant')
+        ;
+
+        $fnTplStart = "<?php\nfunction foo<co";
+        $fnTplLabels = array_column(CompletionEnricher::contextualKeywordCompletions($fnTplStart, \strlen($fnTplStart), 'co'), 'label');
+        expect($fnTplLabels)->not()->toContain('covariant')
+            ->and($fnTplLabels)->not()->toContain('contravariant')
+        ;
+
+        $fnTplBound = "<?php\nfunction foo<T o";
+        expect(array_column(CompletionEnricher::contextualKeywordCompletions($fnTplBound, \strlen($fnTplBound), 'o'), 'label'))
+            ->toContain('of')
+        ;
+
+        // 3. `mutates` after non-static method signature only (not static method or standalone function)
+        $methodMut = "<?php\nclass S { public function logout() mut";
+        expect(array_column(CompletionEnricher::contextualKeywordCompletions($methodMut, \strlen($methodMut), 'mut'), 'label'))
+            ->toContain('mutates')
+        ;
+
+        $staticMut = "<?php\nclass S { public static function boot() mut";
+        expect(CompletionEnricher::contextualKeywordCompletions($staticMut, \strlen($staticMut), 'mut'))->toBe([]);
+
+        $fnMut = "<?php\nfunction standalone() mut";
+        expect(CompletionEnricher::contextualKeywordCompletions($fnMut, \strlen($fnMut), 'mut'))->toBe([]);
+    });
+
+    test('ProxyServer publishes unused_template_parameter warnings and merges contextual .tphp keywords on completion', function () {
+        $projectDir = lspTestCreateDir('tphp-kw-unused-proj');
+        $shadowDir = lspTestCreateDir('tphp-kw-unused-shadow');
+
+        try {
+            mkdir($projectDir . '/src', 0777, true);
+            $file = $projectDir . '/src/Demo.tphp';
+            $src = "<?php\n\nclass Demo\n{\n    ty\n    public function foo<T>(\$bar): void {}\n}\n";
+            file_put_contents($file, $src);
+
+            $workspace = new ShadowWorkspace($projectDir, $shadowDir);
+            /** @var list<array<string, mixed>> $clientInbox */
+            $clientInbox = [];
+            /** @var list<array<string, mixed>> $upstreamInbox */
+            $upstreamInbox = [];
+
+            $proxy = new ProxyServer(
+                sendToClient: static function (array $msg) use (&$clientInbox): void {
+                    $clientInbox[] = $msg;
+                },
+                sendToUpstream: static function (array $msg) use (&$upstreamInbox): void {
+                    $upstreamInbox[] = $msg;
+                },
+                workspace: $workspace,
+            );
+
+            $uri = UriMapper::pathToUri($file);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => ['rootUri' => UriMapper::pathToUri($projectDir)],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => [
+                    'textDocument' => ['uri' => $uri, 'languageId' => 'tphp', 'version' => 1, 'text' => $src],
+                ],
+            ]);
+
+            $openDiag = end($clientInbox);
+            $codes = array_column($openDiag['params']['diagnostics'], 'code');
+            expect($codes)->toContain('unused_template_parameter');
+
+            // Completion at `    ty|` inside class Demo (line 4, char 6) merges `type` without a type probe
+            $upstreamInbox = [];
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 30,
+                'method' => 'textDocument/completion',
+                'params' => [
+                    'textDocument' => ['uri' => $uri],
+                    'position' => ['line' => 4, 'character' => 6],
+                ],
+            ]);
+            expect($upstreamInbox)->toHaveCount(1)
+                ->and($upstreamInbox[0]['method'])->toBe('textDocument/completion')
+            ;
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 30, 'result' => []]);
+            $labels = array_column(end($clientInbox)['result'], 'label');
+            expect($labels)->toContain('type');
         } finally {
             lspTestRemoveDir($projectDir);
             lspTestRemoveDir($shadowDir);

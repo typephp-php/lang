@@ -237,6 +237,391 @@ final class CompletionEnricher
     }
 
     /**
+     * Suggests `.tphp`-specific language keywords (`type`, `import type`, `from`, `as`,
+     * `covariant`, `contravariant`, `of`, `mutates`) only in syntactically valid positions.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public static function contextualKeywordCompletions(string $source, int $cursorOffset, string $prefix = ''): array
+    {
+        $clamped = max(0, min($cursorOffset, \strlen($source)));
+        $before = substr($source, 0, $clamped);
+
+        /** @var list<PhpToken> $tokens */
+        $tokens = PhpToken::tokenize($before);
+        if (self::isCursorInsideCommentOrString($tokens, $clamped)) {
+            return [];
+        }
+
+        $prefixStart = $clamped - \strlen($prefix);
+        /** @var list<PhpToken> $sigTokens */
+        $sigTokens = [];
+        foreach ($tokens as $tok) {
+            if ($tok->pos >= $prefixStart) {
+                break;
+            }
+            if (! TokenStream::isTrivia($tok)) {
+                $sigTokens[] = $tok;
+            }
+        }
+
+        /** @var list<'file'|'classlike'|'hook'|'block'|'import_brace'> $blockStack */
+        $blockStack = ['file'];
+        /** @var list<array{kind: 'class_tpl'|'fn_tpl', hasParamName: bool, hasVariance: bool, hasBound: bool}> $angleStack */
+        $angleStack = [];
+
+        $parenDepth = 0;
+        $bracketDepth = 0;
+        $pendingClassLike = false;
+        $pendingClassTemplateOwner = false;
+        $pendingFnTemplateOwner = false;
+        $pendingPropertyHook = false;
+        $currentDeclIsStatic = false;
+        $pendingMethodHeader = false;
+        $methodParamParenDepth = null;
+        $afterMethodSignature = false;
+
+        /** @var 'start'|'after_import'|'import_type_names'|'import_type_after_brace'|'other' $stmtState */
+        $stmtState = 'start';
+        $lastImportTokenWasIdent = false;
+        $sigCount = \count($sigTokens);
+
+        for ($i = 0; $i < $sigCount; $i++) {
+            $tok = $sigTokens[$i];
+            $prev = $i > 0 ? $sigTokens[$i - 1] : null;
+            $topBlock = $blockStack[\count($blockStack) - 1];
+
+            if ($tok->id === \T_ATTRIBUTE) {
+                $attrDepth = 1;
+                $i++;
+                while ($i < $sigCount && $attrDepth > 0) {
+                    if ($sigTokens[$i]->text === '[' || $sigTokens[$i]->id === \T_ATTRIBUTE) {
+                        $attrDepth++;
+                    } elseif ($sigTokens[$i]->text === ']') {
+                        $attrDepth--;
+                    }
+                    $i++;
+                }
+                $i--;
+
+                continue;
+            }
+
+            if ($tok->text === ';' || $tok->id === \T_OPEN_TAG || $tok->id === \T_CLOSE_TAG) {
+                $angleStack = [];
+                $pendingClassLike = false;
+                $pendingClassTemplateOwner = false;
+                $pendingFnTemplateOwner = false;
+                $pendingPropertyHook = false;
+                $currentDeclIsStatic = false;
+                $pendingMethodHeader = false;
+                $methodParamParenDepth = null;
+                $afterMethodSignature = false;
+                $stmtState = 'start';
+                $lastImportTokenWasIdent = false;
+
+                continue;
+            }
+
+            if (TokenStream::isOpenBrace($tok)) {
+                if ($stmtState === 'import_type_names') {
+                    $blockStack[] = 'import_brace';
+                    $lastImportTokenWasIdent = false;
+                } elseif ($pendingPropertyHook) {
+                    $blockStack[] = 'hook';
+                    $pendingPropertyHook = false;
+                    $stmtState = 'start';
+                } elseif ($pendingClassLike) {
+                    $blockStack[] = 'classlike';
+                    $pendingClassLike = false;
+                    $stmtState = 'start';
+                } else {
+                    $blockStack[] = 'block';
+                    $stmtState = 'start';
+                }
+
+                $pendingClassTemplateOwner = false;
+                $pendingFnTemplateOwner = false;
+                $currentDeclIsStatic = false;
+                $pendingMethodHeader = false;
+                $methodParamParenDepth = null;
+                $afterMethodSignature = false;
+
+                continue;
+            }
+
+            if (TokenStream::isCloseBrace($tok)) {
+                $popped = \count($blockStack) > 1 ? array_pop($blockStack) : null;
+                $pendingPropertyHook = false;
+                $currentDeclIsStatic = false;
+                $pendingMethodHeader = false;
+                $methodParamParenDepth = null;
+                $afterMethodSignature = false;
+
+                if ($popped === 'import_brace') {
+                    $stmtState = 'import_type_after_brace';
+                } else {
+                    $stmtState = 'start';
+                }
+
+                continue;
+            }
+
+            if ($tok->text === '(') {
+                $parenDepth++;
+                if ($pendingMethodHeader && $methodParamParenDepth === null) {
+                    $methodParamParenDepth = $parenDepth;
+                }
+                $pendingClassTemplateOwner = false;
+                $pendingFnTemplateOwner = false;
+                $stmtState = 'other';
+
+                continue;
+            }
+
+            if ($tok->text === ')') {
+                if ($methodParamParenDepth !== null && $parenDepth === $methodParamParenDepth) {
+                    $methodParamParenDepth = null;
+                    $pendingMethodHeader = false;
+                    $afterMethodSignature = ! $currentDeclIsStatic;
+                }
+                if ($parenDepth > 0) {
+                    $parenDepth--;
+                }
+                $stmtState = 'other';
+
+                continue;
+            }
+
+            if ($tok->text === '[') {
+                $bracketDepth++;
+                $stmtState = 'other';
+
+                continue;
+            }
+
+            if ($tok->text === ']') {
+                if ($bracketDepth > 0) {
+                    $bracketDepth--;
+                }
+                $stmtState = 'other';
+
+                continue;
+            }
+
+            if ($tok->text === '<' && $parenDepth === 0 && $bracketDepth === 0) {
+                if ($pendingClassTemplateOwner) {
+                    $angleStack[] = [
+                        'kind' => 'class_tpl',
+                        'hasParamName' => false,
+                        'hasVariance' => false,
+                        'hasBound' => false,
+                    ];
+                    $pendingClassTemplateOwner = false;
+                    $stmtState = 'other';
+
+                    continue;
+                }
+                if ($pendingFnTemplateOwner) {
+                    $angleStack[] = [
+                        'kind' => 'fn_tpl',
+                        'hasParamName' => false,
+                        'hasVariance' => false,
+                        'hasBound' => false,
+                    ];
+                    $pendingFnTemplateOwner = false;
+                    $stmtState = 'other';
+
+                    continue;
+                }
+                if ($angleStack !== []) {
+                    // Nested generic `<...>` inside a template bound/default
+                    $angleStack[] = [
+                        'kind' => 'fn_tpl',
+                        'hasParamName' => true,
+                        'hasVariance' => false,
+                        'hasBound' => true,
+                    ];
+
+                    continue;
+                }
+            }
+
+            if (($tok->text === '>' || $tok->id === \T_SR) && $angleStack !== [] && $parenDepth === 0 && $bracketDepth === 0) {
+                $pops = $tok->id === \T_SR ? 2 : 1;
+                for ($p = 0; $p < $pops && $angleStack !== []; $p++) {
+                    array_pop($angleStack);
+                }
+
+                continue;
+            }
+
+            if ($angleStack !== [] && $parenDepth === 0 && $bracketDepth === 0) {
+                $topIdx = \count($angleStack) - 1;
+                $topAngle = $angleStack[$topIdx];
+                $lower = strtolower($tok->text);
+                if ($tok->text === ',') {
+                    $topAngle['hasParamName'] = false;
+                    $topAngle['hasVariance'] = false;
+                    $topAngle['hasBound'] = false;
+                } elseif ($lower === 'covariant' || $lower === 'contravariant') {
+                    $topAngle['hasVariance'] = true;
+                } elseif ($lower === 'of' || $tok->text === '=') {
+                    $topAngle['hasBound'] = true;
+                } elseif (! $topAngle['hasParamName'] && ! $topAngle['hasBound'] && TokenStream::isIdentifierLike($tok)) {
+                    $topAngle['hasParamName'] = true;
+                }
+                $angleStack[$topIdx] = $topAngle;
+
+                continue;
+            }
+
+            if ($tok->id === \T_STATIC && $prev?->id !== \T_DOUBLE_COLON) {
+                $currentDeclIsStatic = true;
+                $stmtState = 'other';
+
+                continue;
+            }
+
+            if (isset(self::CLASSLIKE_TOKENS[$tok->id]) && $prev?->id !== \T_DOUBLE_COLON) {
+                $pendingClassLike = true;
+                $pendingClassTemplateOwner = true;
+                $pendingMethodHeader = false;
+                $afterMethodSignature = false;
+                $stmtState = 'other';
+
+                continue;
+            }
+
+            if ($tok->id === \T_FUNCTION || $tok->id === \T_FN) {
+                $pendingFnTemplateOwner = true;
+                $pendingClassLike = false;
+                $pendingMethodHeader = ($tok->id === \T_FUNCTION && $topBlock === 'classlike');
+                $afterMethodSignature = false;
+                $stmtState = 'other';
+
+                continue;
+            }
+
+            if ($tok->id === \T_VARIABLE && $topBlock === 'classlike' && $parenDepth === 0) {
+                $pendingPropertyHook = true;
+                $stmtState = 'other';
+
+                continue;
+            }
+
+            $lowerTok = strtolower($tok->text);
+
+            if ($afterMethodSignature && $lowerTok === 'mutates') {
+                $afterMethodSignature = false;
+                $stmtState = 'other';
+
+                continue;
+            }
+
+            if ($stmtState === 'start' && $tok->id === \T_STRING && $lowerTok === 'import') {
+                $stmtState = 'after_import';
+                $lastImportTokenWasIdent = false;
+
+                continue;
+            }
+
+            if ($stmtState === 'after_import' && $tok->id === \T_STRING && $lowerTok === 'type') {
+                $stmtState = 'import_type_names';
+                $lastImportTokenWasIdent = false;
+
+                continue;
+            }
+
+            if ($stmtState === 'import_type_names') {
+                if ($lowerTok === 'from') {
+                    $stmtState = 'other';
+                    $lastImportTokenWasIdent = false;
+                } elseif ($tok->text === ',' || $tok->id === \T_AS) {
+                    $lastImportTokenWasIdent = false;
+                } elseif (TokenStream::isIdentifierLike($tok)) {
+                    $lastImportTokenWasIdent = true;
+                }
+
+                continue;
+            }
+
+            if ($stmtState === 'import_type_after_brace' && $lowerTok === 'from') {
+                $stmtState = 'other';
+
+                continue;
+            }
+
+            if ($stmtState === 'start' && $tok->id === \T_STRING && $lowerTok === 'type') {
+                $pendingFnTemplateOwner = true;
+                $stmtState = 'other';
+
+                continue;
+            }
+
+            if (! $pendingClassTemplateOwner && ! $pendingFnTemplateOwner && ! $afterMethodSignature) {
+                $stmtState = 'other';
+            }
+        }
+
+        /** @var list<array{0: string, 1: string}> $candidates */
+        $candidates = [];
+        $lastSig = $sigCount > 0 ? $sigTokens[$sigCount - 1] : null;
+        $isMemberAccess = $lastSig !== null && (
+            $lastSig->id === \T_OBJECT_OPERATOR
+            || $lastSig->id === \T_NULLSAFE_OBJECT_OPERATOR
+            || $lastSig->id === \T_DOUBLE_COLON
+        );
+        $isInsideHook = \in_array('hook', $blockStack, true);
+        $isInsideImportBrace = $blockStack[\count($blockStack) - 1] === 'import_brace';
+
+        if ($angleStack !== [] && $parenDepth === 0 && $bracketDepth === 0) {
+            $top = $angleStack[\count($angleStack) - 1];
+            if (! $top['hasParamName'] && ! $top['hasBound']) {
+                if ($top['kind'] === 'class_tpl' && ! $top['hasVariance']) {
+                    $candidates[] = ['covariant', 'TypePHP covariant template variance'];
+                    $candidates[] = ['contravariant', 'TypePHP contravariant template variance'];
+                }
+            } elseif ($top['hasParamName'] && ! $top['hasBound']) {
+                $candidates[] = ['of', 'TypePHP generic upper bound'];
+            }
+        } elseif ($parenDepth === 0 && $bracketDepth === 0 && ! $isMemberAccess) {
+            if ($stmtState === 'after_import') {
+                $candidates[] = ['type', 'TypePHP type alias import'];
+            } elseif ($stmtState === 'import_type_names' && $lastImportTokenWasIdent) {
+                $candidates[] = ['as', 'TypePHP import type alias rename'];
+                if (! $isInsideImportBrace) {
+                    $candidates[] = ['from', 'TypePHP import type source'];
+                }
+            } elseif ($stmtState === 'import_type_after_brace') {
+                $candidates[] = ['from', 'TypePHP import type source'];
+            } elseif ($afterMethodSignature) {
+                $candidates[] = ['mutates', 'TypePHP typestate transition (@self-out)'];
+            } elseif ($stmtState === 'start' && ! $isInsideHook) {
+                $candidates[] = ['type', 'TypePHP type alias declaration'];
+                $candidates[] = ['import type', 'TypePHP type alias import'];
+            }
+        }
+
+        $lowerPrefix = strtolower($prefix);
+        /** @var list<array<string, mixed>> $items */
+        $items = [];
+        foreach ($candidates as [$label, $detail]) {
+            if ($lowerPrefix !== '' && ! str_starts_with($label, $lowerPrefix)) {
+                continue;
+            }
+            $items[] = [
+                'label' => $label,
+                'kind' => 14, // CompletionItemKind::Keyword
+                'detail' => $detail,
+                'insertText' => $label,
+            ];
+        }
+
+        return $items;
+    }
+
+    /**
      * Appends a synthetic PHP parameter type-hint probe inside the active namespace/use scope
      * so the upstream PHP LSP reliably completes all classes, interfaces, enums, and auto-imports
      * for any `.tphp` generic/type position.
@@ -293,7 +678,7 @@ final class CompletionEnricher
 
         /**
          * @var list<array{
-         *     kind: 'file'|'classlike'|'block'|'shape'|'import',
+         *     kind: 'file'|'namespace'|'classlike'|'block'|'shape'|'import',
          *     templates: array<string, true>,
          *     aliases: array<string, true>,
          *     depth: int
@@ -311,6 +696,8 @@ final class CompletionEnricher
         $pendingClassLike = false;
         $pendingShape = false;
         $pendingImport = false;
+        $pendingCallableHeader = false;
+        $pendingNamespace = false;
         $atStatementStart = true;
         $cursorTokenIdx = $count;
 
@@ -337,6 +724,25 @@ final class CompletionEnricher
                 $atStatementStart = true;
             }
 
+            if ($tok->id === \T_NAMESPACE && \count($scopeStack) === 1) {
+                $next = self::nextSignificantIndex($tokens, $i + 1, $count);
+                if ($next !== null && $tokens[$next]->text === '{') {
+                    $pendingNamespace = true;
+                } elseif ($next !== null && ($tokens[$next]->id === \T_STRING || $tokens[$next]->id === \T_NAME_QUALIFIED)) {
+                    $after = self::nextSignificantIndex($tokens, $next + 1, $count);
+                    if ($after !== null && $tokens[$after]->text === '{') {
+                        $pendingNamespace = true;
+                    } elseif ($after !== null && $tokens[$after]->text === ';') {
+                        $rootFrame = $scopeStack[0];
+                        $rootFrame['aliases'] = [];
+                        $scopeStack[0] = $rootFrame;
+                    }
+                }
+                $atStatementStart = false;
+
+                continue;
+            }
+
             if (TokenStream::isOpenBrace($tok)) {
                 $kind = 'block';
                 if ($pendingImport) {
@@ -345,6 +751,8 @@ final class CompletionEnricher
                     $kind = 'shape';
                 } elseif ($pendingClassLike) {
                     $kind = 'classlike';
+                } elseif ($pendingNamespace) {
+                    $kind = 'namespace';
                 }
 
                 $scopeStack[] = [
@@ -356,8 +764,10 @@ final class CompletionEnricher
 
                 $pendingOwnerTemplates = [];
                 $pendingClassLike = false;
+                $pendingCallableHeader = false;
                 $pendingShape = false;
                 $pendingImport = false;
+                $pendingNamespace = false;
                 $atStatementStart = true;
 
                 continue;
@@ -367,6 +777,7 @@ final class CompletionEnricher
                 $popped = \count($scopeStack) > 1 ? array_pop($scopeStack) : null;
                 $pendingOwnerTemplates = [];
                 $pendingClassLike = false;
+                $pendingCallableHeader = false;
                 $pendingShape = false;
                 if ($popped !== null && $popped['kind'] === 'import') {
                     $pendingImport = false;
@@ -381,6 +792,7 @@ final class CompletionEnricher
             if ($tok->text === ';' || $tok->id === \T_OPEN_TAG) {
                 $pendingOwnerTemplates = [];
                 $pendingClassLike = false;
+                $pendingCallableHeader = false;
                 $pendingShape = false;
                 $pendingImport = false;
                 $atStatementStart = true;
@@ -391,8 +803,10 @@ final class CompletionEnricher
             if (isset(self::TEMPLATE_OWNER_TOKENS[$tok->id])) {
                 if (isset(self::CLASSLIKE_TOKENS[$tok->id]) && ! self::isPrecededByDoubleColon($tokens, $i)) {
                     $pendingClassLike = true;
+                    $pendingCallableHeader = false;
                 } elseif ($tok->id === \T_FUNCTION || $tok->id === \T_FN) {
                     $pendingClassLike = false;
+                    $pendingCallableHeader = true;
                 }
 
                 $j = self::nextSignificantIndex($tokens, $i + 1, $count);
@@ -471,14 +885,18 @@ final class CompletionEnricher
         }
 
         // Forward-scan any open enclosing classlike scopes for `type` / `import type` declared after cursor
-        $classFrameIndices = [];
+        $forwardFrameIndices = [];
         foreach ($scopeStack as $idx => $frame) {
-            if ($frame['kind'] === 'classlike') {
-                $classFrameIndices[$idx] = true;
+            if ($frame['kind'] === 'classlike' || $frame['kind'] === 'namespace' || $frame['kind'] === 'file') {
+                $forwardFrameIndices[$idx] = true;
             }
         }
-        if ($classFrameIndices !== []) {
-            self::collectForwardClassAliases($tokens, $cursorTokenIdx, $count, \count($scopeStack) - 1, $classFrameIndices, $found);
+        if ($forwardFrameIndices !== []) {
+            self::collectForwardClassAliases($tokens, $cursorTokenIdx, $count, \count($scopeStack) - 1, $forwardFrameIndices, $found);
+        }
+
+        if ($pendingCallableHeader) {
+            self::collectUpcomingCallableBodyAliases($tokens, $cursorTokenIdx, $count, $found);
         }
 
         $lowerPrefix = strtolower($prefix);
@@ -1637,6 +2055,135 @@ final class CompletionEnricher
     }
 
     /**
+     * When the cursor sits inside a function/method/closure header (before its `{`),
+     * scans direct depth-1 statements of that callable's body for `type` / `import type` aliases.
+     *
+     * @param list<PhpToken> $tokens
+     * @param array<string, 'template'|'alias'> $found
+     */
+    private static function collectUpcomingCallableBodyAliases(
+        array $tokens,
+        int $startTokenIdx,
+        int $count,
+        array &$found,
+    ): void {
+        $openBraceIdx = null;
+        $parenDepth = 0;
+
+        for ($i = $startTokenIdx; $i < $count; $i++) {
+            $t = $tokens[$i];
+            if (TokenStream::isTrivia($t)) {
+                continue;
+            }
+            if ($t->text === '(') {
+                $parenDepth++;
+
+                continue;
+            }
+            if ($t->text === ')') {
+                if ($parenDepth > 0) {
+                    $parenDepth--;
+                }
+
+                continue;
+            }
+            if ($parenDepth === 0) {
+                if (TokenStream::isOpenBrace($t)) {
+                    // Skip shape `{` immediately attached to a type name (e.g. `array{...}`)
+                    $prev = $i > 0 ? $tokens[$i - 1] : null;
+                    if ($prev !== null && ! TokenStream::isTrivia($prev) && (TokenStream::isIdentifierLike($prev) || TokenStream::isNameToken($prev))) {
+                        $shapeDepth = 1;
+                        $i++;
+                        while ($i < $count && $shapeDepth > 0) {
+                            if (TokenStream::isOpenBrace($tokens[$i])) {
+                                $shapeDepth++;
+                            } elseif (TokenStream::isCloseBrace($tokens[$i])) {
+                                $shapeDepth--;
+                            }
+                            $i++;
+                        }
+                        $i--;
+
+                        continue;
+                    }
+
+                    $openBraceIdx = $i;
+
+                    break;
+                }
+                if (
+                    $t->text === ';'
+                    || $t->id === \T_FUNCTION
+                    || isset(self::CLASSLIKE_TOKENS[$t->id])
+                    || TokenStream::isCloseBrace($t)
+                ) {
+                    return;
+                }
+            }
+        }
+
+        if ($openBraceIdx === null) {
+            return;
+        }
+
+        $depth = 1;
+        $atStatementStart = true;
+
+        for ($i = $openBraceIdx + 1; $i < $count && $depth > 0; $i++) {
+            $tok = $tokens[$i];
+            if (TokenStream::isTrivia($tok)) {
+                continue;
+            }
+            if (TokenStream::isOpenBrace($tok)) {
+                $depth++;
+                $atStatementStart = true;
+
+                continue;
+            }
+            if (TokenStream::isCloseBrace($tok)) {
+                $depth--;
+                $atStatementStart = true;
+
+                continue;
+            }
+            if ($tok->text === ';') {
+                $atStatementStart = true;
+
+                continue;
+            }
+
+            if ($depth === 1 && $atStatementStart && $tok->id === \T_STRING) {
+                $lower = strtolower($tok->text);
+                if ($lower === 'type') {
+                    $nameIdx = self::nextSignificantIndex($tokens, $i + 1, $count);
+                    if ($nameIdx !== null && TokenStream::isIdentifierLike($tokens[$nameIdx])) {
+                        $afterIdx = self::nextSignificantIndex($tokens, $nameIdx + 1, $count);
+                        if ($afterIdx !== null && ($tokens[$afterIdx]->text === '=' || $tokens[$afterIdx]->text === '<')) {
+                            $found[$tokens[$nameIdx]->text] = 'alias';
+                        }
+                    }
+                } elseif ($lower === 'import') {
+                    $typeIdx = self::nextSignificantIndex($tokens, $i + 1, $count);
+                    if ($typeIdx !== null && strtolower($tokens[$typeIdx]->text) === 'type') {
+                        /** @var array<string, true> $imported */
+                        $imported = [];
+                        $maxOffset = $tokens[$count - 1]->pos + \strlen($tokens[$count - 1]->text);
+                        $i = self::collectImportedAliasesFromTokens($tokens, $typeIdx + 1, $count, $maxOffset, $imported);
+                        foreach ($imported as $aName => $_) {
+                            $found[$aName] = 'alias';
+                        }
+                        $atStatementStart = false;
+
+                        continue;
+                    }
+                }
+            }
+
+            $atStatementStart = false;
+        }
+    }
+
+    /**
      * Forward-scans any currently open classlike scopes for `type Name` / `import type ...`
      * declared below `$cursorOffset` at depth 1 of that classlike body.
      *
@@ -1655,10 +2202,17 @@ final class CompletionEnricher
         $depth = $currentDepth;
         $atStatementStart = true;
 
-        for ($i = $startTokenIdx; $i < $count && $depth > 0; $i++) {
+        for ($i = $startTokenIdx; $i < $count && $depth >= 0; $i++) {
             $tok = $tokens[$i];
             if (TokenStream::isTrivia($tok)) {
                 continue;
+            }
+
+            if ($depth === 0 && $tok->id === \T_NAMESPACE) {
+                $next = self::nextSignificantIndex($tokens, $i + 1, $count);
+                if ($next !== null && ($tokens[$next]->text === '{' || $tokens[$next]->id === \T_STRING || $tokens[$next]->id === \T_NAME_QUALIFIED)) {
+                    break;
+                }
             }
 
             if (TokenStream::isOpenBrace($tok)) {
@@ -1721,14 +2275,14 @@ final class CompletionEnricher
 
     /**
      * @param list<array{
-     *     kind: 'file'|'classlike'|'block'|'shape'|'import',
+     *     kind: 'file'|'namespace'|'classlike'|'block'|'shape'|'import',
      *     templates: array<string, true>,
      *     aliases: array<string, true>,
      *     depth: int
      * }> $stack
      *
      * @return array{
-     *     kind: 'file'|'classlike'|'block'|'shape'|'import',
+     *     kind: 'file'|'namespace'|'classlike'|'block'|'shape'|'import',
      *     templates: array<string, true>,
      *     aliases: array<string, true>,
      *     depth: int

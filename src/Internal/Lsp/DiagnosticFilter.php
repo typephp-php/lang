@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Internal\Lsp;
 
+use PhpToken;
 use TypePHP\Lang\Exception\TranspileError;
 use TypePHP\Lang\Internal\Transpiler\NativeTypeLowerer;
+use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\SourceMap;
 
 /**
@@ -20,6 +22,21 @@ use TypePHP\Lang\SourceMap;
  */
 final class DiagnosticFilter
 {
+    private const UNKNOWN_CLASS_CODES = [
+        'unknown_class' => true,
+        'unknown-class' => true,
+        'undefined_class' => true,
+        'undefined-class' => true,
+    ];
+
+    private const CLASS_ONLY_PRECEDING_TOKENS = [
+        \T_NEW => true,
+        \T_INSTANCEOF => true,
+        \T_EXTENDS => true,
+        \T_IMPLEMENTS => true,
+        \T_DOUBLE_COLON => true,
+    ];
+
     private const ALLOWED_UPSTREAM_SYNTAX_CODES = [
         'syntax_error' => true,
         'syntax-error' => true,
@@ -160,6 +177,10 @@ final class DiagnosticFilter
             $merged[] = $arityWarning;
         }
 
+        foreach (UnusedTemplateChecker::check($source) as $unusedWarning) {
+            $merged[] = $unusedWarning;
+        }
+
         foreach ($upstreamDiagnostics as $diag) {
             $kind = self::classifyUpstreamDiagnostic($diag);
             if ($kind === null) {
@@ -191,6 +212,9 @@ final class DiagnosticFilter
 
             if ($kind === 'undefined_symbol') {
                 $code = \is_string($diag['code'] ?? null) ? $diag['code'] : 'undefined_symbol';
+                if (self::isInScopeTypeAliasFalsePositive($source, $mappedRange, $code, $message)) {
+                    continue;
+                }
                 $merged[] = [
                     'range' => $mappedRange,
                     'severity' => 2, // Warning (yellow squiggly)
@@ -212,6 +236,175 @@ final class DiagnosticFilter
         }
 
         return $merged;
+    }
+
+    /**
+     * Suppresses upstream `unknown_class` false positives when `phpantom_lsp` flags an in-scope
+     * `.tphp` `type` / `import type` alias or template (e.g. on standalone functions or `from function`
+     * imports), while keeping warnings for out-of-scope aliases, missing classes, and `new Alias()`.
+     *
+     * @param array{start: array{line: int, character: int}, end: array{line: int, character: int}} $mappedRange
+     */
+    private static function isInScopeTypeAliasFalsePositive(
+        string $source,
+        array $mappedRange,
+        string $code,
+        string $message,
+    ): bool {
+        if (! isset(self::UNKNOWN_CLASS_CODES[strtolower($code)])) {
+            return false;
+        }
+
+        $mentioned = self::extractMentionedTypeSymbols($message);
+        if ($mentioned === []) {
+            return false;
+        }
+
+        $srcStartOffset = CompletionEnricher::utf16PositionToByteOffset(
+            $source,
+            $mappedRange['start']['line'],
+            $mappedRange['start']['character'],
+        );
+
+        // Explicit leading `\` FQCN (e.g. `\App\StringOrInt`) is not a local alias reference
+        if (($source[$srcStartOffset] ?? '') === '\\') {
+            return false;
+        }
+
+        if (self::isPrecededByClassOnlyToken($source, $srcStartOffset)) {
+            return false;
+        }
+
+        /** @var array<string, true> $inScope */
+        $inScope = [];
+        foreach (CompletionEnricher::localTypeSymbolCompletions($source, $srcStartOffset) as $item) {
+            $label = $item['label'] ?? null;
+            if (\is_string($label) && $label !== '') {
+                $inScope[strtolower($label)] = true;
+            }
+        }
+
+        if ($inScope === []) {
+            return false;
+        }
+
+        $activeNs = self::extractActiveNamespaceAt($source, $srcStartOffset);
+        $nsPrefixLower = $activeNs !== '' ? (strtolower($activeNs) . '\\') : '';
+
+        foreach ($mentioned as $sym) {
+            $clean = ltrim($sym, '\\');
+            $lowerClean = strtolower($clean);
+            if ($clean === '') {
+                continue;
+            }
+            if (isset($inScope[$lowerClean])) {
+                return true;
+            }
+            if ($nsPrefixLower !== '' && str_starts_with($lowerClean, $nsPrefixLower)) {
+                $short = substr($clean, \strlen($nsPrefixLower));
+                if (! str_contains($short, '\\') && isset($inScope[strtolower($short)])) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static function isPrecededByClassOnlyToken(string $source, int $offset): bool
+    {
+        if ($offset <= 0) {
+            return false;
+        }
+
+        /** @var list<PhpToken> $tokens */
+        $tokens = PhpToken::tokenize(substr($source, 0, $offset));
+        for ($i = \count($tokens) - 1; $i >= 0; $i--) {
+            $tok = $tokens[$i];
+            if (TokenStream::isTrivia($tok)) {
+                continue;
+            }
+
+            return isset(self::CLASS_ONLY_PRECEDING_TOKENS[$tok->id]);
+        }
+
+        return false;
+    }
+
+    private static function extractActiveNamespaceAt(string $source, int $offset): string
+    {
+        if ($offset <= 0) {
+            return '';
+        }
+
+        /** @var list<PhpToken> $tokens */
+        $tokens = PhpToken::tokenize(substr($source, 0, $offset));
+        $count = \count($tokens);
+        $namespace = '';
+        $isBracedNamespace = false;
+        $depth = 0;
+
+        for ($i = 0; $i < $count; $i++) {
+            $tok = $tokens[$i];
+            if (TokenStream::isTrivia($tok)) {
+                continue;
+            }
+            if (TokenStream::isOpenBrace($tok)) {
+                $depth++;
+
+                continue;
+            }
+            if (TokenStream::isCloseBrace($tok)) {
+                if ($depth > 0) {
+                    $depth--;
+                }
+                if ($isBracedNamespace && $depth === 0) {
+                    $namespace = '';
+                    $isBracedNamespace = false;
+                }
+
+                continue;
+            }
+
+            if ($depth === 0 && $tok->id === \T_NAMESPACE) {
+                $nextIdx = null;
+                for ($j = $i + 1; $j < $count; $j++) {
+                    if (! TokenStream::isTrivia($tokens[$j])) {
+                        $nextIdx = $j;
+
+                        break;
+                    }
+                }
+                if ($nextIdx === null) {
+                    continue;
+                }
+                if ($tokens[$nextIdx]->text === '{') {
+                    $namespace = '';
+                    $isBracedNamespace = true;
+
+                    continue;
+                }
+                if ($tokens[$nextIdx]->id === \T_STRING || $tokens[$nextIdx]->id === \T_NAME_QUALIFIED) {
+                    $afterIdx = null;
+                    for ($j = $nextIdx + 1; $j < $count; $j++) {
+                        if (! TokenStream::isTrivia($tokens[$j])) {
+                            $afterIdx = $j;
+
+                            break;
+                        }
+                    }
+                    if ($afterIdx !== null && ($tokens[$afterIdx]->text === ';' || $tokens[$afterIdx]->text === '{')) {
+                        $namespace = trim($tokens[$nextIdx]->text, '\\');
+                        $isBracedNamespace = $tokens[$afterIdx]->text === '{';
+                        if ($tokens[$afterIdx]->text === ';') {
+                            $i = $afterIdx;
+                        }
+                    }
+                }
+            }
+        }
+
+        return $namespace;
     }
 
     /**

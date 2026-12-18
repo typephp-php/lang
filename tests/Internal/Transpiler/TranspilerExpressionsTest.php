@@ -157,6 +157,30 @@ TPHP;
         expect(static fn () => Transpiler::transpile("<?php\nCls::fromArray<>(1, 2);", 'src/EmptyStatic.tphp'))
             ->toThrow(TranspileError::class, 'cannot be empty')
         ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nfoo<>('hello');", 'src/EmptySingleArgCall.tphp'))
+            ->toThrow(TranspileError::class, 'cannot be empty')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\n\$obj->map<>(\$fn);", 'src/EmptySingleArgMethod.tphp'))
+            ->toThrow(TranspileError::class, 'cannot be empty')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nCls::create<>('hi');", 'src/EmptySingleArgStatic.tphp'))
+            ->toThrow(TranspileError::class, 'cannot be empty')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\n\$fn<>(bar: 'hi');", 'src/EmptyNamedArg.tphp'))
+            ->toThrow(TranspileError::class, 'cannot be empty')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\n\$fn<>(...);", 'src/EmptyFcc.tphp'))
+            ->toThrow(TranspileError::class, 'cannot be empty')
+        ;
+
+        expect(static fn () => Transpiler::transpile("<?php\nnew Box<>('hello');", 'src/EmptySingleArgNew.tphp'))
+            ->toThrow(TranspileError::class, 'cannot be empty')
+        ;
     });
 
     test('transpiles uninitialized typed local variable declarations to no-op @var statements', function () {

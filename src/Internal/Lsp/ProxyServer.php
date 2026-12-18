@@ -194,6 +194,18 @@ final class ProxyServer
             return;
         }
 
+        if (str_starts_with($method, 'textDocument/semanticTokens/')) {
+            if ($id !== null) {
+                ($this->sendToClient)([
+                    'jsonrpc' => '2.0',
+                    'id' => $id,
+                    'result' => ['data' => []],
+                ]);
+            }
+
+            return;
+        }
+
         $this->handleDefaultPassthrough($msg, $method, $id);
     }
 
@@ -695,9 +707,7 @@ final class ProxyServer
             return;
         }
 
-        $typePrefix = ($prep['inTypePosition'] || $prep['includeLocalSymbols'])
-            ? CompletionEnricher::extractTypePrefix($doc['source'], $prep['cursorOffset'])
-            : '';
+        $typePrefix = CompletionEnricher::extractTypePrefix($doc['source'], $prep['cursorOffset']);
 
         $activeMap = $doc['result']->sourceMap;
         $usedVirtual = $prep['insertedLength'] > 0;
@@ -952,6 +962,9 @@ final class ProxyServer
                 $this->projectRoot(),
                 $this->collectOpenBuffers(),
             );
+            foreach (UnusedTemplateChecker::check($source) as $unusedWarning) {
+                $diagnostics[] = $unusedWarning;
+            }
         }
 
         ($this->sendToClient)([
@@ -1025,10 +1038,12 @@ final class ProxyServer
             ];
         }
 
-        // Disable formatting & code actions so upstream never overwrites `.tphp` syntax
+        // Disable formatting, code actions, rename, and semantic tokens so upstream never overwrites
+        // `.tphp` syntax or paints shifted shadow-file token deltas over TextMate highlighting
         $caps['documentFormattingProvider'] = false;
         $caps['documentRangeFormattingProvider'] = false;
         unset($caps['documentOnTypeFormattingProvider']);
+        unset($caps['semanticTokensProvider']);
         $caps['codeActionProvider'] = false;
         $caps['renameProvider'] = false;
 
@@ -1211,6 +1226,16 @@ final class ProxyServer
                 if ($kwLabel !== null && ! isset($seenLabels[$kwLabel])) {
                     $transformed[] = $builtinItem;
                     $seenLabels[$kwLabel] = true;
+                }
+            }
+        }
+
+        if (! $pending['inTypePosition'] && $pending['source'] !== null) {
+            foreach (CompletionEnricher::contextualKeywordCompletions($pending['source'], $pending['cursorOffset'], $pending['typePrefix']) as $ctxItem) {
+                $ctxLabel = self::asString($ctxItem['label'] ?? null);
+                if ($ctxLabel !== null && ! isset($seenLabels[$ctxLabel])) {
+                    $transformed[] = $ctxItem;
+                    $seenLabels[$ctxLabel] = true;
                 }
             }
         }

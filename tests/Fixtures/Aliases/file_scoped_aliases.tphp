@@ -1,0 +1,22 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Aliases;
+
+import type UserId from UserTypes;
+type Tag = non-empty-string;
+type TaggedRecord = array{id: UserId, tag: Tag};
+
+function makeTaggedRecord(UserId $id, Tag $tag): TaggedRecord
+{
+    return ['id' => $id, 'tag' => $tag];
+}
+
+class FileScopedConsumer
+{
+    public static function accept(TaggedRecord $record): UserId
+    {
+        return $record['id'];
+    }
+}
+
+Tag $topLevelTag = 'ok';

@@ -395,7 +395,18 @@ final class GenericArityChecker
                     $this->namespace = $parsedNs;
                     $this->classImports = [];
                     $this->functionImports = [];
+                    $this->scopeAliases = [];
+                    $this->dummyAliasNatives = [];
                     $atStatementStart = true;
+
+                    $stream->skipTrivia();
+                    $afterNs = $stream->current();
+                    if ($afterNs !== null && TokenStream::isOpenBrace($afterNs)) {
+                        $stream->advance();
+                        $this->scanBlock(stopAtCloseBrace: true);
+                        $this->scopeAliases = [];
+                        $this->dummyAliasNatives = [];
+                    }
 
                     continue;
                 }

@@ -311,6 +311,12 @@ TPHP;
 
 namespace TypePHP\Lang\Tests\Fixtures\Generics\ArityProbe;
 
+type StringOrInt = int|string;
+
+function acceptAlias(StringOrInt $bar): void {}
+
+function unusedGeneric<T>($bar): void {}
+
 class Box<covariant T>
 {
     public function __construct(
@@ -402,6 +408,8 @@ TPHP;
                 // Zero false positives on `(T) => R` in `namespace App;` or MagicBox `__get`/`__call`
                 ->and(isset($byCode['unknown_class']))->toBeFalse()
                 ->and(isset($byCode['unknown_member']))->toBeFalse()
+                ->and(isset($byCode['unused_template_parameter']))->toBeTrue()
+                ->and($byCode['unused_template_parameter'][0]['severity'])->toBe(2)
             ;
 
             JsonRpcTransport::write($pipes[0], ['jsonrpc' => '2.0', 'id' => 3, 'method' => 'shutdown', 'params' => null]);

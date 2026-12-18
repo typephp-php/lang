@@ -378,4 +378,24 @@ TPHP;
             ->and($warnings[1]['range']['start']['line'])->toBe(39)
         ;
     });
+
+    test('validates file-scoped generic type aliases and ignores file-scoped import type aliases', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+import type RemoteBox from UnknownService;
+type Pair<T, U = T> = array{0: T, 1: U};
+
+function ok(Pair<int> $a, Pair<int, string> $b, RemoteBox<int> $c): void {}
+function bad(Pair<int, string, bool> $d): void {}
+TPHP;
+
+        $warnings = GenericArityChecker::check($tphp, 'src/FileAliasArity.tphp');
+
+        expect($warnings)->toHaveCount(1)
+            ->and($warnings[0]['code'])->toBe('invalid_type_argument_count')
+            ->and($warnings[0]['message'])->toContain('at most 2')
+            ->and($warnings[0]['range']['start']['line'])->toBe(6)
+        ;
+    });
 });

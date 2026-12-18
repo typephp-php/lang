@@ -5,6 +5,7 @@ declare(strict_types=1);
 use TypeError;
 use TypePHP\Exception\TypeError as TypePHPTypeError;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Fixtures\Aliases\FileScopedConsumer;
 use TypePHP\Lang\Tests\Fixtures\Aliases\UserService;
 use TypePHP\Lang\Tests\Fixtures\Chain\AdminUser;
 use TypePHP\Lang\Tests\Fixtures\Chain\ChainedRunner;
@@ -23,6 +24,7 @@ use TypePHP\Lang\Tests\Fixtures\Php85\PipeRunner;
 use TypePHP\Lang\Tests\Fixtures\Typestate\Session;
 use TypePHP\TypePHP;
 
+use function TypePHP\Lang\Tests\Fixtures\Aliases\makeTaggedRecord;
 use function TypePHP\Lang\Tests\Fixtures\Standalone\acceptPositive;
 use function TypePHP\Lang\Tests\Fixtures\Standalone\doublePositive;
 
@@ -201,5 +203,22 @@ describe('TypePHP Runtime Integration (.tphp <-> .php)', function () use ($fixtu
             expect(PipeRunner::runValid())->toBe(42);
             expect(static fn () => PipeRunner::failInvalidPipe())->toThrow(TypePHPTypeError::class);
         }
+    });
+
+    test('enforces file-scoped top-level type and import type at runtime via TypePHP Phase 2', function () use ($fixturesDir) {
+        require_once $fixturesDir . '/Aliases/file_scoped_aliases.tphp';
+
+        $record = makeTaggedRecord(7, 'vip');
+        expect($record)->toBe(['id' => 7, 'tag' => 'vip'])
+            ->and(FileScopedConsumer::accept($record))->toBe(7)
+        ;
+
+        expect(static fn () => makeTaggedRecord(0, 'vip'))
+            ->toThrow(TypePHPTypeError::class)
+        ;
+
+        expect(static fn () => makeTaggedRecord(7, ''))
+            ->toThrow(TypePHPTypeError::class)
+        ;
     });
 });
