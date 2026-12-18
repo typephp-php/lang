@@ -34,6 +34,7 @@ use TypePHP\Lang\TranspileResult;
  *     cursorOffset: int,
  *     probeLine: ?int,
  *     probeVersion: ?int,
+ *     docVersion: ?int,
  *     realLine: int,
  *     realPrefixStartCol: int,
  *     realCursorCol: int
@@ -75,6 +76,37 @@ final class ProxyServer
     private bool $exitRequested = false;
 
     private bool $pullDiagnosticsActive = false;
+
+    private int $activeProbeCount = 0;
+
+    /**
+     * Post-probe refresh requests (`workspace/inlayHint/refresh`, `workspace/codeLens/refresh`)
+     * to absorb once after restoring from a synthetic `__tphp_type_probe`.
+     *
+     * @var array<string, bool>
+     */
+    private array $suppressPostProbeRefresh = [];
+
+    /**
+     * Last valid `textDocument/inlayHint` response per real `.tphp` URI.
+     *
+     * @var array<string, array<int|string, mixed>>
+     */
+    private array $lastInlayHints = [];
+
+    /**
+     * Last valid `textDocument/codeLens` response per real `.tphp` URI.
+     *
+     * @var array<string, array<int|string, mixed>>
+     */
+    private array $lastCodeLenses = [];
+
+    /**
+     * Tracks whether the latest merged diagnostics for an open `.tphp` URI contained a severity-1 error.
+     *
+     * @var array<string, bool>
+     */
+    private array $docHasSyntaxError = [];
 
     /**
      * @param callable(array<string, mixed>): void $sendToClient
@@ -247,6 +279,16 @@ final class ProxyServer
 
         // Upstream server->client request
         if ($method !== null && $id !== null) {
+            if ($this->shouldSuppressUpstreamRefresh($method)) {
+                ($this->sendToUpstream)([
+                    'jsonrpc' => '2.0',
+                    'id' => $id,
+                    'result' => null,
+                ]);
+
+                return;
+            }
+
             ($this->sendToClient)($msg);
 
             return;
@@ -263,6 +305,23 @@ final class ProxyServer
         unset($this->pendingRequests[$id]);
 
         if (\array_key_exists('error', $msg)) {
+            if (
+                ($pending['method'] === 'textDocument/inlayHint' || $pending['method'] === 'textDocument/codeLens')
+                && $pending['realUri'] !== null
+                && self::isTransientUpstreamError($msg['error'])
+            ) {
+                $cached = $this->getCachedHintsOrLenses($pending['method'], $pending['realUri']);
+                if ($cached !== null) {
+                    ($this->sendToClient)([
+                        'jsonrpc' => '2.0',
+                        'id' => $id,
+                        'result' => $cached,
+                    ]);
+
+                    return;
+                }
+            }
+
             ($this->sendToClient)($msg);
             $this->restoreAfterProbeIfCurrent($pending);
 
@@ -317,7 +376,16 @@ final class ProxyServer
             return;
         }
 
-        $msg['result'] = $this->rewritePassthroughResult($msg['result'] ?? null, $pending['sourceMap']);
+        $rewritten = $this->rewritePassthroughResult($msg['result'] ?? null, $pending['sourceMap']);
+
+        if (
+            ($pending['method'] === 'textDocument/inlayHint' || $pending['method'] === 'textDocument/codeLens')
+            && $pending['realUri'] !== null
+        ) {
+            $rewritten = $this->reconcileHintsOrLensesResponse($pending, $rewritten);
+        }
+
+        $msg['result'] = $rewritten;
         ($this->sendToClient)($msg);
     }
 
@@ -588,6 +656,7 @@ final class ProxyServer
         $doc['result'] = $result;
         $doc['upstreamVersion'] = $nextVersion;
         $this->documents[$realUri] = $doc;
+        $this->docHasSyntaxError[$realUri] = $result->diagnostics !== [];
 
         ($this->sendToUpstream)([
             'jsonrpc' => '2.0',
@@ -659,7 +728,13 @@ final class ProxyServer
         }
 
         $doc = $this->documents[$realUri];
-        unset($this->documents[$realUri], $this->shadowToReal[$doc['shadowUri']]);
+        unset(
+            $this->documents[$realUri],
+            $this->shadowToReal[$doc['shadowUri']],
+            $this->lastInlayHints[$realUri],
+            $this->lastCodeLenses[$realUri],
+            $this->docHasSyntaxError[$realUri],
+        );
 
         $textDoc['uri'] = $doc['shadowUri'];
         $params['textDocument'] = $textDoc;
@@ -744,6 +819,10 @@ final class ProxyServer
             $doc['upstreamVersion'] = $probeVer;
             $this->documents[$realUri] = $doc;
 
+            if ($id !== null) {
+                $this->activeProbeCount++;
+            }
+
             ($this->sendToUpstream)([
                 'jsonrpc' => '2.0',
                 'method' => 'textDocument/didChange',
@@ -770,6 +849,7 @@ final class ProxyServer
                     'cursorOffset' => $prep['cursorOffset'],
                     'probeLine' => $probe['line'],
                     'probeVersion' => $probeVer,
+                    'docVersion' => null,
                     'realLine' => $line,
                     'realPrefixStartCol' => $realPrefixStartPos['column'],
                     'realCursorCol' => $char,
@@ -799,6 +879,7 @@ final class ProxyServer
                 'cursorOffset' => $prep['cursorOffset'],
                 'probeLine' => null,
                 'probeVersion' => null,
+                'docVersion' => null,
                 'realLine' => $line,
                 'realPrefixStartCol' => $char,
                 'realCursorCol' => $char,
@@ -856,6 +937,7 @@ final class ProxyServer
                 'cursorOffset' => 0,
                 'probeLine' => null,
                 'probeVersion' => null,
+                'docVersion' => null,
                 'realLine' => 0,
                 'realPrefixStartCol' => 0,
                 'realCursorCol' => 0,
@@ -900,6 +982,7 @@ final class ProxyServer
                 'cursorOffset' => 0,
                 'probeLine' => null,
                 'probeVersion' => null,
+                'docVersion' => null,
                 'realLine' => 0,
                 'realPrefixStartCol' => 0,
                 'realCursorCol' => 0,
@@ -946,6 +1029,7 @@ final class ProxyServer
             $this->projectRoot(),
             $this->collectOpenBuffers(),
         );
+        $this->docHasSyntaxError[$realUri] = self::hasErrorSeverity($merged);
 
         ($this->sendToClient)([
             'jsonrpc' => '2.0',
@@ -965,6 +1049,10 @@ final class ProxyServer
     ): void {
         if ($this->pullDiagnosticsActive) {
             return;
+        }
+
+        if ($result->diagnostics !== []) {
+            $this->docHasSyntaxError[$realUri] = true;
         }
 
         $diagnostics = DiagnosticFilter::fromTranspileErrors($result->diagnostics, $source);
@@ -1083,6 +1171,110 @@ final class ProxyServer
         }
     }
 
+    private function shouldSuppressUpstreamRefresh(string $method): bool
+    {
+        if ($method !== 'workspace/inlayHint/refresh' && $method !== 'workspace/codeLens/refresh') {
+            return false;
+        }
+
+        if ($this->activeProbeCount > 0) {
+            return true;
+        }
+
+        if ($this->suppressPostProbeRefresh[$method] ?? false) {
+            $this->suppressPostProbeRefresh[$method] = false;
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * @param PendingRequest $pending
+     */
+    private function reconcileHintsOrLensesResponse(array $pending, mixed $rewritten): mixed
+    {
+        $realUri = $pending['realUri'];
+        if ($realUri === null || ! isset($this->documents[$realUri])) {
+            return $rewritten;
+        }
+
+        $doc = $this->documents[$realUri];
+        $cached = $this->getCachedHintsOrLenses($pending['method'], $realUri);
+        $isStale = $pending['docVersion'] !== null && $doc['upstreamVersion'] !== $pending['docVersion'];
+        $hasErrors = $doc['result']->diagnostics !== [] || ($this->docHasSyntaxError[$realUri] ?? false);
+        $isEmpty = $rewritten === null || (\is_array($rewritten) && $rewritten === []);
+
+        if (($this->activeProbeCount > 0 || $isStale || $hasErrors) && $isEmpty && $cached !== null) {
+            return $cached;
+        }
+
+        if (
+            $this->activeProbeCount === 0
+            && ! $isStale
+            && ! $hasErrors
+            && \is_array($rewritten)
+        ) {
+            $this->storeCachedHintsOrLenses($pending['method'], $realUri, $rewritten);
+        }
+
+        return $rewritten;
+    }
+
+    /**
+     * @return array<int|string, mixed>|null
+     */
+    private function getCachedHintsOrLenses(string $method, string $realUri): ?array
+    {
+        if ($method === 'textDocument/inlayHint') {
+            return $this->lastInlayHints[$realUri] ?? null;
+        }
+        if ($method === 'textDocument/codeLens') {
+            return $this->lastCodeLenses[$realUri] ?? null;
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array<int|string, mixed> $items
+     */
+    private function storeCachedHintsOrLenses(string $method, string $realUri, array $items): void
+    {
+        if ($method === 'textDocument/inlayHint') {
+            $this->lastInlayHints[$realUri] = $items;
+        } elseif ($method === 'textDocument/codeLens') {
+            $this->lastCodeLenses[$realUri] = $items;
+        }
+    }
+
+    private static function isTransientUpstreamError(mixed $error): bool
+    {
+        $errArr = self::asArray($error);
+        if ($errArr === null) {
+            return false;
+        }
+
+        $code = self::asInt($errArr['code'] ?? null);
+
+        return $code === -32800 || $code === -32801 || $code === -32802;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $diagnostics
+     */
+    private static function hasErrorSeverity(array $diagnostics): bool
+    {
+        foreach ($diagnostics as $diag) {
+            if (($diag['severity'] ?? null) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private function filterInitializeResult(mixed $result): mixed
     {
         $resArr = self::asArray($result);
@@ -1176,6 +1368,7 @@ final class ProxyServer
                 'cursorOffset' => 0,
                 'probeLine' => null,
                 'probeVersion' => null,
+                'docVersion' => null,
                 'realLine' => 0,
                 'realPrefixStartCol' => 0,
                 'realCursorCol' => 0,
@@ -1208,17 +1401,20 @@ final class ProxyServer
             }
         }
 
+        $merged = DiagnosticFilter::merge(
+            $doc['result']->diagnostics,
+            $doc['source'],
+            $doc['result']->sourceMap,
+            $upstreamList,
+            $doc['realPath'],
+            $this->projectRoot(),
+            $this->collectOpenBuffers(),
+        );
+        $this->docHasSyntaxError[$realUri] = self::hasErrorSeverity($merged);
+
         return [
             'kind' => 'full',
-            'items' => DiagnosticFilter::merge(
-                $doc['result']->diagnostics,
-                $doc['source'],
-                $doc['result']->sourceMap,
-                $upstreamList,
-                $doc['realPath'],
-                $this->projectRoot(),
-                $this->collectOpenBuffers(),
-            ),
+            'items' => $merged,
         ];
     }
 
@@ -1568,7 +1764,15 @@ final class ProxyServer
     {
         $realUri = $pending['realUri'];
         $probeVer = $pending['probeVersion'];
-        if ($realUri === null || $probeVer === null || ! isset($this->documents[$realUri])) {
+        if ($probeVer === null) {
+            return;
+        }
+
+        if ($this->activeProbeCount > 0) {
+            $this->activeProbeCount--;
+        }
+
+        if ($realUri === null || ! isset($this->documents[$realUri])) {
             return;
         }
 
@@ -1580,6 +1784,10 @@ final class ProxyServer
         $restoreVer = $doc['upstreamVersion'] + 1;
         $doc['upstreamVersion'] = $restoreVer;
         $this->documents[$realUri] = $doc;
+        $this->suppressPostProbeRefresh = [
+            'workspace/inlayHint/refresh' => true,
+            'workspace/codeLens/refresh' => true,
+        ];
 
         ($this->sendToUpstream)([
             'jsonrpc' => '2.0',
@@ -1707,12 +1915,30 @@ final class ProxyServer
             $msg['params'] = $params;
         }
 
+        if (
+            ($method === 'textDocument/inlayHint' || $method === 'textDocument/codeLens')
+            && $realUri !== null
+            && isset($this->documents[$realUri])
+            && ($this->activeProbeCount > 0 || $this->documents[$realUri]['result']->diagnostics !== [])
+        ) {
+            if ($id !== null) {
+                ($this->sendToClient)([
+                    'jsonrpc' => '2.0',
+                    'id' => $id,
+                    'result' => $this->getCachedHintsOrLenses($method, $realUri) ?? [],
+                ]);
+            }
+
+            return;
+        }
+
         if ($id !== null) {
             $pending = self::emptyPending($method);
             $pending['realUri'] = $realUri;
             $pending['sourceMap'] = $sourceMap;
             if ($realUri !== null && isset($this->documents[$realUri])) {
                 $pending['source'] = $this->documents[$realUri]['source'];
+                $pending['docVersion'] = $this->documents[$realUri]['upstreamVersion'];
             }
             $this->pendingRequests[$id] = $pending;
         }
@@ -1935,6 +2161,7 @@ final class ProxyServer
             'cursorOffset' => 0,
             'probeLine' => null,
             'probeVersion' => null,
+            'docVersion' => null,
             'realLine' => 0,
             'realPrefixStartCol' => 0,
             'realCursorCol' => 0,
