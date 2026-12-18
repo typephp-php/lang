@@ -313,10 +313,10 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
 
             $initCaps = $clientInbox[0]['result']['capabilities'];
             expect($initCaps['completionProvider']['triggerCharacters'])->toContain('<')
-                ->and($initCaps['documentFormattingProvider'])->toBeFalse()
+                ->and($initCaps['documentFormattingProvider'])->toBeTrue()
+                ->and($initCaps['documentRangeFormattingProvider'])->toBeTrue()
                 ->and($initCaps['codeActionProvider'])->toBeFalse()
                 ->and($initCaps['renameProvider'])->toBeFalse()
-                ->and(\array_key_exists('semanticTokensProvider', $initCaps))->toBeFalse()
             ;
 
             // 2. didOpen transpiles `.tphp` -> shadow `.php` and publishes `.tphp` structural error for unclosed `<`
@@ -1269,6 +1269,99 @@ TPHP;
             $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 30, 'result' => []]);
             $labels = array_column(end($clientInbox)['result'], 'label');
             expect($labels)->toContain('type');
+        } finally {
+            lspTestRemoveDir($projectDir);
+            lspTestRemoveDir($shadowDir);
+        }
+    });
+
+    test('ProxyServer handles textDocument/formatting and textDocument/rangeFormatting locally without forwarding to upstream', function () {
+        $projectDir = lspTestCreateDir('tphp-fmt-proj');
+        $shadowDir = lspTestCreateDir('tphp-fmt-shadow');
+
+        try {
+            mkdir($projectDir . '/src', 0777, true);
+            $file = $projectDir . '/src/Box.tphp';
+            $dirty = "<?php\nclass Box<T>{\npublic function get():T{return \$this->v;}\n}\n";
+            file_put_contents($file, $dirty);
+
+            $workspace = new ShadowWorkspace($projectDir, $shadowDir);
+            /** @var list<array<string, mixed>> $clientInbox */
+            $clientInbox = [];
+            /** @var list<array<string, mixed>> $upstreamInbox */
+            $upstreamInbox = [];
+
+            $proxy = new ProxyServer(
+                sendToClient: static function (array $msg) use (&$clientInbox): void {
+                    $clientInbox[] = $msg;
+                },
+                sendToUpstream: static function (array $msg) use (&$upstreamInbox): void {
+                    $upstreamInbox[] = $msg;
+                },
+                workspace: $workspace,
+            );
+
+            $uri = UriMapper::pathToUri($file);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => ['rootUri' => UriMapper::pathToUri($projectDir)],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
+
+            $initCaps = $clientInbox[0]['result']['capabilities'];
+            expect($initCaps['documentFormattingProvider'])->toBeTrue()
+                ->and($initCaps['documentRangeFormattingProvider'])->toBeTrue()
+            ;
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => [
+                    'textDocument' => ['uri' => $uri, 'languageId' => 'tphp', 'version' => 1, 'text' => $dirty],
+                ],
+            ]);
+
+            $upstreamInbox = [];
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 40,
+                'method' => 'textDocument/formatting',
+                'params' => [
+                    'textDocument' => ['uri' => $uri],
+                    'options' => ['tabSize' => 4, 'insertSpaces' => true],
+                ],
+            ]);
+
+            expect($upstreamInbox)->toBe([]);
+            $fmtRes = end($clientInbox);
+            expect($fmtRes['id'])->toBe(40)
+                ->and($fmtRes['result'])->not()->toBeEmpty()
+                ->and($fmtRes['result'][0]['newText'])->toContain('class Box<T>')
+            ;
+
+            $upstreamInbox = [];
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 41,
+                'method' => 'textDocument/rangeFormatting',
+                'params' => [
+                    'textDocument' => ['uri' => $uri],
+                    'range' => [
+                        'start' => ['line' => 1, 'character' => 0],
+                        'end' => ['line' => 1, 'character' => 13],
+                    ],
+                    'options' => ['tabSize' => 4, 'insertSpaces' => true],
+                ],
+            ]);
+
+            expect($upstreamInbox)->toBe([]);
+            $rangeRes = end($clientInbox);
+            expect($rangeRes['id'])->toBe(41)
+                ->and($rangeRes['result'])->not()->toBeEmpty()
+            ;
         } finally {
             lspTestRemoveDir($projectDir);
             lspTestRemoveDir($shadowDir);

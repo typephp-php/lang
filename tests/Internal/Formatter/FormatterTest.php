@@ -1,0 +1,145 @@
+<?php
+
+declare(strict_types=1);
+
+use TypePHP\Lang\Internal\Formatter\Formatter;
+
+describe('Formatter (.tphp Token-Based Formatter)', function () {
+    test('formats generics, bounds, refinements, shapes, arrow callables, aliases, imports, mutates, out, pipes, and typed locals idempotently', function () {
+        $dirty = <<<'TPHP'
+<?php
+namespace App;
+import type {UserId,UserRow   as   Row}  from  UserTypes;
+type   LocalId=positive-int;
+class  Box < covariant  T  of  Animal = Dog >  extends  BaseBox < T >  implements  Countable{
+public  readonly  array { id : UserId , name ?: non-empty-string }  $meta;
+public function  __construct(public  list < T >  $items=[]){}
+public function   map < R > ( ( T , int ) => R  $fn , out  positive-int  &$count ) :  list < R >  mutates < 'ready' >{
+UserId  $id=1;
+$neg=-10;
+$res=$this -> get ( ) -> map < string > ( fn ( $x ) => ( string ) $x );
+$piped=' 42 '
+|>trim(...)
+|>id < positive-int > (...);
+return   $res;
+}
+}
+TPHP;
+
+        $expected = <<<'TPHP'
+<?php
+
+namespace App;
+
+import type {UserId, UserRow as Row} from UserTypes;
+type LocalId = positive-int;
+
+class Box<covariant T of Animal = Dog> extends BaseBox<T> implements Countable
+{
+    public readonly array{id: UserId, name?: non-empty-string} $meta;
+
+    public function __construct(public list<T> $items = []) {}
+
+    public function map<R>((T, int) => R $fn, out positive-int &$count): list<R> mutates <'ready'>
+    {
+        UserId $id = 1;
+        $neg = -10;
+        $res = $this->get()->map<string>(fn ($x) => (string) $x);
+        $piped = ' 42 '
+            |> trim(...)
+            |> id<positive-int>(...);
+
+        return $res;
+    }
+}
+
+TPHP;
+
+        $formatted = Formatter::format($dirty, 'src/Box.tphp');
+
+        expect($formatted)->toBe($expected)
+            // Strictly idempotent
+            ->and(Formatter::format($formatted, 'src/Box.tphp'))->toBe($formatted)
+        ;
+    });
+
+    test('preserves comparisons, bitwise operators, ternary spacing, nested >> generics, casts, and PHP 8.4 hooks', function () {
+        $dirty = <<<'TPHP'
+<?php
+class Demo{
+public  non-empty-string  $name{
+get=>trim($this->name);
+set(non-empty-string  $v){
+$this->name=$v;
+}
+}
+public function calc(int $a,int $b):bool{
+$shift=$a>>2;
+$cmp=($a<$b)&&($b>$a);
+$bit=($a|$b)&$b;
+$t=$a>0?$a:$b;
+$cast=(int)$a;
+$nested=new Box<List<int>>();
+return $cmp&&($shift>0||$bit===0);
+}
+}
+TPHP;
+
+        $formatted = Formatter::format($dirty, 'src/Demo.tphp');
+
+        expect($formatted)->toContain('public non-empty-string $name {')
+            ->and($formatted)->toContain('get => trim($this->name);')
+            ->and($formatted)->toContain('set(non-empty-string $v) {')
+            ->and($formatted)->toContain('$shift = $a >> 2;')
+            ->and($formatted)->toContain('$cmp = ($a < $b) && ($b > $a);')
+            ->and($formatted)->toContain('$bit = ($a | $b) & $b;')
+            ->and($formatted)->toContain('$t = $a > 0 ? $a : $b;')
+            ->and($formatted)->toContain('$cast = (int) $a;')
+            ->and($formatted)->toContain('$nested = new Box<List<int>>();')
+            ->and($formatted)->toContain('return $cmp && ($shift > 0 || $bit === 0);')
+            ->and(Formatter::format($formatted, 'src/Demo.tphp'))->toBe($formatted)
+        ;
+    });
+
+    test('respects tabSize/insertSpaces options, re-indents docblocks, and bails out safely on syntax errors or HTML templates', function () {
+        $src = "<?php\nclass A{\n/**\n* Doc line\n*/\npublic function f():int{return 1;}\n}\n";
+        $tabs = Formatter::format($src, 'src/A.tphp', tabSize: 4, insertSpaces: false);
+        expect($tabs)->toContain("\t/**\n\t * Doc line\n\t */\n\tpublic function f(): int");
+
+        $twoSpaces = Formatter::format($src, 'src/A.tphp', tabSize: 2, insertSpaces: true);
+        expect($twoSpaces)->toContain('  public function f(): int');
+
+        // Unclosed generic -> must return source unchanged (never mangle broken code)
+        $brokenGeneric = "<?php\n\$b = new Box<int\n";
+        expect(Formatter::format($brokenGeneric, 'src/Broken.tphp'))->toBe($brokenGeneric);
+
+        // Unbalanced brace -> must return source unchanged
+        $brokenBrace = "<?php\nclass A {\npublic function f() {\n}\n";
+        expect(Formatter::format($brokenBrace, 'src/Unbalanced.tphp'))->toBe($brokenBrace);
+
+        // Mixed HTML template -> must return source unchanged
+        $html = "<div>\n  <?php echo 1; ?>\n</div>\n";
+        expect(Formatter::format($html, 'src/View.tphp'))->toBe($html);
+    });
+
+    test('produces minimal LSP TextEdits for full-document and range formatting', function () {
+        $src = "<?php\n\n\$a=1;\n\$b=2;\n\$c=3;\n";
+
+        $fullEdits = Formatter::formatToEdits($src, 'src/Edits.tphp');
+        expect($fullEdits)->not()->toBeEmpty()
+            ->and($fullEdits[0]['newText'])->toContain('$a = 1;')
+        ;
+
+        // Format only line 3 (`$b=2;`) — `$a=1;` and `$c=3;` remain untouched
+        $rangeEdits = Formatter::formatRangeToEdits($src, 3, 3, 'src/Edits.tphp');
+        expect($rangeEdits)->toHaveCount(1)
+            ->and($rangeEdits[0]['range']['start']['line'])->toBe(3)
+            ->and($rangeEdits[0]['range']['end']['line'])->toBe(3)
+            ->and($rangeEdits[0]['newText'])->toBe('$b = 2;')
+        ;
+
+        // Already formatted -> empty edits array
+        $clean = "<?php\n\n\$a = 1;\n";
+        expect(Formatter::formatToEdits($clean, 'src/Clean.tphp'))->toBe([]);
+    });
+});

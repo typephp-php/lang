@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TypePHP\Lang\Internal\Lsp;
 
 use Closure;
+use TypePHP\Lang\Internal\Formatter\Formatter;
 use TypePHP\Lang\Lang;
 use TypePHP\Lang\SourceMap;
 use TypePHP\Lang\TranspileResult;
@@ -190,6 +191,18 @@ final class ProxyServer
 
         if ($method === 'textDocument/diagnostic') {
             $this->handleDiagnosticPull($msg, $id);
+
+            return;
+        }
+
+        if ($method === 'textDocument/formatting') {
+            $this->handleFormatting($msg, $id);
+
+            return;
+        }
+
+        if ($method === 'textDocument/rangeFormatting') {
+            $this->handleRangeFormatting($msg, $id);
 
             return;
         }
@@ -996,6 +1009,80 @@ final class ProxyServer
         return $buffers;
     }
 
+    /**
+     * @param array<string, mixed> $msg
+     */
+    private function handleFormatting(array $msg, int|string|null $id): void
+    {
+        $params = self::asArray($msg['params'] ?? null);
+        $textDoc = self::asArray($params['textDocument'] ?? null);
+        $realUri = self::asString($textDoc['uri'] ?? null);
+
+        if ($params === null || $textDoc === null || $realUri === null || ! isset($this->documents[$realUri])) {
+            if ($id !== null) {
+                ($this->sendToClient)(['jsonrpc' => '2.0', 'id' => $id, 'result' => []]);
+            }
+
+            return;
+        }
+
+        $opts = self::asArray($params['options'] ?? null) ?? [];
+        $tabSize = max(1, min(16, self::asInt($opts['tabSize'] ?? null) ?? 4));
+        $insertSpaces = \is_bool($opts['insertSpaces'] ?? null) ? $opts['insertSpaces'] : true;
+        $doc = $this->documents[$realUri];
+
+        if ($id !== null) {
+            ($this->sendToClient)([
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => Formatter::formatToEdits($doc['source'], $doc['realPath'], $tabSize, $insertSpaces),
+            ]);
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $msg
+     */
+    private function handleRangeFormatting(array $msg, int|string|null $id): void
+    {
+        $params = self::asArray($msg['params'] ?? null);
+        $textDoc = self::asArray($params['textDocument'] ?? null);
+        $range = self::asArray($params['range'] ?? null);
+        $realUri = self::asString($textDoc['uri'] ?? null);
+        $start = $range !== null ? self::asArray($range['start'] ?? null) : null;
+        $end = $range !== null ? self::asArray($range['end'] ?? null) : null;
+        $startLine = self::asInt($start['line'] ?? null);
+        $endLine = self::asInt($end['line'] ?? null);
+
+        if (
+            $params === null
+            || $textDoc === null
+            || $realUri === null
+            || $startLine === null
+            || $endLine === null
+            || ! isset($this->documents[$realUri])
+        ) {
+            if ($id !== null) {
+                ($this->sendToClient)(['jsonrpc' => '2.0', 'id' => $id, 'result' => []]);
+            }
+
+            return;
+        }
+
+        $opts = self::asArray($params['options'] ?? null) ?? [];
+        $tabSize = max(1, min(16, self::asInt($opts['tabSize'] ?? null) ?? 4));
+        $insertSpaces = \is_bool($opts['insertSpaces'] ?? null) ? $opts['insertSpaces'] : true;
+        $doc = $this->documents[$realUri];
+
+        if ($id !== null) {
+            ($this->sendToClient)([
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => Formatter::formatRangeToEdits($doc['source'], $startLine, $endLine, $doc['realPath'], $tabSize, $insertSpaces),
+            ]);
+        }
+    }
+
     private function filterInitializeResult(mixed $result): mixed
     {
         $resArr = self::asArray($result);
@@ -1040,8 +1127,8 @@ final class ProxyServer
 
         // Disable formatting, code actions, rename, and semantic tokens so upstream never overwrites
         // `.tphp` syntax or paints shifted shadow-file token deltas over TextMate highlighting
-        $caps['documentFormattingProvider'] = false;
-        $caps['documentRangeFormattingProvider'] = false;
+        $caps['documentFormattingProvider'] = true;
+        $caps['documentRangeFormattingProvider'] = true;
         unset($caps['documentOnTypeFormattingProvider']);
         unset($caps['semanticTokensProvider']);
         $caps['codeActionProvider'] = false;
