@@ -16,6 +16,7 @@ final class CommandRunner
     private const KNOWN_COMMANDS = [
         'build',
         'clean',
+        'fmt',
         'run',
         'lsp',
         'help',
@@ -49,6 +50,10 @@ final class CommandRunner
 
         if ($firstArg === 'clean') {
             return (new CleanCommand())->execute($args, $outputStream, $errorStream);
+        }
+
+        if ($firstArg === 'fmt') {
+            return (new FmtCommand())->execute($args, $outputStream, $errorStream);
         }
 
         if ($firstArg === 'run') {
@@ -89,6 +94,7 @@ final class CommandRunner
         fwrite($outputStream, '  ' . $c('COMMANDS', 'yellow') . "\n");
         fwrite($outputStream, '    ' . $c('build', 'green') . " [--out=dir] [--force]  Compile .tphp files to .php and run after_build hooks\n");
         fwrite($outputStream, '    ' . $c('clean', 'green') . " [--out=dir]            Remove generated .php build artifacts\n");
+        fwrite($outputStream, '    ' . $c('fmt', 'green') . " [--check] [--tabs] [paths...]  Format .tphp files (PSR-12 + .tphp syntax)\n");
         fwrite($outputStream, '    ' . $c('run', 'green') . " <script.tphp>            Execute a .tphp script via JIT with TypePHP\n");
         fwrite($outputStream, '    ' . $c('lsp', 'green') . " [--backend=cmd]         Start the .tphp Language Server proxy (stdio)\n");
         fwrite($outputStream, '    ' . $c('help', 'green') . "                         Display this help menu\n\n");
