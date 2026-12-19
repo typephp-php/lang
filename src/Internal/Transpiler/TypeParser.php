@@ -66,6 +66,40 @@ final class TypeParser
         'object' => 'object',
     ];
 
+    private const NON_SHAPE_BUILTINS = [
+        'int' => true,
+        'integer' => true,
+        'float' => true,
+        'double' => true,
+        'string' => true,
+        'bool' => true,
+        'boolean' => true,
+        'true' => true,
+        'false' => true,
+        'null' => true,
+        'void' => true,
+        'never' => true,
+        'never-return' => true,
+        'never-returns' => true,
+        'no-return' => true,
+        'mixed' => true,
+        'self' => true,
+        'static' => true,
+        'parent' => true,
+        'callable' => true,
+        'pure-callable' => true,
+        'iterable' => true,
+        'scalar' => true,
+        'number' => true,
+        'numeric' => true,
+        'array-key' => true,
+        'resource' => true,
+        'open-resource' => true,
+        'closed-resource' => true,
+        'static-closure' => true,
+        'static-pure-closure' => true,
+    ];
+
     private const VALID_STANDALONE_KEYWORD_TOKENS = [
         \T_ARRAY => true,
         \T_LIST => true,
@@ -678,8 +712,15 @@ final class TypeParser
             }
         }
 
-        if ($rawNext !== null && $rawNext->text === '{') {
-            return self::parseShapeType($stream, $name, $templates, $aliasNativeTypes, $deferUnknownError, $deferredError);
+        if ($rawNext !== null && $rawNext->text === '{' && self::canStartShape($name)) {
+            if (! $isReturn) {
+                return self::parseShapeType($stream, $name, $templates, $aliasNativeTypes, $deferUnknownError, $deferredError);
+            }
+
+            $returnShape = self::tryParseReturnShape($stream, $name, $templates, $aliasNativeTypes, $deferUnknownError, $deferredError);
+            if ($returnShape !== null) {
+                return $returnShape;
+            }
         }
 
         if ($rawNext !== null && $rawNext->id === \T_IS_NOT_EQUAL && $rawNext->text === '<>') {
@@ -1183,6 +1224,106 @@ final class TypeParser
             'endOffset' => $closeTok->pos + 1,
             'endLine' => $closeTok->line,
         ];
+    }
+
+    private static function canStartShape(string $name): bool
+    {
+        $lower = strtolower($name);
+        if (isset(self::COLLECTION_SHAPE_BASES[$lower])) {
+            return true;
+        }
+        if (str_contains($lower, '-') || isset(self::NON_SHAPE_BUILTINS[$lower])) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     *
+     * @return array{phpDoc: string, native: string, isRich: bool, endOffset: int, endLine: int}|null
+     */
+    private static function tryParseReturnShape(
+        TokenStream $stream,
+        string $baseName,
+        array $templates,
+        array $aliasNativeTypes,
+        bool $deferUnknownError,
+        ?TranspileError &$deferredError,
+    ): ?array {
+        $cp = $stream->checkpoint();
+
+        $stream->advance();
+        $stream->skipTrivia();
+        $isEmptyBody = $stream->currentText() === '}';
+        $stream->rollback($cp);
+
+        if ($isEmptyBody) {
+            $stream->advance();
+            $stream->skipTrivia();
+            $stream->advance();
+            $stream->skipTrivia();
+            $after = $stream->current();
+
+            $isShapeContinuation = $after !== null && (
+                $after->text === '{'
+                || $after->id === \T_DOUBLE_ARROW
+                || $after->text === '|'
+                || $after->text === '&'
+                || $after->text === ')'
+                || $after->text === ','
+                || $after->id === \T_VARIABLE
+                || (TokenStream::isIdentifierLike($after) && strtolower($after->text) === 'mutates')
+            );
+
+            $stream->rollback($cp);
+
+            if (! $isShapeContinuation) {
+                return null;
+            }
+        }
+
+        $savedErr = $deferredError;
+
+        try {
+            $shape = self::parseShapeType($stream, $baseName, $templates, $aliasNativeTypes, $deferUnknownError, $deferredError);
+        } catch (TranspileError) {
+            $deferredError = $savedErr;
+            $stream->rollback($cp);
+
+            return null;
+        }
+
+        $afterCp = $stream->checkpoint();
+        $stream->skipTrivia();
+        $afterShape = $stream->current();
+        $stream->rollback($afterCp);
+
+        $validAfterReturnShape = $afterShape !== null && (
+            $afterShape->text === '{'
+            || $afterShape->text === ';'
+            || $afterShape->text === '|'
+            || $afterShape->text === '&'
+            || $afterShape->text === '['
+            || $afterShape->text === ')'
+            || $afterShape->text === ','
+            || $afterShape->text === '>'
+            || $afterShape->id === \T_SR
+            || $afterShape->id === \T_DOUBLE_ARROW
+            || $afterShape->id === \T_VARIABLE
+            || (TokenStream::isIdentifierLike($afterShape) && strtolower($afterShape->text) === 'mutates')
+        );
+
+        if (! $validAfterReturnShape) {
+            $deferredError = $savedErr;
+            $stream->rollback($cp);
+
+            return null;
+        }
+
+        return $shape;
     }
 
     /**

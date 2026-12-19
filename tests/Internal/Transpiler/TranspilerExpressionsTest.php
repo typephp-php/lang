@@ -114,6 +114,7 @@ function compare(int $a, int $b, int $c): bool
     $spaced = $a < B && C > ($b);
     $compact = $a<B && $c>D;
     $legacyNeq = $a<>($b);
+    $constNeq = FOO<>($b);
     $ternary = $a > 0 ? $b = 1 : $c = 2;
 
     return $spaced || $compact || $legacyNeq;
@@ -127,6 +128,7 @@ TPHP;
             ->and($php)->toContain('$spaced = $a < B && C > ($b);')
             ->and($php)->toContain('$compact = $a<B && $c>D;')
             ->and($php)->toContain('$legacyNeq = $a<>($b);')
+            ->and($php)->toContain('$constNeq = FOO<>($b);')
             ->and($php)->toContain('$ternary = $a > 0 ? $b = 1 : $c = 2;')
             ->and($php)->not()->toContain('@template-bind')
             ->and($php)->not()->toContain('@var')

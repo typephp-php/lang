@@ -703,4 +703,40 @@ TPHP;
             @rmdir($tmpDir);
         }
     });
+
+    test('parses unspaced return types immediately before function/method/closure bodies without confusing them with shapes', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+class Box<T>
+{
+    public function intVal():int{return 1;}
+    public function strVal():positive-int{return 1;}
+    public function get():T{return $this->item;}
+    public function arr():array{return [];}
+    public function emptyArr():array{}
+    public function commentedArr():array{/* todo */}
+    public function emptyUser():User{}
+    public function shapeRet():array{id: positive-int}{return ['id' => 1];}
+    public function closureRet(): Closure
+    {
+        return function ():array{};
+    }
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/UnspacedReturn.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('public function intVal():int{return 1;}')
+            ->and($php)->toContain('/** @return positive-int */ public function strVal():int{return 1;}')
+            ->and($php)->toContain('/** @return T */ public function get():mixed{return $this->item;}')
+            ->and($php)->toContain('public function arr():array{return [];}')
+            ->and($php)->toContain('public function emptyArr():array{}')
+            ->and($php)->toContain('public function commentedArr():array{/* todo */}')
+            ->and($php)->toContain('public function emptyUser():User{}')
+            ->and($php)->toContain('/** @return array{id: positive-int} */ public function shapeRet():array{return [\'id\' => 1];}')
+            ->and($php)->toContain('return function ():array{};')
+        ;
+    });
 });
