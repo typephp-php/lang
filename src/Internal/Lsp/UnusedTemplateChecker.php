@@ -339,17 +339,11 @@ final class UnusedTemplateChecker
                 continue;
             }
 
-            if ($tok->id === \T_NEW) {
-                $afterNew = $stream->peekSignificant(1);
-                if (
-                    $afterNew !== null
-                    && ($afterNew->id === \T_CLASS || ($afterNew->id === \T_READONLY && $stream->peekSignificant(2)?->id === \T_CLASS))
-                ) {
-                    $this->processAnonymousClass();
-                    $atStatementStart = false;
+            if ($tok->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
+                $this->processAnonymousClass();
+                $atStatementStart = false;
 
-                    continue;
-                }
+                continue;
             }
 
             if ($tok->text === '<' && $this->tryProcessShorthandGenericArrow()) {
@@ -481,16 +475,10 @@ final class UnusedTemplateChecker
                 continue;
             }
 
-            if ($tok->id === \T_NEW) {
-                $afterNew = $stream->peekSignificant(1);
-                if (
-                    $afterNew !== null
-                    && ($afterNew->id === \T_CLASS || ($afterNew->id === \T_READONLY && $stream->peekSignificant(2)?->id === \T_CLASS))
-                ) {
-                    $this->processAnonymousClass();
+            if ($tok->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
+                $this->processAnonymousClass();
 
-                    continue;
-                }
+                continue;
             }
 
             if ($tok->text === '<' && $this->tryProcessShorthandGenericArrow()) {
@@ -602,7 +590,9 @@ final class UnusedTemplateChecker
 
         if ($hasModifiers && $this->scopeKind === 'classlike') {
             if ($targetTok->id === \T_VARIABLE) {
-                return false;
+                $this->processUntypedProperty();
+
+                return true;
             }
             if ($isStatic && $targetTok->id === \T_DOUBLE_COLON) {
                 $stream->rollback($startCp);
@@ -715,10 +705,36 @@ final class UnusedTemplateChecker
         }
     }
 
+    private function isAnonymousClassAfterNew(): bool
+    {
+        $stream = $this->stream;
+        if ($stream->currentId() !== \T_NEW) {
+            return false;
+        }
+
+        $cp = $stream->checkpoint();
+
+        try {
+            $stream->advance();
+            $stream->skipAttributeGroups();
+            $stream->skipTrivia();
+
+            if ($stream->currentId() === \T_READONLY) {
+                $stream->advance();
+                $stream->skipTrivia();
+            }
+
+            return $stream->currentId() === \T_CLASS;
+        } finally {
+            $stream->rollback($cp);
+        }
+    }
+
     private function processAnonymousClass(): void
     {
         $stream = $this->stream;
         $stream->advance();
+        $stream->skipAttributeGroups();
         $stream->skipTrivia();
 
         if ($stream->currentId() === \T_READONLY) {
@@ -1282,16 +1298,10 @@ final class UnusedTemplateChecker
                 break;
             }
             if ($seenEquals) {
-                if ($t->id === \T_NEW) {
-                    $afterNew = $stream->peekSignificant(1);
-                    if (
-                        $afterNew !== null
-                        && ($afterNew->id === \T_CLASS || ($afterNew->id === \T_READONLY && $stream->peekSignificant(2)?->id === \T_CLASS))
-                    ) {
-                        $this->processAnonymousClass();
+                if ($t->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
+                    $this->processAnonymousClass();
 
-                        continue;
-                    }
+                    continue;
                 }
                 if ($t->id === \T_FUNCTION || $t->id === \T_FN || ($t->id === \T_STATIC && ! $this->startsHyphenatedType())) {
                     $prevScope = $this->scopeKind;
@@ -1342,6 +1352,105 @@ final class UnusedTemplateChecker
         }
 
         return true;
+    }
+
+    private function processUntypedProperty(): void
+    {
+        $stream = $this->stream;
+        $firstVar = $stream->current();
+        if ($firstVar === null || $firstVar->id !== \T_VARIABLE) {
+            return;
+        }
+
+        $stream->advance();
+        $seenEquals = false;
+        $parenDepth = 0;
+        $bracketDepth = 0;
+
+        while (! $stream->eof()) {
+            $t = $stream->current();
+            if ($t === null) {
+                break;
+            }
+            if ($t->text === ';' && $parenDepth === 0 && $bracketDepth === 0) {
+                $stream->advance();
+
+                break;
+            }
+            if ($t->text === '=' && ! $seenEquals && $parenDepth === 0 && $bracketDepth === 0) {
+                $seenEquals = true;
+                $stream->advance();
+
+                continue;
+            }
+            if ($parenDepth === 0 && $bracketDepth === 0 && $t->text === ',' && $stream->peekSignificant(1)?->id === \T_VARIABLE) {
+                $seenEquals = false;
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($stream->currentId() === \T_VARIABLE) {
+                    $stream->advance();
+                }
+
+                continue;
+            }
+            if ($t->id === \ord('{') && ! $seenEquals && $parenDepth === 0 && $bracketDepth === 0) {
+                $this->processPropertyHooks();
+
+                break;
+            }
+            if ($seenEquals) {
+                if ($t->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
+                    $this->processAnonymousClass();
+
+                    continue;
+                }
+                if ($t->id === \T_FUNCTION || $t->id === \T_FN || ($t->id === \T_STATIC && ! $this->startsHyphenatedType())) {
+                    $prevScope = $this->scopeKind;
+                    $this->scopeKind = 'callable';
+
+                    try {
+                        if ($this->tryProcessDeclaration()) {
+                            continue;
+                        }
+                    } finally {
+                        $this->scopeKind = $prevScope;
+                    }
+                }
+                if ($this->tryProcessExpressionToken()) {
+                    continue;
+                }
+                if ($t->id === \ord('{') && $parenDepth === 0 && $bracketDepth === 0) {
+                    $this->processPropertyHooks();
+
+                    break;
+                }
+                if (TokenStream::isOpenBrace($t)) {
+                    $stream->advance();
+                    $prevScope = $this->scopeKind;
+                    $this->scopeKind = 'callable';
+
+                    try {
+                        $this->scanBlock(stopAtCloseBrace: true);
+                    } finally {
+                        $this->scopeKind = $prevScope;
+                    }
+
+                    continue;
+                }
+            }
+
+            if ($t->text === '(') {
+                $parenDepth++;
+            } elseif ($t->text === ')' && $parenDepth > 0) {
+                $parenDepth--;
+            } elseif ($t->text === '[') {
+                $bracketDepth++;
+            } elseif ($t->text === ']' && $bracketDepth > 0) {
+                $bracketDepth--;
+            }
+
+            $stream->advance();
+        }
     }
 
     private function processPropertyHooks(): void
@@ -2202,16 +2311,10 @@ final class UnusedTemplateChecker
 
                 continue;
             }
-            if ($t->id === \T_NEW) {
-                $afterNew = $stream->peekSignificant(1);
-                if (
-                    $afterNew !== null
-                    && ($afterNew->id === \T_CLASS || ($afterNew->id === \T_READONLY && $stream->peekSignificant(2)?->id === \T_CLASS))
-                ) {
-                    $this->processAnonymousClass();
+            if ($t->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
+                $this->processAnonymousClass();
 
-                    continue;
-                }
+                continue;
             }
             if (($t->id === \T_FUNCTION || $t->id === \T_FN || $t->id === \T_STATIC) && ! $this->startsHyphenatedType()) {
                 $prevScope = $this->scopeKind;
@@ -2244,16 +2347,10 @@ final class UnusedTemplateChecker
             if ($t === null) {
                 return;
             }
-            if ($t->id === \T_NEW) {
-                $afterNew = $stream->peekSignificant(1);
-                if (
-                    $afterNew !== null
-                    && ($afterNew->id === \T_CLASS || ($afterNew->id === \T_READONLY && $stream->peekSignificant(2)?->id === \T_CLASS))
-                ) {
-                    $this->processAnonymousClass();
+            if ($t->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
+                $this->processAnonymousClass();
 
-                    continue;
-                }
+                continue;
             }
             if (
                 $t->id === \T_FUNCTION

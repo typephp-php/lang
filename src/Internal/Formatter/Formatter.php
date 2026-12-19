@@ -440,7 +440,7 @@ final class Formatter
                     || $pendingClosureOrFn
                     || $pendingTypeAlias
                     || ($atStatementStart && self::isShorthandGenericArrowAt($items, $i, $count))
-                    || ($prev !== null && ($prev['text'] === '=' || $prev['text'] === ',' || $prev['text'] === '(' || $prev['tok']->id === \T_RETURN || $prev['tok']->id === \T_DOUBLE_ARROW) && self::isShorthandGenericArrowAt($items, $i, $count))
+                    || ($prev !== null && ($prev['text'] === '=' || $prev['text'] === ',' || $prev['text'] === '(' || $prev['tok']->id === \T_RETURN || $prev['tok']->id === \T_DOUBLE_ARROW || $prev['tok']->id === \T_STATIC) && self::isShorthandGenericArrowAt($items, $i, $count))
                 ) {
                     $isOpeningGeneric = true;
                     $isTemplateDeclOpen = true;
@@ -455,8 +455,25 @@ final class Formatter
                 }
             }
 
+            $insideHeaderSubDelim = $topKind === 'callable_paren'
+                || $topKind === 'generic_args'
+                || $topKind === 'generic_decl'
+                || $topKind === 'shape'
+                || $topKind === 'type_paren';
+
             $isClosingGeneric = ($text === '>' || $tok->id === \T_SR) && $inGeneric;
-            $isShapeOpen = $text === '{' && $inTypeSlot && ! $inHeaderBeforeBrace && ! $pendingClassLike && ! $pendingPropertyHook && ! $pendingImport && $prev !== null && (TokenStream::isNameToken($prev['tok']) || TokenStream::isIdentifierLike($prev['tok']) || isset(self::SHAPE_BASE_WORDS[strtolower($prev['text'])]));
+            $isShapeOpen = $text === '{'
+                && $inTypeSlot
+                && ! $pendingClassLike
+                && ! $pendingPropertyHook
+                && ! $pendingImport
+                && $prev !== null
+                && (TokenStream::isNameToken($prev['tok']) || TokenStream::isIdentifierLike($prev['tok']) || isset(self::SHAPE_BASE_WORDS[strtolower($prev['text'])]))
+                && (
+                    $insideHeaderSubDelim
+                    || ! $inHeaderBeforeBrace
+                    || ($inReturnType && $this->isReturnShapeOpenAt($prev, $item))
+                );
             $isAllmanBrace = $text === '{' && $inHeaderBeforeBrace && ! $isShapeOpen && ! $pendingImport && ! self::isEmptyBracesAhead($items, $i, $count);
             $isEmptyBracePair = $text === '{' && ! $isShapeOpen && ! $pendingImport && self::isEmptyBracesAhead($items, $i, $count);
 
@@ -1192,7 +1209,13 @@ final class Formatter
             if ($pText === '?' || ($cText === '?' && $topKind === 'shape')) {
                 return false;
             }
-            if ($cText === '-' || $pText === '-') {
+            if ($cText === '-' && $pText !== ',' && $pText !== ':' && $pText !== '=' && strtolower($pText) !== 'of') {
+                return false;
+            }
+            if ($pText === '-' && $cText !== ':' && $cText !== '=') {
+                return false;
+            }
+            if ($cText === '*' && TokenStream::isIdentifierLike($prev['tok'])) {
                 return false;
             }
         }
@@ -1283,6 +1306,28 @@ final class Formatter
         }
 
         return false;
+    }
+
+    /**
+     * @param FmtToken $prevItem
+     * @param FmtToken $openBraceItem
+     */
+    private function isReturnShapeOpenAt(array $prevItem, array $openBraceItem): bool
+    {
+        if ($openBraceItem['spaceBefore'] || $openBraceItem['newlinesBefore'] > 0) {
+            return false;
+        }
+
+        $sub = TokenStream::fromSource('<?php ' . substr($this->source, $prevItem['tok']->pos));
+        $sub->advance();
+
+        try {
+            $parsed = TypeParser::parse($sub, [], [], false, true, true);
+        } catch (TranspileError) {
+            return false;
+        }
+
+        return $parsed !== null && str_contains($parsed->phpDocType, '{');
     }
 
     /**
