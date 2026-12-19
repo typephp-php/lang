@@ -4,22 +4,28 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Internal\Build;
 
+use InvalidArgumentException;
+use ReflectionClass;
 use TypePHP\Internal\Util\Config as TypePHPConfig;
+use TypePHP\Lang\Build\AfterBuildHook;
 
 /**
  * Loads and manages `tphp.php` configuration (`paths`, `exclude`, `out_dir`, `hooks.after_build`).
+ *
+ * @phpstan-type AfterBuildHookEntry callable(list<string>, ?string): void|AfterBuildHook|class-string<AfterBuildHook>
+ * @phpstan-type BuildConfig array{
+ *     paths: list<string>,
+ *     exclude: list<string>,
+ *     out_dir: ?string,
+ *     hooks: array{after_build: list<AfterBuildHookEntry>}
+ * }
  *
  * @internal
  */
 final class Config
 {
     /**
-     * @var array{
-     *     paths: list<string>,
-     *     exclude: list<string>,
-     *     out_dir: ?string,
-     *     hooks: array{after_build: list<callable(list<string>, ?string): void>}
-     * }|null
+     * @var BuildConfig|null
      */
     private static ?array $cached = null;
 
@@ -45,12 +51,7 @@ final class Config
     }
 
     /**
-     * @return array{
-     *     paths: list<string>,
-     *     exclude: list<string>,
-     *     out_dir: ?string,
-     *     hooks: array{after_build: list<callable(list<string>, ?string): void>}
-     * }
+     * @return BuildConfig
      */
     public static function get(): array
     {
@@ -103,7 +104,7 @@ final class Config
     }
 
     /**
-     * @return list<callable(list<string>, ?string): void>
+     * @return list<AfterBuildHookEntry>
      */
     public static function getAfterBuildHooks(): array
     {
@@ -111,12 +112,7 @@ final class Config
     }
 
     /**
-     * @return array{
-     *     paths: list<string>,
-     *     exclude: list<string>,
-     *     out_dir: ?string,
-     *     hooks: array{after_build: list<callable(list<string>, ?string): void>}
-     * }
+     * @return BuildConfig
      */
     private static function defaults(): array
     {
@@ -131,20 +127,10 @@ final class Config
     }
 
     /**
-     * @param array{
-     *     paths: list<string>,
-     *     exclude: list<string>,
-     *     out_dir: ?string,
-     *     hooks: array{after_build: list<callable(list<string>, ?string): void>}
-     * } $base
+     * @param BuildConfig $base
      * @param array<mixed, mixed> $overrides
      *
-     * @return array{
-     *     paths: list<string>,
-     *     exclude: list<string>,
-     *     out_dir: ?string,
-     *     hooks: array{after_build: list<callable(list<string>, ?string): void>}
-     * }
+     * @return BuildConfig
      */
     private static function normalize(array $base, array $overrides): array
     {
@@ -180,9 +166,20 @@ final class Config
             if (\is_array($rawAfter)) {
                 $afterBuild = [];
                 foreach ($rawAfter as $hook) {
-                    if (\is_callable($hook)) {
+                    if ($hook instanceof AfterBuildHook) {
+                        $afterBuild[] = $hook;
+                    } elseif (\is_callable($hook)) {
                         /** @var callable(list<string>, ?string): void $hook */
                         $afterBuild[] = $hook;
+                    } elseif (\is_string($hook)) {
+                        $afterBuild[] = self::validateAfterBuildHookClass($hook);
+                    } else {
+                        throw new InvalidArgumentException(
+                            'Invalid after_build hook: expected a callable, an instance of '
+                            . AfterBuildHook::class
+                            . ', or a class-string implementing '
+                            . AfterBuildHook::class,
+                        );
                     }
                 }
             }
@@ -196,5 +193,42 @@ final class Config
                 'after_build' => $afterBuild,
             ],
         ];
+    }
+
+    /**
+     * @return class-string<AfterBuildHook>
+     *
+     * @throws InvalidArgumentException
+     */
+    private static function validateAfterBuildHookClass(string $className): string
+    {
+        if (! class_exists($className) && ! interface_exists($className)) {
+            throw new InvalidArgumentException("Invalid after_build hook '{$className}': class does not exist");
+        }
+
+        if (! is_subclass_of($className, AfterBuildHook::class)) {
+            if ($className === AfterBuildHook::class) {
+                throw new InvalidArgumentException("Invalid after_build hook '{$className}': class is not instantiable");
+            }
+
+            throw new InvalidArgumentException(
+                "Invalid after_build hook '{$className}': class must implement " . AfterBuildHook::class,
+            );
+        }
+
+        /** @var class-string<AfterBuildHook> $className */
+        $reflection = new ReflectionClass($className);
+        if (! $reflection->isInstantiable()) {
+            throw new InvalidArgumentException("Invalid after_build hook '{$className}': class is not instantiable");
+        }
+
+        $constructor = $reflection->getConstructor();
+        if ($constructor !== null && $constructor->getNumberOfRequiredParameters() > 0) {
+            throw new InvalidArgumentException(
+                "Invalid after_build hook '{$className}': constructor requires arguments; pass an instance instead",
+            );
+        }
+
+        return $className;
     }
 }

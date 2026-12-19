@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang;
 
+use TypePHP\Lang\Build\AfterBuildHook;
 use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
 use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Lsp\GenericArityChecker;
@@ -86,7 +87,7 @@ final class Lang
      *     paths: list<string>,
      *     exclude: list<string>,
      *     out_dir: ?string,
-     *     hooks: array{after_build: list<callable(list<string>, ?string): void>}
+     *     hooks: array{after_build: list<callable(list<string>, ?string): void|AfterBuildHook|class-string<AfterBuildHook>>}
      * }
      */
     public static function getConfig(): array

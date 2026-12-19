@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use InvalidArgumentException;
+use TypePHP\Lang\Build\AfterBuildHook;
 use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
@@ -310,5 +311,113 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
 
         fclose($outStream);
         fclose($errStream);
+    });
+
+    test('supports AfterBuildHook class-string and configured AfterBuildHook instances alongside closures in hooks.after_build', function () {
+        $tmpDir = createTempBuildDir();
+
+        try {
+            mkdir($tmpDir . '/src', 0777, true);
+            $tphpFile = $tmpDir . '/src/Box.tphp';
+            file_put_contents($tphpFile, "<?php\nnamespace App;\nclass Box<T> {}\n");
+
+            $classStringHook = new class () implements AfterBuildHook {
+                /**
+                 * @var list<array{files: list<string>, out_dir: ?string}>
+                 */
+                public static array $calls = [];
+
+                public function afterBuild(array $emittedFiles, ?string $outDir): void
+                {
+                    self::$calls[] = ['files' => $emittedFiles, 'out_dir' => $outDir];
+                }
+            };
+            $classStringHook::$calls = [];
+
+            $instanceHook = new class ('custom-tag') implements AfterBuildHook {
+                /**
+                 * @var list<array{tag: string, files: list<string>, out_dir: ?string}>
+                 */
+                public array $calls = [];
+
+                public function __construct(
+                    private readonly string $tag,
+                ) {
+                }
+
+                public function afterBuild(array $emittedFiles, ?string $outDir): void
+                {
+                    $this->calls[] = ['tag' => $this->tag, 'files' => $emittedFiles, 'out_dir' => $outDir];
+                }
+            };
+
+            $closureCalls = [];
+
+            Config::setProjectRoot($tmpDir);
+            Lang::setConfig([
+                'paths' => ['src/**'],
+                'out_dir' => 'dist',
+                'hooks' => [
+                    'after_build' => [
+                        $classStringHook::class,
+                        $instanceHook,
+                        static function (array $files, ?string $outDir) use (&$closureCalls): void {
+                            $closureCalls[] = ['files' => $files, 'out_dir' => $outDir];
+                        },
+                    ],
+                ],
+            ]);
+
+            $result = Builder::build();
+            $expectedOut = $tmpDir . '/dist/src/Box.php';
+
+            expect($result['compiled'])->toBe(1)
+                ->and($classStringHook::$calls)->toBe([['files' => [$expectedOut], 'out_dir' => $tmpDir . '/dist']])
+                ->and($instanceHook->calls)->toBe([['tag' => 'custom-tag', 'files' => [$expectedOut], 'out_dir' => $tmpDir . '/dist']])
+                ->and($closureCalls)->toBe([['files' => [$expectedOut], 'out_dir' => $tmpDir . '/dist']])
+            ;
+        } finally {
+            removeBuildDirRecursive($tmpDir);
+        }
+    });
+
+    test('rejects invalid, non-implementing, non-instantiable, or required-arg hooks.after_build entries clearly', function () {
+        $tmpDir = createTempBuildDir();
+
+        try {
+            Config::setProjectRoot($tmpDir);
+
+            expect(static fn () => Lang::setConfig([
+                'hooks' => ['after_build' => ['NonExistent\\HookClass']],
+            ]))->toThrow(InvalidArgumentException::class, 'does not exist');
+
+            expect(static fn () => Lang::setConfig([
+                'hooks' => ['after_build' => [stdClass::class]],
+            ]))->toThrow(InvalidArgumentException::class, 'must implement');
+
+            expect(static fn () => Lang::setConfig([
+                'hooks' => ['after_build' => [AfterBuildHook::class]],
+            ]))->toThrow(InvalidArgumentException::class, 'is not instantiable');
+
+            $requiresArgHook = new class ('dep') implements AfterBuildHook {
+                public function __construct(public string $dep)
+                {
+                }
+
+                public function afterBuild(array $emittedFiles, ?string $outDir): void
+                {
+                }
+            };
+
+            expect(static fn () => Lang::setConfig([
+                'hooks' => ['after_build' => [$requiresArgHook::class]],
+            ]))->toThrow(InvalidArgumentException::class, 'constructor requires arguments');
+
+            expect(static fn () => Lang::setConfig([
+                'hooks' => ['after_build' => [123]],
+            ]))->toThrow(InvalidArgumentException::class, 'Invalid after_build hook');
+        } finally {
+            removeBuildDirRecursive($tmpDir);
+        }
     });
 });

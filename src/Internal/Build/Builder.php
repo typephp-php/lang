@@ -11,6 +11,7 @@ use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
 use TypePHP\Internal\Util\PathMatcher;
+use TypePHP\Lang\Build\AfterBuildHook;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 
 /**
@@ -79,7 +80,14 @@ final class Builder
         }
 
         foreach (Config::getAfterBuildHooks() as $hook) {
-            $hook($emittedFiles, $resolvedOutDir);
+            if ($hook instanceof AfterBuildHook) {
+                $hook->afterBuild($emittedFiles, $resolvedOutDir);
+            } elseif (\is_callable($hook)) {
+                $hook($emittedFiles, $resolvedOutDir);
+            } else {
+                $instance = new $hook();
+                $instance->afterBuild($emittedFiles, $resolvedOutDir);
+            }
         }
 
         return [
