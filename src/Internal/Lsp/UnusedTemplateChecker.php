@@ -409,7 +409,7 @@ final class UnusedTemplateChecker
         if ($stream->currentId() !== \T_DOUBLE_ARROW) {
             return;
         }
-        $stream->advance(); // `=>`
+        $stream->advance();
 
         $parenDepth = 0;
         $bracketDepth = 0;
@@ -622,7 +622,7 @@ final class UnusedTemplateChecker
     private function processClassLike(?PhpToken $existingDoc): void
     {
         $stream = $this->stream;
-        $stream->advance(); // keyword
+        $stream->advance();
         $stream->skipTrivia();
 
         $nameTok = $stream->current();
@@ -693,7 +693,7 @@ final class UnusedTemplateChecker
             $stream->skipTrivia();
             $openBrace = $stream->current();
             if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
-                $stream->advance(); // `{`
+                $stream->advance();
                 $stream->skipTrivia();
                 $isNonEmpty = $stream->current() !== null && ! TokenStream::isCloseBrace($stream->current());
 
@@ -718,7 +718,7 @@ final class UnusedTemplateChecker
     private function processAnonymousClass(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `new`
+        $stream->advance();
         $stream->skipTrivia();
 
         if ($stream->currentId() === \T_READONLY) {
@@ -728,7 +728,7 @@ final class UnusedTemplateChecker
         if ($stream->currentId() !== \T_CLASS) {
             return;
         }
-        $stream->advance(); // `class`
+        $stream->advance();
         $stream->skipTrivia();
 
         if ($stream->currentText() === '(') {
@@ -787,7 +787,7 @@ final class UnusedTemplateChecker
     private function processTraitUse(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `use`
+        $stream->advance();
 
         while (! $stream->eof()) {
             $stream->skipTrivia();
@@ -823,7 +823,7 @@ final class UnusedTemplateChecker
     private function processFunctionOrMethod(?PhpToken $existingDoc): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `function`
+        $stream->advance();
         $stream->skipTrivia();
 
         if ($stream->currentText() === '&') {
@@ -887,7 +887,7 @@ final class UnusedTemplateChecker
     private function processClosure(?PhpToken $existingDoc): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `function`
+        $stream->advance();
         $stream->skipTrivia();
 
         if ($stream->currentText() === '&') {
@@ -944,7 +944,7 @@ final class UnusedTemplateChecker
     private function processArrowFunction(?PhpToken $existingDoc): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `fn`
+        $stream->advance();
         $stream->skipTrivia();
 
         if ($stream->currentText() === '&') {
@@ -1069,7 +1069,7 @@ final class UnusedTemplateChecker
     private function processTypeAlias(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `type`
+        $stream->advance();
         $stream->skipTrivia();
 
         $nameTok = $stream->current();
@@ -1091,7 +1091,7 @@ final class UnusedTemplateChecker
             if ($stream->currentText() !== '=') {
                 return;
             }
-            $stream->advance(); // `=`
+            $stream->advance();
             $stream->skipTrivia();
 
             $this->parseAndMarkType(false, false);
@@ -1124,7 +1124,7 @@ final class UnusedTemplateChecker
     private function processParameterList(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `(`
+        $stream->advance();
         $stream->skipTrivia();
 
         if ($stream->currentText() === ')') {
@@ -1209,7 +1209,7 @@ final class UnusedTemplateChecker
     private function processReturnType(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `:`
+        $stream->advance();
         $stream->skipTrivia();
 
         $this->parseAndMarkType(false, true);
@@ -1218,7 +1218,7 @@ final class UnusedTemplateChecker
     private function processMutatesClause(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `mutates`
+        $stream->advance();
         $stream->skipTrivia();
 
         if ($stream->currentText() === '<') {
@@ -1347,7 +1347,7 @@ final class UnusedTemplateChecker
     private function processPropertyHooks(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `{`
+        $stream->advance();
 
         $prevScope = $this->scopeKind;
         $this->scopeKind = 'hook';
@@ -1416,7 +1416,7 @@ final class UnusedTemplateChecker
     private function processConst(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `const`
+        $stream->advance();
         $stream->skipTrivia();
 
         $cp = $stream->checkpoint();
@@ -1517,7 +1517,7 @@ final class UnusedTemplateChecker
             return false;
         }
 
-        $stream->advance(); // `$var`
+        $stream->advance();
         $stream->skipTrivia();
 
         $nextText = $stream->currentText();
@@ -1560,7 +1560,7 @@ final class UnusedTemplateChecker
             return false;
         }
 
-        $stream->advance(); // `=`
+        $stream->advance();
         $this->markUsedInPhpDoc($localType->phpDocType);
 
         return true;
@@ -1597,7 +1597,7 @@ final class UnusedTemplateChecker
         $stream = $this->stream;
         $startCp = $stream->checkpoint();
 
-        $stream->advance(); // `new`
+        $stream->advance();
         $stream->skipTrivia();
 
         $classTok = $stream->current();
@@ -1613,7 +1613,7 @@ final class UnusedTemplateChecker
             return false;
         }
 
-        $stream->advance(); // class name
+        $stream->advance();
         $this->consumeAndMarkGenericArgs(allowVariance: false);
 
         return true;
@@ -1624,7 +1624,7 @@ final class UnusedTemplateChecker
         $stream = $this->stream;
         $startCp = $stream->checkpoint();
 
-        $stream->advance(); // `->`, `?->`, or `::`
+        $stream->advance();
         $stream->skipTrivia();
 
         $methodTok = $stream->current();
@@ -1640,7 +1640,7 @@ final class UnusedTemplateChecker
             return false;
         }
 
-        $stream->advance(); // method name
+        $stream->advance();
 
         try {
             $gen = TypeParser::parseGenericArgumentList(
@@ -1702,7 +1702,7 @@ final class UnusedTemplateChecker
         }
 
         $startCp = $stream->checkpoint();
-        $stream->advance(); // target
+        $stream->advance();
 
         try {
             $gen = TypeParser::parseGenericArgumentList(
@@ -1757,7 +1757,7 @@ final class UnusedTemplateChecker
             return null;
         }
 
-        $stream->advance(); // `<`
+        $stream->advance();
         $stream->skipTrivia();
         if ($stream->isClosingAngle()) {
             return null;
@@ -1880,7 +1880,6 @@ final class UnusedTemplateChecker
             'params' => $params,
         ];
 
-        // Mark cross-template usages in bounds/defaults while ignoring self-recursive bounds (`T of Comparable<T>`)
         foreach ($entries as $entry) {
             if ($entry['boundDoc'] !== null) {
                 $this->markUsedInPhpDoc($entry['boundDoc'], excludeSelf: $entry['name']);
@@ -1915,7 +1914,7 @@ final class UnusedTemplateChecker
                     'start' => ['line' => $startPos['line'], 'character' => $startPos['column']],
                     'end' => ['line' => $endPos['line'], 'character' => $endPos['column']],
                 ],
-                'severity' => 2, // Warning (yellow squiggly)
+                'severity' => 2,
                 'source' => 'tphp',
                 'code' => 'unused_template_parameter',
                 'message' => "Generic type parameter '{$param['name']}' is declared but never used",

@@ -135,7 +135,7 @@ final class DiagnosticFilter
                     'start' => ['line' => $lineIdx, 'character' => $startCol],
                     'end' => ['line' => $lineIdx, 'character' => $endCol],
                 ],
-                'severity' => 1, // Error (red)
+                'severity' => 1,
                 'source' => 'tphp',
                 'code' => 'tphp_syntax_error',
                 'message' => $error->getMessage(),
@@ -168,7 +168,6 @@ final class DiagnosticFilter
     ): array {
         $merged = self::fromTranspileErrors($tphpErrors, $source);
 
-        // Suppress cascade PHP parser noise while `.tphp` has active structural errors
         if ($tphpErrors !== []) {
             return $merged;
         }
@@ -201,7 +200,7 @@ final class DiagnosticFilter
                 $code = \is_string($diag['code'] ?? null) ? $diag['code'] : 'argument_count';
                 $merged[] = [
                     'range' => $mappedRange,
-                    'severity' => 1, // Error (red squiggly)
+                    'severity' => 1,
                     'source' => 'tphp-php',
                     'code' => $code,
                     'message' => $message !== '' ? $message : 'Structural PHP error',
@@ -217,7 +216,7 @@ final class DiagnosticFilter
                 }
                 $merged[] = [
                     'range' => $mappedRange,
-                    'severity' => 2, // Warning (yellow squiggly)
+                    'severity' => 2,
                     'source' => 'tphp-php',
                     'code' => $code,
                     'message' => $message !== '' ? $message : 'Undefined symbol',
@@ -228,7 +227,7 @@ final class DiagnosticFilter
 
             $merged[] = [
                 'range' => $mappedRange,
-                'severity' => 1, // Error (red squiggly)
+                'severity' => 1,
                 'source' => 'tphp-php-syntax',
                 'code' => 'syntax_error',
                 'message' => $message !== '' ? $message : 'PHP syntax error',
@@ -266,7 +265,6 @@ final class DiagnosticFilter
             $mappedRange['start']['character'],
         );
 
-        // Explicit leading `\` FQCN (e.g. `\App\StringOrInt`) is not a local alias reference
         if (($source[$srcStartOffset] ?? '') === '\\') {
             return false;
         }
@@ -500,7 +498,6 @@ final class DiagnosticFilter
         $symbols = [];
         $len = \strlen($message);
 
-        // 1. Extract `'symbol'` and `` `symbol` `` spans
         for ($i = 0; $i < $len; $i++) {
             $ch = $message[$i];
             if ($ch !== '\'' && $ch !== '`') {
@@ -517,7 +514,6 @@ final class DiagnosticFilter
             $i = $end;
         }
 
-        // 2. Extract word immediately following `Class` / `Interface` / `Trait` / `Enum` / `Type`
         $words = explode(' ', str_replace(["\t", "\r", "\n"], ' ', $message));
         $wordCount = \count($words);
         for ($i = 0; $i < $wordCount - 1; $i++) {

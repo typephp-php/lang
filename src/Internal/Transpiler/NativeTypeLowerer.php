@@ -264,7 +264,6 @@ final class NativeTypeLowerer
             return 'mixed';
         }
 
-        // PHP 8.2 forbids both `true` and `false`, or `bool` alongside `true`/`false`
         if (isset($unique['bool'])) {
             unset($unique['true'], $unique['false']);
         } elseif (isset($unique['true'], $unique['false'])) {
@@ -272,7 +271,6 @@ final class NativeTypeLowerer
             $unique['bool'] = 'bool';
         }
 
-        // PHP forbids `iterable|array` and `iterable|Traversable`
         if (isset($unique['iterable'])) {
             unset($unique['array'], $unique['traversable'], $unique['\traversable']);
         }
@@ -283,7 +281,6 @@ final class NativeTypeLowerer
             return $result[0];
         }
 
-        // Format DNF intersections in unions with parentheses
         $formatted = [];
         foreach ($result as $part) {
             if (str_contains($part, '&') && ! str_starts_with($part, '(')) {

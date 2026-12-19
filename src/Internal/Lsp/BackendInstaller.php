@@ -268,7 +268,6 @@ final class BackendInstaller
             return self::runProcess(['tar', '-xzf', $archivePath, '-C', $stageDir]);
         }
 
-        // Windows 10/11 ships native bsdtar (`tar -xf` handles `.zip`), Unix supports `unzip`
         if (\DIRECTORY_SEPARATOR === '\\') {
             if (self::runProcess(['tar', '-xf', $archivePath, '-C', $stageDir])) {
                 return true;

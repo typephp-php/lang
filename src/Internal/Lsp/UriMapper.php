@@ -138,7 +138,6 @@ final class UriMapper
         }
 
         $decoded = rawurldecode($rest);
-        // Strip leading slash before Windows drive letter (`/C:/...` -> `C:/...`)
         if (\strlen($decoded) >= 3 && $decoded[0] === '/' && ctype_alpha($decoded[1]) && $decoded[2] === ':') {
             $decoded = substr($decoded, 1);
         }

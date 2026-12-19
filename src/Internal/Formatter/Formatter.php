@@ -254,7 +254,6 @@ final class Formatter
 
         $formatted = $formatter->emit($items);
 
-        // Fail-safe: validate the formatted output (not raw unspaced input like `:int{` or `list < T >`)
         if (Lang::transpileWithMap($formatted, $filePath, tolerant: true)->hasErrors()) {
             return $source;
         }
@@ -418,7 +417,6 @@ final class Formatter
                 $inMutates,
             );
 
-            // Detect typed local declaration at statement start before emitting token
             if (
                 $atStatementStart
                 && ! $inClasslike
@@ -433,7 +431,6 @@ final class Formatter
                 $inTypeSlot = true;
             }
 
-            // Detect generic `<` vs comparison `<`
             $isOpeningGeneric = false;
             $isTemplateDeclOpen = false;
             if ($text === '<' && ! $inAttr) {
@@ -475,7 +472,6 @@ final class Formatter
                 $isClosingMultiline = true;
             }
 
-            // Decide newline before current token
             $needNewline = false;
             $wantBlankLine = false;
 
@@ -504,7 +500,6 @@ final class Formatter
                     $wantBlankLine = $text !== '}' && $tok->id !== \T_COMMENT && $tok->id !== \T_DOC_COMMENT;
                 }
 
-                // Mandatory blank lines between top-level sections / class members / before return|throw
                 if ($prev['tok']->id === \T_OPEN_TAG && $tok->id !== \T_CLOSE_TAG) {
                     $needNewline = true;
                     $wantBlankLine = true;
@@ -539,7 +534,6 @@ final class Formatter
                 }
             }
 
-            // Dedent before closing delimiter if starting a new line
             $popCount = 0;
             if ($isClosingMultiline && $needNewline && $stack !== []) {
                 $topEntry = $stack[\count($stack) - 1];
@@ -634,7 +628,6 @@ final class Formatter
                 $currentLineHasCode = true;
             }
 
-            // Track docblock/comment/attribute flags without resetting member/section flags
             if ($tok->id === \T_DOC_COMMENT || $tok->id === \T_COMMENT) {
                 $prevWasCommentOrAttr = true;
                 $prev = $item;
@@ -659,7 +652,6 @@ final class Formatter
             $prevClassMemberEnded = false;
             $prevClassMemberWasUseOrAlias = false;
 
-            // Update syntactic state after emitting `$text`
             if ($tok->id === \T_NAMESPACE) {
                 $currentStmtIsDecl = false;
                 $pendingNamespaceStmt = true;
@@ -1072,14 +1064,12 @@ final class Formatter
             return true;
         }
 
-        // Inside `declare(strict_types=1)`
         if ($inDeclare) {
             if ($pText === '=' || $cText === '=' || $pText === '(' || $cText === ')') {
                 return false;
             }
         }
 
-        // `public(set)` / `protected(set)` / `private(set)`
         if (
             $cText === '('
             && ($pId === \T_PUBLIC || $pId === \T_PROTECTED || $pId === \T_PRIVATE)
@@ -1087,7 +1077,6 @@ final class Formatter
             return false;
         }
 
-        // Never space before `,`, `;`, `->`, `?->`, `::`, `)`, `]`
         if (
             $cText === ','
             || $cText === ';'
@@ -1100,7 +1089,6 @@ final class Formatter
             return false;
         }
 
-        // Never space after `(`, `[`, `#[`, `->`, `?->`, `::`, `~`, `@`, `...`
         if (
             $pText === '('
             || $pText === '['
@@ -1115,17 +1103,14 @@ final class Formatter
             return false;
         }
 
-        // Unary `!` uses 1 space (`! $x`) to match repository `pint.json`
         if ($pText === '!') {
             return true;
         }
 
-        // Pipe operator `|>`
         if ($currIsPipe || $prev['isPipe']) {
             return true;
         }
 
-        // Shapes `array{...}`: no space before `{`, no space inside `{` / `}`
         if ($isShapeOpen) {
             return false;
         }
@@ -1136,12 +1121,10 @@ final class Formatter
             return false;
         }
 
-        // Empty braces `{}`
         if ($pText === '{' && $cText === '}') {
             return false;
         }
 
-        // Generics `<` and `>` / `>>`
         if ($isOpeningGeneric) {
             return strtolower($pText) === 'mutates';
         }
@@ -1157,12 +1140,10 @@ final class Formatter
             }
         }
 
-        // Opening brace `{`: always 1 space before it (for control/closure/hook/empty class/import)
         if ($cText === '{') {
             return ! $pendingImport || $pText === 'type';
         }
 
-        // Opening paren `(`
         if ($cText === '(') {
             if ($pId === \T_FN || ($pendingClosureOrFn && $pId === \T_FUNCTION)) {
                 return true;
@@ -1180,7 +1161,6 @@ final class Formatter
             return false;
         }
 
-        // Opening bracket `[`
         if ($cText === '[') {
             if (
                 $pText === ')'
@@ -1197,7 +1177,6 @@ final class Formatter
             return true;
         }
 
-        // Type-slot operators: no spaces around `|`, `&` (except by-ref `&$var`/`&...$var`), `-`, nullable `?`
         if ($inTypeSlot) {
             if ($cText === '|' || $pText === '|') {
                 return false;
@@ -1218,12 +1197,10 @@ final class Formatter
             }
         }
 
-        // By-reference `&` (`&$x`, `function &foo`, `($a) & $b` stays binary)
         if ($pText === '&' && $prevAmpWasByRef && ($cId === \T_VARIABLE || $cId === \T_ELLIPSIS || $pendingNamedCallable || $pendingClosureOrFn)) {
             return false;
         }
 
-        // Unary `-` (`-10`, `-$x`, `return -1`)
         if ($pText === '-' && ($cId === \T_LNUMBER || $cId === \T_DNUMBER || $cId === \T_VARIABLE)) {
             return false;
         }
@@ -1231,12 +1208,10 @@ final class Formatter
             return true;
         }
 
-        // Casts `(int) $a`, `(string) $x`
         if (isset(self::CAST_TOKENS[$pId])) {
             return true;
         }
 
-        // Colon `:` — ternary gets spaces on both sides; return/shape/named-arg/case gets 0 before, 1 after
         if ($cText === ':') {
             return $ternaryDepth > 0 && $topKind !== 'shape' && ! $inMutates && ! $inTypeSlot;
         }
@@ -1244,7 +1219,6 @@ final class Formatter
             return true;
         }
 
-        // Question mark `?` — nullable vs ternary
         if ($pText === '?') {
             return $ternaryDepth > 0;
         }
@@ -1256,7 +1230,6 @@ final class Formatter
             return true;
         }
 
-        // Binary operators & `=`
         if ($cText === '=' || $pText === '=' || isset(self::BINARY_OPERATOR_IDS[$cId]) || isset(self::BINARY_OPERATOR_IDS[$pId])) {
             return true;
         }
@@ -1267,7 +1240,6 @@ final class Formatter
             return true;
         }
 
-        // Unused helper params kept explicit for readability
         unset($isEmptyBracePair, $inAttr, $pendingClassLike, $pendingPropertyHook);
 
         return true;
@@ -1339,7 +1311,7 @@ final class Formatter
         }
 
         $sub = TokenStream::fromSource('<?php ' . substr($this->source, $first->pos));
-        $sub->advance(); // `<?php`
+        $sub->advance();
 
         try {
             $parsed = TypeParser::parse($sub, [], [], false, false, true);
@@ -1449,7 +1421,6 @@ final class Formatter
             return false;
         }
 
-        // Preserve spaced ALL-CAPS PHP constant comparisons (`FOO < BAR > ($x)`)
         if (! $isMemberTarget && $prev['tok']->id === \T_STRING && $items[$idx]['spaceBefore']) {
             $txt = $prev['text'];
             if (strtoupper($txt) === $txt && strtolower($txt) !== $txt) {
@@ -1457,7 +1428,6 @@ final class Formatter
             }
         }
 
-        // Must be a balanced generic type list immediately followed by `(`
         $depth = 1;
         $i = $idx + 1;
         while ($i < $count && $depth > 0) {
@@ -1657,7 +1627,6 @@ final class Formatter
                 continue;
             }
 
-            // Combine PHP 8.2–8.4 `|` + `>` into a single pipe token
             if (
                 $tok->text === '|'
                 && $i + 1 < $count
@@ -1747,7 +1716,6 @@ final class Formatter
         }
 
         if ($origEnd < $prefix) {
-            // Pure insertion at line `$prefix`
             $insertLine = min($prefix, $origCount - 1);
             $newText = implode("\n", \array_slice($fmtLines, $prefix, $fmtEnd - $prefix + 1));
 

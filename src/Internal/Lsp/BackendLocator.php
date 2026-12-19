@@ -39,7 +39,6 @@ final class BackendLocator
         $isWindows = \DIRECTORY_SEPARATOR === '\\';
         $binName = $isWindows ? 'phpantom_lsp.exe' : 'phpantom_lsp';
 
-        // 1. Check PATH
         $pathEnv = getenv('PATH');
         if (\is_string($pathEnv) && $pathEnv !== '') {
             foreach (explode(\PATH_SEPARATOR, $pathEnv) as $dir) {
@@ -54,7 +53,6 @@ final class BackendLocator
             }
         }
 
-        // 2. Check TypePHP managed cache bin dir (`$XDG_CACHE_HOME/tphp/bin`, `~/.cache/tphp/bin`, `%LOCALAPPDATA%/tphp/bin`)
         $cacheDir = BackendInstaller::defaultInstallDir();
         if ($cacheDir !== null) {
             $cacheCandidate = $cacheDir . '/' . $binName;
@@ -63,7 +61,6 @@ final class BackendLocator
             }
         }
 
-        // 3. Check standard user locations (critical for VS Code / PhpStorm GUI PATHs)
         $home = getenv('HOME');
         if (! \is_string($home) || $home === '') {
             $userProfile = getenv('USERPROFILE');
@@ -86,7 +83,6 @@ final class BackendLocator
                 }
             }
 
-            // 4. Check VS Code PHPantom extension globalStorage recursively
             $vscodeDirs = [
                 $normHome . '/.config/Code/User/globalStorage/phpantom.phpantom',
                 $normHome . '/Library/Application Support/Code/User/globalStorage/phpantom.phpantom',

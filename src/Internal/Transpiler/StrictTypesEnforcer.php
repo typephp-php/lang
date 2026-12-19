@@ -67,11 +67,11 @@ final class StrictTypesEnforcer
                 }
 
                 if ($tok->id === \T_DECLARE) {
-                    $stream->advance(); // `declare`
+                    $stream->advance();
                     $stream->skipTrivia();
 
                     if ($stream->currentText() === '(') {
-                        $stream->advance(); // `(`
+                        $stream->advance();
                         if (self::scanDeclareDirectives($stream)) {
                             $hasStrictTypesOne = true;
                         }
@@ -89,7 +89,6 @@ final class StrictTypesEnforcer
 
             if ($firstOpenTag !== null && ! $hasLeadingHtml && ! $hasStrictTypesOne) {
                 $tagText = $firstOpenTag->text;
-                // `T_OPEN_TAG` starts with `<?php` (5 bytes) followed by trailing space/newline (if any).
                 $trailing = strncasecmp($tagText, '<?php', 5) === 0
                     ? substr($tagText, 5)
                     : substr($tagText, 2);
@@ -131,11 +130,11 @@ final class StrictTypesEnforcer
 
             if (TokenStream::isIdentifierLike($curr) && strtolower($curr->text) === 'strict_types') {
                 $directiveLine = $curr->line;
-                $stream->advance(); // `strict_types`
+                $stream->advance();
                 $stream->skipTrivia();
 
                 if ($stream->currentText() === '=') {
-                    $stream->advance(); // `=`
+                    $stream->advance();
                     $stream->skipTrivia();
 
                     $valTok = $stream->current();
@@ -162,7 +161,6 @@ final class StrictTypesEnforcer
                 }
             }
 
-            // Advance to next `,` or `)`
             $depth = 0;
             while (! $stream->eof()) {
                 $t = $stream->current();

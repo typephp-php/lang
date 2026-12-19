@@ -64,7 +64,6 @@ final class ShadowWorkspace
             @mkdir($shadowRoot, 0775, true);
         }
 
-        // Link top-level Composer metadata and vendor directory
         foreach (['composer.json', 'composer.lock', 'vendor'] as $topEntry) {
             $src = $projectRoot . '/' . $topEntry;
             $dst = $shadowRoot . '/' . $topEntry;

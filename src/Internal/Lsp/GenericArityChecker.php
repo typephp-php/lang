@@ -599,7 +599,7 @@ final class GenericArityChecker
         if ($stream->currentId() !== \T_DOUBLE_ARROW) {
             return;
         }
-        $stream->advance(); // `=>`
+        $stream->advance();
 
         $parenDepth = 0;
         $bracketDepth = 0;
@@ -829,7 +829,7 @@ final class GenericArityChecker
     private function processClassLike(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // classlike keyword
+        $stream->advance();
         $stream->skipTrivia();
 
         $nameTok = $stream->current();
@@ -922,7 +922,7 @@ final class GenericArityChecker
                 $this->dummyAliasNatives = self::toDummyMap($prescanned);
                 $stream->rollback($bodyCp);
 
-                $stream->advance(); // `{`
+                $stream->advance();
                 $this->scanBlock(stopAtCloseBrace: true);
             }
         } finally {
@@ -938,7 +938,7 @@ final class GenericArityChecker
     private function processAnonymousClass(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `new`
+        $stream->advance();
         $stream->skipTrivia();
 
         if ($stream->currentId() === \T_READONLY) {
@@ -948,7 +948,7 @@ final class GenericArityChecker
         if ($stream->currentId() !== \T_CLASS) {
             return;
         }
-        $stream->advance(); // `class`
+        $stream->advance();
         $stream->skipTrivia();
 
         if ($stream->currentText() === '(') {
@@ -1010,7 +1010,7 @@ final class GenericArityChecker
                 $this->dummyAliasNatives = self::toDummyMap($prescanned);
                 $stream->rollback($bodyCp);
 
-                $stream->advance(); // `{`
+                $stream->advance();
                 $this->scanBlock(stopAtCloseBrace: true);
             }
         } finally {
@@ -1025,7 +1025,7 @@ final class GenericArityChecker
     private function processTraitUse(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `use`
+        $stream->advance();
 
         while (! $stream->eof()) {
             $stream->skipTrivia();
@@ -1061,7 +1061,7 @@ final class GenericArityChecker
     private function processFunctionOrMethod(bool $isStatic): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `function`
+        $stream->advance();
         $stream->skipTrivia();
 
         if ($stream->currentText() === '&') {
@@ -1126,7 +1126,7 @@ final class GenericArityChecker
     private function processClosure(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `function`
+        $stream->advance();
         $stream->skipTrivia();
 
         if ($stream->currentText() === '&') {
@@ -1184,7 +1184,7 @@ final class GenericArityChecker
     private function processArrowFunction(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `fn`
+        $stream->advance();
         $stream->skipTrivia();
 
         if ($stream->currentText() === '&') {
@@ -1292,7 +1292,7 @@ final class GenericArityChecker
     private function processParameterList(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `(`
+        $stream->advance();
         $stream->skipTrivia();
 
         if ($stream->currentText() === ')') {
@@ -1379,7 +1379,7 @@ final class GenericArityChecker
     private function processReturnType(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `:`
+        $stream->advance();
         $stream->skipTrivia();
 
         $this->parseAndInspectType(false, true);
@@ -1388,7 +1388,7 @@ final class GenericArityChecker
     private function processMutatesClause(bool $hasClassSelf): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `mutates`
+        $stream->advance();
         $stream->skipTrivia();
 
         if ($stream->currentText() === '<') {
@@ -1539,7 +1539,7 @@ final class GenericArityChecker
     private function processPropertyHooks(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `{`
+        $stream->advance();
 
         $prevScope = $this->scopeKind;
         $this->scopeKind = 'hook';
@@ -1618,7 +1618,7 @@ final class GenericArityChecker
     private function processConst(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `const`
+        $stream->advance();
         $stream->skipTrivia();
 
         $cp = $stream->checkpoint();
@@ -1667,7 +1667,7 @@ final class GenericArityChecker
     private function processTypeAlias(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `type`
+        $stream->advance();
         $stream->skipTrivia();
 
         $nameTok = $stream->current();
@@ -1693,7 +1693,7 @@ final class GenericArityChecker
             if ($stream->currentText() !== '=') {
                 return;
             }
-            $stream->advance(); // `=`
+            $stream->advance();
             $stream->skipTrivia();
 
             $this->scopeAliases[$aliasName] = ['min' => $minArgs, 'max' => $maxArgs];
@@ -1715,9 +1715,9 @@ final class GenericArityChecker
     private function processImportType(): void
     {
         $stream = $this->stream;
-        $stream->advance(); // `import`
+        $stream->advance();
         $stream->skipTrivia();
-        $stream->advance(); // `type`
+        $stream->advance();
         $stream->skipTrivia();
 
         if ($stream->currentText() === '{') {
@@ -1828,7 +1828,7 @@ final class GenericArityChecker
             return false;
         }
 
-        $stream->advance(); // `$var`
+        $stream->advance();
         $stream->skipTrivia();
 
         $nextText = $stream->currentText();
@@ -1871,7 +1871,7 @@ final class GenericArityChecker
             return false;
         }
 
-        $stream->advance(); // `=`
+        $stream->advance();
         $afterEqCp = $stream->checkpoint();
         $this->inspectTypeSpanFromOffsets($localType->startOffset, $localType->endOffset);
         $stream->rollback($afterEqCp);
@@ -1910,7 +1910,7 @@ final class GenericArityChecker
         $stream = $this->stream;
         $startCp = $stream->checkpoint();
 
-        $stream->advance(); // `new`
+        $stream->advance();
         $stream->skipTrivia();
 
         $classTok = $stream->current();
@@ -1926,7 +1926,7 @@ final class GenericArityChecker
             return false;
         }
 
-        $stream->advance(); // class name
+        $stream->advance();
         $genStart = $stream->currentOffset();
 
         try {
@@ -1966,7 +1966,7 @@ final class GenericArityChecker
         $opIdx = $stream->index();
         $startCp = $stream->checkpoint();
 
-        $stream->advance(); // `->`, `?->`, or `::`
+        $stream->advance();
         $stream->skipTrivia();
 
         if ($stream->currentText() === '<') {
@@ -1988,7 +1988,7 @@ final class GenericArityChecker
             return false;
         }
 
-        $stream->advance(); // method name
+        $stream->advance();
         $genStart = $stream->currentOffset();
 
         try {
@@ -2065,7 +2065,7 @@ final class GenericArityChecker
         }
 
         $startCp = $stream->checkpoint();
-        $stream->advance(); // name or `$var`
+        $stream->advance();
         $genStart = $stream->currentOffset();
 
         try {
@@ -2169,8 +2169,8 @@ final class GenericArityChecker
         $dummyMap = self::toDummyMap($aliases);
 
         $sub = TokenStream::fromSource('<?php ' . $slice);
-        $sub->advance(); // `<?php`
-        $baseOffset = $startOffset - 6; // byte delta between `$sub` (`'<?php ' . $slice`) and `$this->source`
+        $sub->advance();
+        $baseOffset = $startOffset - 6;
 
         $this->inspectSubStream($sub, $baseOffset, \strlen('<?php ' . $slice), $templates, $aliases, $dummyMap);
     }
@@ -2211,7 +2211,7 @@ final class GenericArityChecker
 
                 if (TokenStream::isIdentifierLike($tok)) {
                     while ($sub->peekText() === '-' && TokenStream::isIdentifierLike($sub->rawPeek(1))) {
-                        $sub->advance(); // `-`
+                        $sub->advance();
                         $part = $sub->advance();
                         if ($part !== null) {
                             $name .= '-' . $part->text;
@@ -2242,7 +2242,6 @@ final class GenericArityChecker
                         continue;
                     }
 
-                    // Callable template declaration: `Closure<T>(T): T` or `callable<T>(T): T`
                     if (isset(self::CALLABLE_KEYWORDS[strtolower($name)])) {
                         $afterGenCp = $sub->checkpoint();
                         $sub->skipTrivia();
@@ -2254,12 +2253,11 @@ final class GenericArityChecker
                             $sub->rollback($cp);
                             $this->collectHeaderTemplateNamesInto($sub, $innerTemplates);
                             $sub->rollback($cp);
-                            $sub->advance(); // `<`
+                            $sub->advance();
                             $this->inspectSubStream($sub, $baseOffset, $genEndSub - 1, $innerTemplates, $aliases, $dummyMap);
                             if ($sub->isClosingAngle()) {
                                 $sub->consumeClosingAngle();
                             }
-                            // Continue inspecting return type with `$innerTemplates` in scope
                             $templates = $innerTemplates;
 
                             continue;
@@ -2275,9 +2273,8 @@ final class GenericArityChecker
                         $aliases,
                     );
 
-                    // Inspect nested generics inside `<...>`
                     $sub->rollback($cp);
-                    $sub->advance(); // `<`
+                    $sub->advance();
                     $this->inspectSubStream($sub, $baseOffset, $genEndSub - 1, $templates, $aliases, $dummyMap);
                     if ($sub->isClosingAngle()) {
                         $sub->consumeClosingAngle();
@@ -2478,7 +2475,7 @@ final class GenericArityChecker
                 'start' => ['line' => $startPos['line'], 'character' => $startPos['column']],
                 'end' => ['line' => $endPos['line'], 'character' => $endPos['column']],
             ],
-            'severity' => 2, // Warning (yellow squiggly)
+            'severity' => 2,
             'source' => 'tphp',
             'code' => $code,
             'message' => $message,
@@ -2526,7 +2523,6 @@ final class GenericArityChecker
             return $this->sameFileSymbols['classes'][$lower];
         }
 
-        // Check loaded PHP internal classes before disk lookup
         if (class_exists($clean, false) || interface_exists($clean, false) || trait_exists($clean, false)) {
             /** @var class-string $clean */
             $ref = new ReflectionClass($clean);
@@ -3004,7 +3000,7 @@ final class GenericArityChecker
 
                     $kind = self::CLASSLIKE_TOKENS[$tok->id];
                     $doc = $stream->findPrecedingDocblock($stream->index());
-                    $stream->advance(); // keyword
+                    $stream->advance();
                     $stream->skipTrivia();
 
                     $nameTok = $stream->current();
@@ -3108,7 +3104,7 @@ final class GenericArityChecker
 
                     if ($afterAmp !== null && TokenStream::isIdentifierLike($afterAmp)) {
                         $doc = $stream->findPrecedingDocblock($fnIdx);
-                        $stream->advance(); // `function`
+                        $stream->advance();
                         $stream->skipTrivia();
                         if ($stream->currentText() === '&') {
                             $stream->advance();
@@ -3161,7 +3157,7 @@ final class GenericArityChecker
         array &$methods,
         bool &$hasMagicCallStatic,
     ): void {
-        $stream->advance(); // `{`
+        $stream->advance();
         $depth = 1;
 
         while (! $stream->eof() && $depth > 0) {
@@ -3248,7 +3244,6 @@ final class GenericArityChecker
                     continue;
                 }
 
-                // Property or class constant
                 self::skipMemberToEnd($stream);
 
                 continue;
@@ -3274,7 +3269,7 @@ final class GenericArityChecker
         bool &$hasMagicCallStatic,
     ): void {
         $doc = $stream->findPrecedingDocblock($docSearchIdx);
-        $stream->advance(); // `function`
+        $stream->advance();
         $stream->skipTrivia();
         if ($stream->currentText() === '&') {
             $stream->advance();
@@ -3601,7 +3596,6 @@ final class GenericArityChecker
                 continue;
             }
             if ($ch === '(' && $paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
-                // Find matching `)` to distinguish callable return types `Closure(int): void foo()` from `foo()`
                 $closeIdx = self::findMatchingParen($body, $i);
                 $afterClose = $closeIdx !== null ? ltrim(substr($body, $closeIdx + 1)) : '';
                 if (str_starts_with($afterClose, ':')) {
@@ -3610,7 +3604,6 @@ final class GenericArityChecker
                     continue;
                 }
 
-                // Walk backward before `(` skipping optional `<...>` template params
                 $pos = $i - 1;
                 while ($pos >= 0 && ($body[$pos] === ' ' || $body[$pos] === "\t")) {
                     $pos--;
@@ -3763,7 +3756,7 @@ final class GenericArityChecker
             return;
         }
 
-        $stream->advance(); // `<`
+        $stream->advance();
         $depth = 1;
         $paren = 0;
         $brace = 0;
@@ -3890,7 +3883,7 @@ final class GenericArityChecker
             return;
         }
 
-        $stream->advance(); // `use`
+        $stream->advance();
         $stream->skipTrivia();
 
         $defaultKind = 'class';
@@ -3928,10 +3921,9 @@ final class GenericArityChecker
             $stream->advance();
             $stream->skipTrivia();
 
-            // Grouped `use Prefix\{A, function b as c};`
             if ($stream->currentText() === '{') {
                 $prefix = rtrim($baseName, '\\');
-                $stream->advance(); // `{`
+                $stream->advance();
 
                 while (! $stream->eof()) {
                     $stream->skipTrivia();
@@ -4029,7 +4021,7 @@ final class GenericArityChecker
             return false;
         }
 
-        $stream->advance(); // `<`
+        $stream->advance();
         $stream->skipTrivia();
         if ($stream->isClosingAngle()) {
             return false;
@@ -4101,7 +4093,7 @@ final class GenericArityChecker
             return ['min' => 0, 'max' => 0];
         }
 
-        $stream->advance(); // `<`
+        $stream->advance();
         $min = 0;
         $max = 0;
 
@@ -4165,7 +4157,7 @@ final class GenericArityChecker
             return;
         }
 
-        $stream->advance(); // `<`
+        $stream->advance();
         $depth = 1;
         $expectName = true;
 
@@ -4313,7 +4305,7 @@ final class GenericArityChecker
         $aliases = $baseAliases;
         $atStmtStart = true;
 
-        $stream->advance(); // `{`
+        $stream->advance();
         $depth = 1;
 
         while (! $stream->eof() && $depth > 0) {
@@ -4468,7 +4460,7 @@ final class GenericArityChecker
             return;
         }
 
-        $stream->advance(); // `(`
+        $stream->advance();
         $depth = 1;
 
         while (! $stream->eof() && $depth > 0) {

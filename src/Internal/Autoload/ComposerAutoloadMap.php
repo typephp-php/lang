@@ -104,7 +104,6 @@ final class ComposerAutoloadMap
             return null;
         }
 
-        // 1. PSR-4 prefixes (manual + active Composer ClassLoaders)
         $psr4 = self::collectPsr4Prefixes();
         foreach ($psr4 as $prefix => $dirs) {
             if (! str_starts_with($fqcn, $prefix)) {
@@ -125,7 +124,6 @@ final class ComposerAutoloadMap
             }
         }
 
-        // 2. PSR-4 fallback directories
         $relativeFull = str_replace('\\', '/', $fqcn);
         foreach (self::collectFallbackPsr4Dirs() as $dir) {
             $base = rtrim(str_replace('\\', '/', $dir), '/') . '/' . $relativeFull;
@@ -139,7 +137,6 @@ final class ComposerAutoloadMap
             }
         }
 
-        // 3. Classmap (`autoload.classmap` + `autoload-dev.classmap` + manually added paths)
         $lowerFqcn = strtolower($fqcn);
         foreach (self::collectClassMapPaths() as $scanTarget) {
             $scanned = ClassMapScanner::scanPath($scanTarget);
@@ -179,7 +176,6 @@ final class ComposerAutoloadMap
             }
         }
 
-        // Longest prefixes first for most-specific PSR-4 resolution
         uksort($merged, static fn (string $a, string $b): int => \strlen($b) <=> \strlen($a));
 
         return $merged;

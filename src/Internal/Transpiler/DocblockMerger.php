@@ -99,7 +99,6 @@ final class DocblockMerger
         /** @var list<RelativeRelocation> $patchRels */
         $patchRels = [];
 
-        // Single-line docblock
         if (! str_contains($docText, "\n")) {
             $inner = trim(substr($docText, 3, -2));
 
@@ -154,7 +153,6 @@ final class DocblockMerger
                 return;
             }
 
-            // Prose-only single-line docblock (`/** Manages users. */`)
             $buf = '/* ' . $inner . ' */ /** ';
             self::appendTagsInline($buf, $filteredTags, $patchRels);
             $buf .= ' */';
@@ -163,7 +161,6 @@ final class DocblockMerger
             return;
         }
 
-        // Multi-line docblock
         $lastNlPos = strrpos($docText, "\n");
         $prefixBeforeClose = $lastNlPos !== false ? substr($docText, 0, $lastNlPos + 1) : '';
         $closingLine = $lastNlPos !== false ? substr($docText, $lastNlPos + 1) : $docText;
@@ -191,7 +188,6 @@ final class DocblockMerger
             return;
         }
 
-        // Default 1-to-1 line mode: splice tags onto the closing `*/` line without adding newlines
         if ($trimmedClosePrefix === '' || $trimmedClosePrefix === '*' || rtrim($trimmedClosePrefix, " \t") === '*') {
             $buf = $prefixBeforeClose . $indent . '* ';
             self::appendTagsInline($buf, $filteredTags, $patchRels);
@@ -221,7 +217,6 @@ final class DocblockMerger
             return;
         }
 
-        // Splice onto the last existing `@tag` line so DocblockNormalizer splits it cleanly with zero line drift
         $lines = explode("\n", $docText);
         $targetLine = $lines[$tagLineIdx];
         $hasCr = str_ends_with($targetLine, "\r");

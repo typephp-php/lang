@@ -227,7 +227,7 @@ final class HierarchySymbolScanner
         }
 
         if (TokenStream::isOpenBrace($nextSig)) {
-            $stream->advance(); // `namespace`
+            $stream->advance();
             $stream->skipTrivia();
 
             return '';
@@ -242,9 +242,9 @@ final class HierarchySymbolScanner
             return null;
         }
 
-        $stream->advance(); // `namespace`
+        $stream->advance();
         $stream->skipTrivia();
-        $stream->advance(); // name token
+        $stream->advance();
         $stream->skipTrivia();
         if ($stream->currentText() === ';') {
             $stream->advance();
@@ -289,13 +289,12 @@ final class HierarchySymbolScanner
     {
         $nextSig = $stream->peekSignificant(1);
         if ($nextSig !== null && $nextSig->text === '(') {
-            // Closure `use ($var)`
             $stream->advance();
 
             return;
         }
 
-        $stream->advance(); // `use`
+        $stream->advance();
         $stream->skipTrivia();
 
         $first = $stream->current();
@@ -323,7 +322,7 @@ final class HierarchySymbolScanner
             if ($t->text === '{') {
                 $isGroup = true;
                 $prefix = rtrim(trim($buffer), '\\');
-                $stream->advance(); // `{`
+                $stream->advance();
 
                 $groupBuf = '';
                 while (true) {
@@ -620,7 +619,7 @@ final class HierarchySymbolScanner
                     continue;
                 }
 
-                $stream->advance(); // keyword
+                $stream->advance();
                 $stream->skipTrivia();
                 $nameTok = $stream->current();
                 if ($nameTok === null || ! TokenStream::isIdentifierLike($nameTok)) {
@@ -733,7 +732,7 @@ final class HierarchySymbolScanner
         array &$methods,
         array &$invariantProps,
     ): void {
-        $stream->advance(); // `{`
+        $stream->advance();
         $depth = 1;
 
         while (! $stream->eof() && $depth > 0) {
@@ -870,7 +869,7 @@ final class HierarchySymbolScanner
         array $classTemplates,
         array &$methods,
     ): void {
-        $stream->advance(); // `function`
+        $stream->advance();
         $stream->skipTrivia();
         if ($stream->currentText() === '&') {
             $stream->advance();
@@ -946,7 +945,7 @@ final class HierarchySymbolScanner
             }
             if ($t->text === ',' && $stream->peekSignificant(1)?->id === \T_VARIABLE) {
                 $seenEquals = false;
-                $stream->advance(); // `,`
+                $stream->advance();
                 $stream->skipTrivia();
                 $nextVar = $stream->current();
                 if ($nextVar !== null && $nextVar->id === \T_VARIABLE) {
@@ -993,7 +992,7 @@ final class HierarchySymbolScanner
 
     private static function scanHookBlockHasSet(TokenStream $stream): bool
     {
-        $stream->advance(); // `{`
+        $stream->advance();
         $hasSet = false;
 
         while (! $stream->eof()) {
@@ -1054,7 +1053,7 @@ final class HierarchySymbolScanner
      */
     private static function extractParamMixedFlags(TokenStream $stream, array $templates): array
     {
-        $stream->advance(); // `(`
+        $stream->advance();
         /** @var list<bool> $flags */
         $flags = [];
 
@@ -1087,7 +1086,7 @@ final class HierarchySymbolScanner
             if ($outTok !== null && TokenStream::isIdentifierLike($outTok) && strtolower($outTok->text) === 'out') {
                 $afterOut = $stream->peekSignificant(1);
                 if ($afterOut !== null && $afterOut->id !== \T_VARIABLE && $afterOut->text !== '=') {
-                    $flags[] = true; // `out` lowers to `mixed`
+                    $flags[] = true;
                     while (! $stream->eof() && $stream->currentText() !== ',' && $stream->currentText() !== ')') {
                         if ($stream->currentText() === '(') {
                             $stream->skipBalanced('(', ')');
@@ -1170,7 +1169,7 @@ final class HierarchySymbolScanner
      */
     private static function collectTemplateNames(TokenStream $stream, array &$templates): void
     {
-        $stream->advance(); // `<`
+        $stream->advance();
         $depth = 1;
         $expectName = true;
 

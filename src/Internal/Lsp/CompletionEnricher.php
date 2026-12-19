@@ -435,7 +435,6 @@ final class CompletionEnricher
                     continue;
                 }
                 if ($angleStack !== []) {
-                    // Nested generic `<...>` inside a template bound/default
                     $angleStack[] = [
                         'kind' => 'fn_tpl',
                         'hasParamName' => true,
@@ -612,7 +611,7 @@ final class CompletionEnricher
             }
             $items[] = [
                 'label' => $label,
-                'kind' => 14, // CompletionItemKind::Keyword
+                'kind' => 14,
                 'detail' => $detail,
                 'insertText' => $label,
             ];
@@ -713,7 +712,6 @@ final class CompletionEnricher
                 continue;
             }
 
-            // Recover stray unclosed shapes when a new class member/method starts
             if (
                 ($tok->id === \T_PUBLIC || $tok->id === \T_PROTECTED || $tok->id === \T_PRIVATE)
                 && self::topScope($scopeStack)['kind'] === 'shape'
@@ -825,7 +823,6 @@ final class CompletionEnricher
                 continue;
             }
 
-            // Detect shape `{` (e.g. `array{`, `list{`, `stdClass{`) so it doesn't corrupt classlike depth
             if (
                 (TokenStream::isIdentifierLike($tok) || TokenStream::isNameToken($tok))
                 && isset($tokens[$i + 1])
@@ -835,7 +832,6 @@ final class CompletionEnricher
                 $pendingShape = true;
             }
 
-            // Scoped `type AliasName` or `import type ...`
             if ($atStatementStart && $tok->id === \T_STRING) {
                 $lower = strtolower($tok->text);
                 if ($lower === 'type') {
@@ -884,7 +880,6 @@ final class CompletionEnricher
             $found[$tName] = 'template';
         }
 
-        // Forward-scan any open enclosing classlike scopes for `type` / `import type` declared after cursor
         $forwardFrameIndices = [];
         foreach ($scopeStack as $idx => $frame) {
             if ($frame['kind'] === 'classlike' || $frame['kind'] === 'namespace' || $frame['kind'] === 'file') {
@@ -910,7 +905,7 @@ final class CompletionEnricher
 
             $items[] = [
                 'label' => $name,
-                'kind' => 25, // CompletionItemKind::TypeParameter
+                'kind' => 25,
                 'detail' => $kind === 'template' ? 'TypePHP generic template' : 'TypePHP type alias',
                 'insertText' => $name,
             ];
@@ -941,7 +936,6 @@ final class CompletionEnricher
         $prefix = self::extractTypePrefix($source, $cursorOffset);
         $prefixStart = $cursorOffset - \strlen($prefix);
 
-        // Locate token index just at/before `$prefixStart`
         $beforeIdx = -1;
         for ($i = 0; $i < $count; $i++) {
             if ($tokens[$i]->pos >= $prefixStart) {
@@ -953,7 +947,6 @@ final class CompletionEnricher
             return ['matched' => false, 'items' => []];
         }
 
-        // Walk backward to current statement boundary looking for `import type`
         $importIdx = null;
         $namespace = '';
         /** @var array<string, string> $classImports */
@@ -961,7 +954,6 @@ final class CompletionEnricher
         /** @var array<string, string> $functionImports */
         $functionImports = [];
 
-        // First gather active namespace and `use` imports up to cursor
         self::extractNamespaceAndUsesBefore($tokens, $count, $cursorOffset, $namespace, $classImports, $functionImports);
 
         $scan = $beforeIdx;
@@ -977,7 +969,6 @@ final class CompletionEnricher
                 break;
             }
             if ($t->text === '{') {
-                // Check if this `{` immediately follows `import type`
                 $p1 = self::prevSignificantIndex($tokens, $scan - 1);
                 $p2 = $p1 !== null ? self::prevSignificantIndex($tokens, $p1 - 1) : null;
                 if (
@@ -1007,7 +998,6 @@ final class CompletionEnricher
             return ['matched' => false, 'items' => []];
         }
 
-        // Collect already-imported names in `{ ... }` before cursor (and ensure we haven't already passed `from`)
         $typeKwIdx = self::nextSignificantIndex($tokens, $importIdx + 1, $count);
         if ($typeKwIdx === null) {
             return ['matched' => false, 'items' => []];
@@ -1023,7 +1013,6 @@ final class CompletionEnricher
             $kt = $tokens[$k];
             if (! TokenStream::isTrivia($kt)) {
                 if (strtolower($kt->text) === 'from') {
-                    // Cursor is already past `from` (completing target class/function, not alias names)
                     return ['matched' => false, 'items' => []];
                 }
                 if (TokenStream::isIdentifierLike($kt)) {
@@ -1042,7 +1031,6 @@ final class CompletionEnricher
             $k = self::nextSignificantIndex($tokens, $k + 1, $count);
         }
 
-        // Look forward from `$cursorOffset` for `from [function] Target[::method]`
         $f = 0;
         while ($f < $count && $tokens[$f]->pos < $cursorOffset) {
             $f++;
@@ -1130,7 +1118,7 @@ final class CompletionEnricher
             }
             $items[] = [
                 'label' => $aliasName,
-                'kind' => 25, // CompletionItemKind::TypeParameter
+                'kind' => 25,
                 'detail' => "TypePHP alias from {$displaySource}",
                 'insertText' => $aliasName,
             ];
@@ -1157,7 +1145,7 @@ final class CompletionEnricher
 
             $items[] = [
                 'label' => $kw,
-                'kind' => 14, // CompletionItemKind::Keyword
+                'kind' => 14,
                 'detail' => 'TypePHP built-in type',
                 'insertText' => $kw,
             ];
@@ -1338,7 +1326,6 @@ final class CompletionEnricher
             $line = max(0, $tok->line - 1);
 
             if ($tok->id === \T_ATTRIBUTE) {
-                // Skip `#[...]` attribute groups
                 $attrDepth = 1;
                 $i++;
                 while ($i < $sigCount && $attrDepth > 0) {
@@ -1353,7 +1340,6 @@ final class CompletionEnricher
                 continue;
             }
 
-            // Recover stray unclosed parens/shapes when encountering an explicit visibility/function header
             if ($tok->id === \T_PUBLIC || $tok->id === \T_PROTECTED || $tok->id === \T_PRIVATE) {
                 while (
                     $delimStack !== []
@@ -1572,7 +1558,6 @@ final class CompletionEnricher
                 continue;
             }
 
-            // Template owner keywords
             if (isset(self::CLASSLIKE_TOKENS[$tok->id]) && $prevSig?->id !== \T_DOUBLE_COLON) {
                 $pendingClassLike = true;
                 $inClassLikeHeader = true;
@@ -1601,7 +1586,6 @@ final class CompletionEnricher
                 continue;
             }
 
-            // Inside classlike body: property modifiers introduce property type slot
             if (
                 self::isModifierToken($tok)
                 && $prevSig?->id !== \T_OBJECT_OPERATOR
@@ -1626,7 +1610,6 @@ final class CompletionEnricher
                 continue;
             }
 
-            // Scoped `type Alias = ...`
             if ($atStatementStart && $tok->id === \T_STRING && strtolower($tok->text) === 'type') {
                 $nextSig = ($i + 1 < $sigCount) ? $sigTokens[$i + 1] : null;
                 $next2Sig = ($i + 2 < $sigCount) ? $sigTokens[$i + 2] : null;
@@ -1759,7 +1742,6 @@ final class CompletionEnricher
             $i++;
         }
 
-        // Check if innermost unclosed angle bracket exists on `$delimStack`
         $openGeneric = null;
         for ($d = \count($delimStack) - 1; $d >= 0; $d--) {
             $frame = $delimStack[$d];
@@ -1797,7 +1779,6 @@ final class CompletionEnricher
             $sawTypeIntroKeyword,
         );
 
-        // Allow typed-local aliases at statement start inside callable/block/file scopes (excluding member accesses & extends)
         $isMemberAccess = $lastSigBeforePrefix !== null && (
             $lastSigBeforePrefix->id === \T_OBJECT_OPERATOR
             || $lastSigBeforePrefix->id === \T_NULLSAFE_OBJECT_OPERATOR
@@ -1955,7 +1936,6 @@ final class CompletionEnricher
             return true;
         }
 
-        // In value expressions, require zero whitespace before `<` (except keywords above)
         return $prevSig->pos + \strlen($prevSig->text) === $angleTok->pos && $prevSig->id !== \T_VARIABLE;
     }
 
@@ -2089,7 +2069,6 @@ final class CompletionEnricher
             }
             if ($parenDepth === 0) {
                 if (TokenStream::isOpenBrace($t)) {
-                    // Skip shape `{` immediately attached to a type name (e.g. `array{...}`)
                     $prev = $i > 0 ? $tokens[$i - 1] : null;
                     if ($prev !== null && ! TokenStream::isTrivia($prev) && (TokenStream::isIdentifierLike($prev) || TokenStream::isNameToken($prev))) {
                         $shapeDepth = 1;
@@ -3004,7 +2983,7 @@ final class CompletionEnricher
                 }
 
                 if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
-                    $stream->advance(); // `{`
+                    $stream->advance();
                     $depth = 1;
                     while (! $stream->eof() && $depth > 0) {
                         $stream->skipTrivia();
@@ -3154,7 +3133,7 @@ final class CompletionEnricher
      */
     private static function collectDirectBodyTypeAliases(TokenStream $stream, array &$aliases): void
     {
-        $stream->advance(); // `{`
+        $stream->advance();
         $depth = 1;
         $atStmtStart = true;
 

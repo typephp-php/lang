@@ -252,14 +252,11 @@ final class ClassMapScanner
                 continue;
             }
 
-            // Skip `::class`, `$obj->enum()`, `function enum()`, `const enum`
             $prevSig = self::findPreviousSignificant($tokens, $i);
             if ($prevSig !== null && isset(self::DISALLOWED_PREV_TOKENS[$prevSig->id])) {
                 continue;
             }
 
-            // Named declarations always have a `T_STRING` identifier immediately after the keyword
-            // (anonymous `new class`, `new class() {}`, `new class extends Foo` do not).
             $next = self::findNextSignificantWithIndex($tokens, $i, $count);
             if ($next === null || $next[1]->id !== \T_STRING) {
                 continue;

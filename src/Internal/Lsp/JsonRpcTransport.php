@@ -43,7 +43,6 @@ final class JsonRpcTransport
             $headerBlock = substr($this->buffer, 0, $headerEnd);
             $contentLength = self::parseContentLength($headerBlock);
             if ($contentLength === null) {
-                // Discard malformed header block and continue scanning
                 $this->buffer = substr($this->buffer, $headerEnd + $sepLen);
 
                 continue;

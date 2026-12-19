@@ -347,7 +347,7 @@ final class TokenStream
                 break;
             }
 
-            $this->advance(); // consume `#[`
+            $this->advance();
             $depth = 1;
             while ($this->index < $this->count && $depth > 0) {
                 $curr = $this->advance();

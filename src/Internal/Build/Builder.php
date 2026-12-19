@@ -142,7 +142,6 @@ final class Builder
             return $removed;
         }
 
-        // Side-by-side mode: only remove `.php` files that have a paired `.tphp` source file
         $sourceFiles = self::findSourceFiles($projectRoot, null);
         foreach ($sourceFiles as $sourceFile) {
             $targetPhp = self::resolveOutputPath($sourceFile, null, $projectRoot);
@@ -218,7 +217,6 @@ final class Builder
                         return false;
                     }
 
-                    // 2-segment probe prunes only recursive subtree excludes (e.g. `vendor/**`), never shallow `dir/*.tphp`
                     if ($excludes !== [] && ! PathMatcher::isPathIncluded($normDir . '/__tphp_probe__/__tphp_probe__', ['**'], $excludes, '', $root)) {
                         return false;
                     }

@@ -143,7 +143,6 @@ final class ProxyServer
         $id = self::asId($msg['id'] ?? null);
 
         if ($method === null) {
-            // Client response to an upstream server->client request
             ($this->sendToUpstream)($msg);
 
             return;
@@ -276,7 +275,6 @@ final class ProxyServer
         $method = self::asString($msg['method'] ?? null);
         $id = self::asId($msg['id'] ?? null);
 
-        // Upstream notification
         if ($method !== null && $id === null) {
             if ($method === 'textDocument/publishDiagnostics') {
                 $this->handleUpstreamDiagnostics($msg);
@@ -289,7 +287,6 @@ final class ProxyServer
             return;
         }
 
-        // Upstream server->client request
         if ($method !== null && $id !== null) {
             if ($this->shouldSuppressUpstreamRefresh($method)) {
                 ($this->sendToUpstream)([
@@ -306,7 +303,6 @@ final class ProxyServer
             return;
         }
 
-        // Upstream response to a client->server request
         if ($id === null || ! isset($this->pendingRequests[$id])) {
             ($this->sendToClient)($msg);
 
@@ -495,7 +491,6 @@ final class ProxyServer
                         $proxy->handleUpstreamMessage($msg);
                     }
                 } elseif ($stream === $upStderr) {
-                    // Forward backend stderr safely to stderr (never corrupt stdout JSON-RPC)
                     @fwrite(\STDERR, $chunk);
                 }
             }
@@ -787,7 +782,6 @@ final class ProxyServer
         $doc = $this->documents[$realUri];
         $prep = CompletionEnricher::prepareForCompletion($doc['source'], $line, $char);
 
-        // Handle `import type { ... } from Source;` directly without querying upstream PHP parser
         $importComp = CompletionEnricher::importTypeCompletions(
             $doc['source'],
             $prep['cursorOffset'],
@@ -1017,7 +1011,6 @@ final class ProxyServer
 
         $realUri = $this->shadowToReal[$shadowUri] ?? null;
         if ($realUri === null || ! isset($this->documents[$realUri])) {
-            // Suppress diagnostics for non-open or shadow-only files
             return;
         }
 
@@ -1300,14 +1293,12 @@ final class ProxyServer
 
         $caps = self::asArray($resArr['capabilities'] ?? null) ?? [];
 
-        // Enforce Full text sync so our transpiler always has complete source cleanly
         $caps['textDocumentSync'] = [
             'openClose' => true,
-            'change' => 1, // Full
+            'change' => 1,
             'save' => ['includeText' => true],
         ];
 
-        // Add `<` as a completion trigger character for generics (`new Box<|`, `emptyBox<|`)
         $comp = self::asArray($caps['completionProvider'] ?? null) ?? [];
         $triggers = [];
         if (\is_array($comp['triggerCharacters'] ?? null)) {
@@ -1333,8 +1324,6 @@ final class ProxyServer
             ];
         }
 
-        // Disable formatting overrides (handled locally), code actions, rename, semantic tokens,
-        // and inlay hints (which visually resemble PHP 8 named args and flicker over full-doc sync)
         $caps['documentFormattingProvider'] = true;
         $caps['documentRangeFormattingProvider'] = true;
         unset($caps['documentOnTypeFormattingProvider']);
@@ -1608,13 +1597,11 @@ final class ProxyServer
             return $result;
         }
 
-        // Single Location (`{uri, range}`)
         $resultArr = self::asArray($result);
         if ($resultArr !== null && isset($resultArr['uri']) && \is_string($resultArr['uri'])) {
             return $this->mapLocation($resultArr);
         }
 
-        // List of Location or LocationLink
         $out = [];
         foreach ($result as $entry) {
             $entryArr = self::asArray($entry);
@@ -2050,7 +2037,6 @@ final class ProxyServer
             }
         }
 
-        // For CallHierarchyIncomingCall, `fromRanges` lives inside `from['uri']`
         if (isset($value['fromRanges']) && \is_array($value['fromRanges'])) {
             $fromMap = $activeMap;
             $fromArr = self::asArray($value['from'] ?? null);

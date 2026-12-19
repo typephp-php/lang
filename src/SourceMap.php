@@ -106,7 +106,6 @@ final class SourceMap
             }
 
             if ($seg['srcStart'] === $seg['srcEnd']) {
-                // Pure insertion at `srcStart`: original bytes at `srcStart` shift after the insertion
                 $delta += $seg['genEnd'] - $seg['genStart'];
 
                 continue;
