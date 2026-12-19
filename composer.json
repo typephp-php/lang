@@ -1,6 +1,7 @@
 {
     "name": "typephp/lang",
-    "description": "Typed PHP (.tphp) transpiler with runtime-first reified generics powered by TypePHP",
+    "description": "Typed PHP (.tphp) transpiler with runtime-first reified generics and enforce typing powered by TypePHP",
+    "license": "MIT",
     "require": {
         "php": "^8.2",
         "typephp/typephp": "*"
