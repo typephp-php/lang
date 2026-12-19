@@ -14,6 +14,7 @@ use TypePHP\Internal\Cli\CliFormatter;
 final class CommandRunner
 {
     private const KNOWN_COMMANDS = [
+        'config:init',
         'build',
         'clean',
         'fmt',
@@ -43,6 +44,10 @@ final class CommandRunner
         }
 
         $firstArg = $args[0];
+
+        if ($firstArg === 'config:init' || $firstArg === 'init') {
+            return (new ConfigInitCommand())->execute($args, $outputStream, $errorStream);
+        }
 
         if ($firstArg === 'build') {
             return (new BuildCommand())->execute($args, $outputStream, $errorStream);
@@ -92,6 +97,7 @@ final class CommandRunner
         fwrite($outputStream, "    vendor/bin/tphp <command> [options]\n");
         fwrite($outputStream, "    vendor/bin/tphp run <script.tphp>\n\n");
         fwrite($outputStream, '  ' . $c('COMMANDS', 'yellow') . "\n");
+        fwrite($outputStream, '    ' . $c('config:init', 'green') . "                  Create typephp.php or append 'lang' config section\n");
         fwrite($outputStream, '    ' . $c('build', 'green') . " [--out=dir] [--force]  Compile .tphp files to .php and run after_build hooks\n");
         fwrite($outputStream, '    ' . $c('clean', 'green') . " [--out=dir]            Remove generated .php build artifacts\n");
         fwrite($outputStream, '    ' . $c('fmt', 'green') . " [--check] [--tabs] [paths...]  Format .tphp files (PSR-12 + .tphp syntax)\n");

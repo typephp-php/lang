@@ -237,7 +237,7 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
             mkdir($projectDir . '/vendor/pkg', 0777, true);
 
             $parentPhp = $tmpDir . '/outside.php';
-            $rootPhp = $projectDir . '/tphp.php';
+            $rootPhp = $projectDir . '/typephp.php';
             $srcPhp = $projectDir . '/src/Handwritten.php';
             $vendorPhp = $projectDir . '/vendor/pkg/Lib.php';
 
@@ -409,6 +409,40 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
             expect(static fn () => Lang::setConfig([
                 'hooks' => ['after_build' => [123]],
             ]))->toThrow(InvalidArgumentException::class, 'Invalid after_build hook');
+        } finally {
+            removeBuildDirRecursive($tmpDir);
+        }
+    });
+
+    test('loads transpiler build configuration from the lang section of typephp.php and inherits top-level exclude', function () {
+        $tmpDir = createTempBuildDir();
+
+        try {
+            mkdir($tmpDir . '/src', 0777, true);
+            mkdir($tmpDir . '/storage', 0777, true);
+
+            file_put_contents($tmpDir . '/src/Box.tphp', "<?php\nnamespace App;\nclass Box<T> {}\n");
+            file_put_contents($tmpDir . '/storage/Ignored.tphp', "<?php\nnamespace App;\nclass Ignored {}\n");
+
+            file_put_contents($tmpDir . '/typephp.php', <<<'PHP'
+<?php
+
+return [
+    'exclude' => ['vendor/**', 'storage/**'],
+    'lang' => [
+        'paths' => ['src/**', 'storage/**'],
+        'out_dir' => 'dist',
+    ],
+];
+PHP);
+
+            Config::setProjectRoot($tmpDir);
+            $result = Builder::build();
+
+            expect($result['compiled'])->toBe(1)
+                ->and(is_file($tmpDir . '/dist/src/Box.php'))->toBeTrue()
+                ->and(is_file($tmpDir . '/dist/storage/Ignored.php'))->toBeFalse()
+            ;
         } finally {
             removeBuildDirRecursive($tmpDir);
         }

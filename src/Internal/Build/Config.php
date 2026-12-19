@@ -10,7 +10,7 @@ use TypePHP\Internal\Util\Config as TypePHPConfig;
 use TypePHP\Lang\Build\AfterBuildHook;
 
 /**
- * Loads and manages `tphp.php` configuration (`paths`, `exclude`, `out_dir`, `hooks.after_build`).
+ * Loads and manages the `'lang'` section of `typephp.php` (`paths`, `exclude`, `out_dir`, `hooks.after_build`).
  *
  * @phpstan-type AfterBuildHookEntry callable(list<string>, ?string): void|AfterBuildHook|class-string<AfterBuildHook>
  * @phpstan-type BuildConfig array{
@@ -29,11 +29,23 @@ final class Config
      */
     private static ?array $cached = null;
 
+    /**
+     * @var array<string, mixed>|null
+     */
+    private static ?array $manualOverrides = null;
+
+    /**
+     * @var array<string, mixed>|null
+     */
+    private static ?array $lastLoadedRootConfig = null;
+
     private static ?string $projectRootOverride = null;
 
     public static function reset(): void
     {
         self::$cached = null;
+        self::$manualOverrides = null;
+        self::$lastLoadedRootConfig = null;
         self::$projectRootOverride = null;
     }
 
@@ -43,6 +55,7 @@ final class Config
             ? rtrim(str_replace('\\', '/', $projectRoot), '/')
             : null;
         self::$cached = null;
+        self::$lastLoadedRootConfig = null;
     }
 
     public static function getProjectRoot(): string
@@ -55,22 +68,41 @@ final class Config
      */
     public static function get(): array
     {
-        if (self::$cached !== null) {
-            return self::$cached;
-        }
+        if (self::$projectRootOverride === null) {
+            $rootConfig = TypePHPConfig::get();
+            if (self::$cached !== null && self::$lastLoadedRootConfig === $rootConfig) {
+                return self::$cached;
+            }
+            self::$lastLoadedRootConfig = $rootConfig;
+        } else {
+            if (self::$cached !== null) {
+                return self::$cached;
+            }
 
-        $defaults = self::defaults();
-        $configFile = self::getProjectRoot() . '/tphp.php';
-        $userConfig = [];
-
-        if (is_file($configFile)) {
-            $loaded = require $configFile;
-            if (\is_array($loaded)) {
-                $userConfig = $loaded;
+            $rootConfig = [];
+            $configFile = self::$projectRootOverride . '/typephp.php';
+            if (is_file($configFile)) {
+                $loaded = require $configFile;
+                if (\is_array($loaded)) {
+                    $rootConfig = $loaded;
+                }
             }
         }
 
-        return self::$cached = self::normalize($defaults, $userConfig);
+        $base = self::defaults();
+
+        if (isset($rootConfig['exclude']) && \is_array($rootConfig['exclude'])) {
+            $base = self::normalize($base, ['exclude' => $rootConfig['exclude']]);
+        }
+
+        $langSection = \is_array($rootConfig['lang'] ?? null) ? $rootConfig['lang'] : [];
+        $resolved = self::normalize($base, $langSection);
+
+        if (self::$manualOverrides !== null) {
+            $resolved = self::normalize($resolved, self::$manualOverrides);
+        }
+
+        return self::$cached = $resolved;
     }
 
     /**
@@ -79,7 +111,30 @@ final class Config
     public static function set(array $overrides): void
     {
         $current = self::get();
+        self::$manualOverrides = self::$manualOverrides !== null
+            ? self::mergeOverrideArrays(self::$manualOverrides, $overrides)
+            : $overrides;
         self::$cached = self::normalize($current, $overrides);
+    }
+
+    /**
+     * @param array<string, mixed> $base
+     * @param array<string, mixed> $overrides
+     *
+     * @return array<string, mixed>
+     */
+    private static function mergeOverrideArrays(array $base, array $overrides): array
+    {
+        $merged = $base;
+        foreach ($overrides as $k => $v) {
+            if ($k === 'hooks' && \is_array($v) && isset($base['hooks']) && \is_array($base['hooks'])) {
+                $merged['hooks'] = [...$base['hooks'], ...$v];
+            } else {
+                $merged[$k] = $v;
+            }
+        }
+
+        return $merged;
     }
 
     /**
