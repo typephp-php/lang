@@ -366,7 +366,6 @@ TPHP;
             ->toThrow(TranspileError::class, 'Expected `,` or `>` in generic argument list')
         ;
 
-        // Compact PHP comparisons must remain untouched
         $comparisons = "<?php\n\$x = \$a<B && \$c>D;\n\$y = \$a<getItems([1, 2]);\nbar(\$a<int, \$b);\n\$z = \$a < string([1]);\n";
         expect(Transpiler::transpile($comparisons, 'src/Cmp.tphp'))->toContain('$x = $a<B && $c>D;')
             ->and(Transpiler::transpile($comparisons, 'src/Cmp.tphp'))->toContain('$y = $a<getItems([1, 2]);')

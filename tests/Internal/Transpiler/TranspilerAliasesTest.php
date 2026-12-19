@@ -148,22 +148,17 @@ TPHP;
         $php = Transpiler::transpile($tphp, 'src/FileScope.tphp');
 
         expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
-            // `foo()` gets transitive deps (`StringOrInt`, `UserRow`, `UserId`, `Pair`) and NOT `UnusedAlias`
             ->and($php)->toContain('function foo(array $row): mixed')
             ->and($php)->toContain('@phpstan-import-type StringOrInt from UserTypes')
             ->and($php)->toContain('@phpstan-type UserRow array{id: UserId, label: StringOrInt}')
             ->and($php)->toContain('@phpstan-type UserId positive-int')
             ->and($php)->toContain('@phpstan-type Pair<T, U = T> array{0: T, 1: U}')
             ->and($php)->not()->toContain('UnusedAlias')
-            // `untouched()` receives zero docblock bloat
             ->and($php)->toContain("\nfunction untouched(int \$x): int")
-            // `ModernService` hoists `UserId` + `StringOrInt` onto the class (not duplicated onto methods)
             ->and($php)->toContain('class ModernService')
             ->and($php)->toContain('/** @param UserId $id @return StringOrInt */ public function show(int $id): mixed')
-            // `ShadowService` uses its own `UserId = non-empty-string` (`string`) and does NOT hoist file-level `UserId = positive-int`
             ->and($php)->toContain('/** @phpstan-type UserId non-empty-string */ class ShadowService')
             ->and($php)->toContain('/** @param UserId $id @return UserId */ public function show(string $id): string')
-            // Top-level arrow function hoists its referenced file aliases
             ->and($php)->toContain('$cb = /** @param UserId $id @return StringOrInt @phpstan-import-type StringOrInt from UserTypes @phpstan-type UserId positive-int */ fn (int $id): mixed => $id;')
         ;
     });
@@ -310,7 +305,6 @@ TPHP;
             ->toThrow(TranspileError::class, "'\$this' cannot be used in a type alias outside a class or instance method scope")
         ;
 
-        // Valid literals, class constants, wildcard inside generics, and `$this` inside class/instance method
         $valid = <<<'TPHP'
 <?php
 

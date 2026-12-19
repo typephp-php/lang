@@ -87,7 +87,6 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
             /** @var resource $outStream */
             /** @var resource $errStream */
 
-            // 1. Initial build compiles Box.tphp -> Box.php and fires after_build hook
             $exitCode = CommandRunner::run(['build'], $outStream, $errStream);
             expect($exitCode)->toBe(0)
                 ->and(is_file($pairedPhpFile))->toBeTrue()
@@ -97,20 +96,17 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
                 ->and($hookCalls[0]['out_dir'])->toBeNull()
             ;
 
-            // 2. Second build without changes skips compilation (incremental mtime check)
             $secondResult = Builder::build();
             expect($secondResult['compiled'])->toBe(0)
                 ->and($secondResult['skipped'])->toBe(1)
                 ->and($hookCalls)->toHaveCount(2)
             ;
 
-            // 3. Forced build (`--force`) recompiles even when mtime is unchanged
             $forcedCode = CommandRunner::run(['build', '--force'], $outStream, $errStream);
             expect($forcedCode)->toBe(0)
                 ->and($hookCalls)->toHaveCount(3)
             ;
 
-            // 4. Clean removes generated Box.php but leaves Handwritten.php untouched
             $cleanCode = CommandRunner::run(['clean'], $outStream, $errStream);
             expect($cleanCode)->toBe(0)
                 ->and(is_file($pairedPhpFile))->toBeFalse()
@@ -207,21 +203,18 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
 
             Config::setProjectRoot($tmpDir);
 
-            // 1. Missing path prefix (`missing/**`) must NOT fall back to walking project root or vendor/
             Lang::setConfig([
                 'paths' => ['missing/**'],
                 'exclude' => ['vendor/**'],
             ]);
             expect(Builder::findSourceFiles())->toBe([]);
 
-            // 2. Wildcard root pattern (`**/*.tphp`) must prune excluded `vendor/**` before opening it
             Lang::setConfig([
                 'paths' => ['**/*.tphp'],
                 'exclude' => ['vendor/**'],
             ]);
             expect(Builder::findSourceFiles())->toBe([$tmpDir . '/src/App.tphp']);
 
-            // 3. Partial-name wildcard prefix (`src/Ap*.tphp`) still resolves parent dir `src/`
             Lang::setConfig([
                 'paths' => ['src/Ap*.tphp'],
                 'exclude' => ['vendor/**'],

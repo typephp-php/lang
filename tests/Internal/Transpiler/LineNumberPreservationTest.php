@@ -5,9 +5,6 @@ declare(strict_types=1);
 use TypePHP\Internal\Io\StreamWrapper;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 
-/**
- * Finds the 1-based line number of the first line containing `$needle`.
- */
 function findLineContaining(string $code, string $needle): int
 {
     foreach (explode("\n", $code) as $idx => $line) {

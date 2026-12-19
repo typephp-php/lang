@@ -46,7 +46,7 @@ function edgeRemoveDirRecursive(string $dir): void
 function edgeParseType(string $typeSource): TypeExpression
 {
     $stream = TokenStream::fromSource('<?php ' . $typeSource, 'edge.tphp');
-    $stream->advance(); // <?php
+    $stream->advance();
 
     $expr = TypeParser::parse($stream);
     expect($expr)->not()->toBeNull();
@@ -61,7 +61,6 @@ describe('Transpiler & SourceMap Edge Cases (TDD)', function () {
         HierarchySymbolScanner::reset();
     });
 
-    // Edge Case #1a: Cross-file static generic property invariance
     test('erases static property overrides across files when ancestor declares a generic/mixed static property', function () {
         $tmpDir = edgeCreateTempDir('tphp-edge-static');
         $ns = 'TphpEdgeStatic_' . bin2hex(random_bytes(3));
@@ -102,7 +101,6 @@ TPHP;
         }
     });
 
-    // Edge Case #1b: Untyped parent property (PHP forbids ANY native type on overriding child property, even mixed)
     test('strips native property type when overriding an untyped ancestor property (same-file and cross-file)', function () {
         $sameFile = <<<'TPHP'
 <?php
@@ -167,7 +165,6 @@ TPHP;
         }
     });
 
-    // Edge Case #2: Arrow callable return-type union/intersection precedence
     test('binds arrow callable return types across unions and intersections while preserving explicit outer unions', function () {
         $unionRet = edgeParseType('(int) => string|null');
         $intersectRet = edgeParseType('(int) => Countable&ArrayAccess');
@@ -191,7 +188,6 @@ TPHP;
         ;
     });
 
-    // Edge Case #3: Typed locals in braceless control-structure bodies
     test('transpiles typed locals inside braceless if/elseif/else/while/for/foreach statements', function () {
         $tphp = <<<'TPHP'
 <?php
@@ -228,7 +224,6 @@ TPHP;
         ;
     });
 
-    // Edge Case #4: PHP cast-assignment expressions must not be mistaken for typed locals
     test('leaves PHP cast-assignment expressions untouched while preserving real parenthesized typed locals', function () {
         $tphp = <<<'TPHP'
 <?php
@@ -261,7 +256,6 @@ TPHP;
         ;
     });
 
-    // Edge Case #6: Same-file forward-declared parent classes and interfaces
     test('resolves method parameter contravariance and property invariance when parent is declared later in the same file', function () {
         $tphp = <<<'TPHP'
 <?php
@@ -314,15 +308,7 @@ TPHP;
         ;
     });
 
-    // Edge Case #7: SourceMap UTF-16 LSP position encoding alongside default UTF-8 byte columns
     test('maps multi-byte UTF-8 and surrogate-pair characters accurately in UTF-16 LSP mode', function () {
-        // Line 2 has: `// café 🚀 ` before `function`
-        //   `// caf` = 6 bytes / 6 UTF-16 units
-        //   `é`      = 2 bytes / 1 UTF-16 unit
-        //   ` `      = 1 byte  / 1 UTF-16 unit
-        //   `🚀`     = 4 bytes / 2 UTF-16 units (surrogate pair)
-        //   ` `      = 1 byte  / 1 UTF-16 unit
-        //   Total before `/*` or `positive-int`: 14 bytes, 11 UTF-16 units
         $tphp = "<?php\n\n/* café 🚀 */ function id<T>(T \$x): T\n{\n    return \$x;\n}\n";
 
         $result = Lang::transpileWithMap($tphp, 'src/Unicode.tphp');
@@ -337,12 +323,10 @@ TPHP;
         $srcVarUtf16Col = \strlen((string) mb_convert_encoding(substr($tphpLines[2], 0, $srcVarByteCol), 'UTF-16LE', 'UTF-8')) / 2;
         $genVarUtf16Col = \strlen((string) mb_convert_encoding(substr($phpLines[2], 0, $genVarByteCol), 'UTF-16LE', 'UTF-8')) / 2;
 
-        // Default byte-column mode stays backwards-compatible
         expect($map->toGeneratedPosition(2, $srcVarByteCol))->toBe(['line' => 2, 'column' => $genVarByteCol])
             ->and($map->toSourcePosition(2, $genVarByteCol))->toBe(['line' => 2, 'column' => $srcVarByteCol])
         ;
 
-        // UTF-16 LSP mode translates surrogate pairs and BMP multibyte chars accurately
         expect($map->toGeneratedPosition(2, (int) $srcVarUtf16Col, utf16: true))
             ->toBe(['line' => 2, 'column' => (int) $genVarUtf16Col])
             ->and($map->toSourcePosition(2, (int) $genVarUtf16Col, utf16: true))
@@ -350,7 +334,6 @@ TPHP;
         ;
     });
 
-    // Edge Case #8: Multi-property declarations with defaults (untyped & mixed/template)
     test('handles multi-property declarations with initializers across untyped and generic mixed overrides', function () {
         $sameFile = <<<'TPHP'
 <?php
@@ -394,7 +377,6 @@ TPHP;
             ->and($php)->toContain('/** @var int */ public mixed $d = 4;')
         ;
 
-        // Also verify forward-declared multi-property parent
         $forwardFile = <<<'TPHP'
 <?php
 

@@ -83,7 +83,6 @@ describe('CLI `tphp fmt` Command', function () {
             /** @var resource $out */
             /** @var resource $err */
 
-            // 1. `--check` fails with exit code 1 and leaves dirty file untouched
             $checkCode = CommandRunner::run(['fmt', '--check'], $out, $err);
             rewind($out);
             $checkOut = (string) stream_get_contents($out);
@@ -94,7 +93,6 @@ describe('CLI `tphp fmt` Command', function () {
                 ->and((string) file_get_contents($vendorFile))->toBe($vendorSource)
             ;
 
-            // 2. `fmt` formats dirty file, leaves vendor untouched, and does not rewrite clean file (mtime unchanged)
             $out2 = fopen('php://memory', 'r+');
             $err2 = fopen('php://memory', 'r+');
             /** @var resource $out2 */
@@ -110,7 +108,6 @@ describe('CLI `tphp fmt` Command', function () {
                 ->and((string) file_get_contents($vendorFile))->toBe($vendorSource)
             ;
 
-            // 3. Repeat `--check` now passes with exit code 0
             $out3 = fopen('php://memory', 'r+');
             $err3 = fopen('php://memory', 'r+');
             /** @var resource $out3 */
@@ -149,29 +146,24 @@ describe('CLI `tphp fmt` Command', function () {
             /** @var resource $out */
             /** @var resource $err */
 
-            // --tab-size=2 on single file
             expect(CommandRunner::run(['fmt', '--tab-size=2', $twoSpaceFile], $out, $err))->toBe(0)
                 ->and((string) file_get_contents($twoSpaceFile))->toContain('  public int $n = 1;')
             ;
 
-            // --tabs on directory
             expect(CommandRunner::run(['fmt', '--tabs', $tmpDir . '/sub'], $out, $err))->toBe(0)
                 ->and((string) file_get_contents($tabsFile))->toContain("\tpublic int \$n = 1;")
             ;
 
-            // Broken file is left untouched and returns 0
             expect(CommandRunner::run(['fmt', $brokenFile], $out, $err))->toBe(0)
                 ->and((string) file_get_contents($brokenFile))->toBe("<?php\n\$b = new Box<int\n")
             ;
 
-            // Missing path, non-.tphp file, and unknown flag return exit code 1
             expect(CommandRunner::run(['fmt', $tmpDir . '/Missing.tphp'], $out, $err))->toBe(1)
                 ->and(CommandRunner::run(['fmt', $phpFile], $out, $err))->toBe(1)
                 ->and(CommandRunner::run(['fmt', '--unknown'], $out, $err))->toBe(1)
                 ->and(CommandRunner::run(['fmt', '--tab-size=abc', $twoSpaceFile], $out, $err))->toBe(1)
             ;
 
-            // Help output lists `fmt`
             $helpOut = fopen('php://memory', 'r+');
             /** @var resource $helpOut */
             CommandRunner::printHelp($helpOut);

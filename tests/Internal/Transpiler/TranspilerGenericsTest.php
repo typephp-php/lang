@@ -645,7 +645,6 @@ TPHP;
         $php = Transpiler::transpile($sameFile, 'src/NsTest.tphp');
         expect(substr_count($php, '/** @param User $other */ public function compareTo(mixed $other): int'))->toBe(2);
 
-        // Also verify HierarchySymbolScanner scanning an external file containing `namespace \helper()` and `$x->namespace`
         $tmpDir = sys_get_temp_dir() . '/tphp-ns-scan-' . bin2hex(random_bytes(4));
         mkdir($tmpDir, 0777, true);
         $ns = 'TphpExtNs_' . bin2hex(random_bytes(3));

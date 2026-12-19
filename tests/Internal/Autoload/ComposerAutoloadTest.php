@@ -157,7 +157,6 @@ TPHP;
                 ->and(TphpAutoloader::findFile('Legacy\\SecondClass'))->toBeNull()
             ;
 
-            // Modify file with newer mtime and verify cache invalidates
             file_put_contents($legacyFile, "<?php\nnamespace Legacy;\nclass FirstClass<T> {}\nclass SecondClass {}\n");
             @touch($legacyFile, time() + 5);
 
@@ -180,7 +179,6 @@ TPHP;
                 ],
             ]));
 
-            // Initially 0-class .tphp file + empty nested subdirectory
             $emptyFile = $tmpDir . '/legacy/EmptyInitially.tphp';
             file_put_contents($emptyFile, "<?php\n// placeholder\n");
 
@@ -189,11 +187,9 @@ TPHP;
                 ->and(TphpAutoloader::findFile('Legacy\\Nested\\DeepClass'))->toBeNull()
             ;
 
-            // 1. Add a class to the previously 0-class file without touching legacy/ mtime
             file_put_contents($emptyFile, "<?php\nnamespace Legacy;\nclass AppearedLater {}\n");
             @touch($emptyFile, time() + 5);
 
-            // 2. Add a brand new .tphp file inside the existing nested subdirectory without touching legacy/ mtime
             $deepFile = $subDir . '/DeepClass.tphp';
             file_put_contents($deepFile, "<?php\nnamespace Legacy\\Nested;\nclass DeepClass {}\n");
             @touch($subDir, time() + 5);

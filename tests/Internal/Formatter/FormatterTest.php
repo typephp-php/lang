@@ -58,7 +58,6 @@ TPHP;
         $formatted = Formatter::format($dirty, 'src/Box.tphp');
 
         expect($formatted)->toBe($expected)
-            // Strictly idempotent
             ->and(Formatter::format($formatted, 'src/Box.tphp'))->toBe($formatted)
         ;
     });
@@ -109,15 +108,12 @@ TPHP;
         $twoSpaces = Formatter::format($src, 'src/A.tphp', tabSize: 2, insertSpaces: true);
         expect($twoSpaces)->toContain('  public function f(): int');
 
-        // Unclosed generic -> must return source unchanged (never mangle broken code)
         $brokenGeneric = "<?php\n\$b = new Box<int\n";
         expect(Formatter::format($brokenGeneric, 'src/Broken.tphp'))->toBe($brokenGeneric);
 
-        // Unbalanced brace -> must return source unchanged
         $brokenBrace = "<?php\nclass A {\npublic function f() {\n}\n";
         expect(Formatter::format($brokenBrace, 'src/Unbalanced.tphp'))->toBe($brokenBrace);
 
-        // Mixed HTML template -> must return source unchanged
         $html = "<div>\n  <?php echo 1; ?>\n</div>\n";
         expect(Formatter::format($html, 'src/View.tphp'))->toBe($html);
     });
@@ -130,7 +126,6 @@ TPHP;
             ->and($fullEdits[0]['newText'])->toContain('$a = 1;')
         ;
 
-        // Format only line 3 (`$b=2;`) — `$a=1;` and `$c=3;` remain untouched
         $rangeEdits = Formatter::formatRangeToEdits($src, 3, 3, 'src/Edits.tphp');
         expect($rangeEdits)->toHaveCount(1)
             ->and($rangeEdits[0]['range']['start']['line'])->toBe(3)
@@ -138,7 +133,6 @@ TPHP;
             ->and($rangeEdits[0]['newText'])->toBe('$b = 2;')
         ;
 
-        // Already formatted -> empty edits array
         $clean = "<?php\n\n\$a = 1;\n";
         expect(Formatter::formatToEdits($clean, 'src/Clean.tphp'))->toBe([]);
     });

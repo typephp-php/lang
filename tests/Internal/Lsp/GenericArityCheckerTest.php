@@ -309,7 +309,6 @@ TPHP;
 
             $warnings = GenericArityChecker::check($callerTphp, $callerPath, $tmpDir);
 
-            // ONLY the 3 genuine errors inside `bad()` must be reported (zero false positives in `ok()`)
             expect($warnings)->toHaveCount(3)
                 ->and($warnings[0]['message'])->toContain('NonGenericPhp')
                 ->and($warnings[0]['range']['start']['line'])->toBe(39)

@@ -53,7 +53,6 @@ function shimTestRestoreEnv(array $backup): void
 }
 
 describe('ShimInstaller: Idempotency & No Side Effects (TDD)', function () {
-    // Edge Case #8a: Idempotent writes, no shell rc mutation, no vendor/bin deletion
     test('install() is idempotent and does not mutate shell rc files or delete vendor/bin/tphp', function () {
         $tmpDir = shimTestCreateDir();
         $fakeHome = $tmpDir . '/home';
@@ -80,7 +79,6 @@ describe('ShimInstaller: Idempotency & No Side Effects (TDD)', function () {
             file_put_contents($bashrc, "# original bashrc\n");
             file_put_contents($zshrc, "# original zshrc\n");
 
-            // PATH has $fakeUserBin (not .local/bin) so old code would try to edit .bashrc/.zshrc
             putenv('HOME=' . $fakeHome);
             putenv('USERPROFILE=' . $fakeHome);
             putenv('APPDATA=' . $fakeHome . '/AppData/Roaming');
@@ -88,20 +86,16 @@ describe('ShimInstaller: Idempotency & No Side Effects (TDD)', function () {
             putenv('TPHP_NO_SHIM=0');
             putenv('CI=0');
 
-            // 1. First install writes the shim cleanly
             $firstInstalled = ShimInstaller::install($fakeBin);
             $shimPath = $fakeUserBin . '/tphp';
 
             expect($firstInstalled)->toContain($shimPath)
                 ->and(is_file($shimPath))->toBeTrue()
-                // Must NOT delete vendor/bin/tphp
                 ->and(is_file($fakeVendorBin))->toBeTrue()
-                // Must NOT mutate user shell startup files
                 ->and((string) file_get_contents($bashrc))->toBe("# original bashrc\n")
                 ->and((string) file_get_contents($zshrc))->toBe("# original zshrc\n")
             ;
 
-            // 2. Second install is strictly idempotent (must not rewrite identical shim or bump mtime)
             $pastTime = time() - 120;
             touch($shimPath, $pastTime);
             clearstatcache(true, $shimPath);
@@ -120,7 +114,6 @@ describe('ShimInstaller: Idempotency & No Side Effects (TDD)', function () {
         }
     });
 
-    // Edge Case #8b: Runtime bootstrap.php must not install shims as a side effect
     test('requiring vendor/autoload.php during normal CLI execution has zero shim installation side effects', function () {
         $tmpDir = shimTestCreateDir();
         $fakeHome = $tmpDir . '/home';

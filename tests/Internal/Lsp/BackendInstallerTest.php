@@ -136,7 +136,6 @@ describe('BackendInstaller & Auto-Download Discovery', function () {
                 return copy($fixtureArchive, $destPath);
             };
 
-            // 1. First install downloads and extracts atomically
             $installed = BackendInstaller::install(
                 targetDir: $binDir,
                 version: 'v1.1.0',
@@ -152,7 +151,6 @@ describe('BackendInstaller & Auto-Download Discovery', function () {
                 ->and($capturedUrl)->toBe('https://github.com/PHPantom-dev/phpantom_lsp/releases/download/v1.1.0/phpantom_lsp-x86_64-unknown-linux-gnu.tar.gz')
             ;
 
-            // 2. Second install is strictly idempotent (zero re-downloads)
             $second = BackendInstaller::install(
                 targetDir: $binDir,
                 version: 'v1.1.0',
@@ -165,7 +163,6 @@ describe('BackendInstaller & Auto-Download Discovery', function () {
                 ->and($downloadCalls)->toBe(1)
             ;
 
-            // 3. BackendLocator discovers the installed binary via XDG_CACHE_HOME
             putenv('TPHP_LSP_BACKEND');
             putenv('PATH=/nonexistent');
             putenv('HOME=' . $tmpDir . '/empty-home');
@@ -173,7 +170,6 @@ describe('BackendInstaller & Auto-Download Discovery', function () {
 
             expect(BackendLocator::resolve())->toBe([$binDir . '/phpantom_lsp']);
 
-            // 4. Opt-out via TPHP_NO_AUTO_DOWNLOAD=1 skips installation completely
             putenv('TPHP_NO_AUTO_DOWNLOAD=1');
             $optOutResult = BackendInstaller::install(
                 targetDir: $tmpDir . '/never-created',

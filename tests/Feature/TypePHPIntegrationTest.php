@@ -46,28 +46,23 @@ describe('TypePHP Runtime Integration (.tphp <-> .php)', function () use ($fixtu
     });
 
     test('enforces reified generics, covariance, call-site binds, refinements, shapes, out params, and .php <-> .tphp interop', function () use ($fixturesDir) {
-        // Reified generic creation + TypePHP::getGenericType()
         $dogBox = Runner::makeDogBox();
         expect(TypePHP::getGenericType($dogBox))->toBe(Dog::class);
 
-        // Covariance: Box<Dog> accepted as Box<Animal> + call-site map<non-empty-string>()
         expect(Runner::acceptAnimalBox($dogBox))->toBe('Rex');
 
-        // Reified generic mismatch: Box<Cat> rejected where Box<Dog> is expected
         $catBox = new Box(new Cat('Mittens'));
         expect(TypePHP::getGenericType($catBox))->toBe(Cat::class);
         expect(static fn () => Runner::acceptDogBox($catBox))
             ->toThrow(TypePHPTypeError::class)
         ;
 
-        // Shapes + out parameter + typed local
         $id = null;
         $res = Runner::parsePositive('42', $id);
         expect($res)->toBe(['id' => 42, 'raw' => '42'])
             ->and($id)->toBe(42)
         ;
 
-        // Runtime TypeError line number points to exact .tphp line (line 26: `positive-int $parsed = (int) $raw;`)
         try {
             $badId = null;
             Runner::parsePositive('-5', $badId);
@@ -82,18 +77,15 @@ describe('TypePHP Runtime Integration (.tphp <-> .php)', function () use ($fixtu
     test('enforces typestate transitions (mutates) and cross-file import type between .tphp files', function () {
         $session = new Session();
 
-        // Initially defaults to 'guest' -> rejected by requireAuth(Session<'auth'>)
         expect(static fn () => Session::requireAuth($session))
             ->toThrow(TypePHPTypeError::class)
         ;
 
-        // After `login()` (`mutates <'auth'>`), runtime generic state transitions to `'auth'`
         $session->login();
         expect(TypePHP::getGenericType($session))->toBe("'auth'")
             ->and(Session::requireAuth($session))->toBe('authorized')
         ;
 
-        // Cross-file `import type` (UserTypes.tphp was NOT loaded before UserService.tphp)
         expect(UserService::build(7, 'Ada'))->toBe(['id' => 7, 'name' => 'Ada']);
         expect(static fn () => UserService::build(0, 'Ada'))
             ->toThrow(TypePHPTypeError::class)
@@ -106,7 +98,6 @@ describe('TypePHP Runtime Integration (.tphp <-> .php)', function () use ($fixtu
         expect(doublePositive(5))->toBe(10);
         expect(static fn () => doublePositive(-1))->toThrow(TypePHPTypeError::class);
 
-        // Disable TypePHP (Phase 2 off): .tphp must STILL transpile (Phase 1) and enforce native PHP types only
         TypePHP::setConfig([
             'enabled' => false,
             'include' => [$fixturesDir . '/**'],
@@ -116,9 +107,7 @@ describe('TypePHP Runtime Integration (.tphp <-> .php)', function () use ($fixtu
 
         require_once $fixturesDir . '/Standalone/disabled_helper.tphp';
 
-        // Phase 2 refinement (`positive-int`) is skipped when disabled
         expect(acceptPositive(-5))->toBe(-5);
-        // Native PHP `int` + `strict_types=1` from Phase 1 is STILL enforced by Zend Engine
         expect(static fn () => acceptPositive('not-an-int'))->toThrow(TypeError::class);
     });
 

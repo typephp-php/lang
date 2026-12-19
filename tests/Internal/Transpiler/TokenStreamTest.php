@@ -10,7 +10,6 @@ describe('TokenStream', function () {
         $source = '<?php Box<List<int>>';
         $stream = TokenStream::fromSource($source, 'box.tphp');
 
-        // Advance to `>>`
         while (! $stream->eof() && ! $stream->isClosingAngle()) {
             $stream->advance();
         }
@@ -35,14 +34,12 @@ describe('TokenStream', function () {
             ->and($stream->eof())->toBeTrue()
         ;
 
-        // Rollback to between the two `>` characters
         $stream->rollback($between);
         expect($stream->eof())->toBeFalse()
             ->and($stream->current()?->text)->toBe('>')
             ->and($stream->current()?->pos)->toBe(19)
         ;
 
-        // Rollback before `>>`
         $stream->rollback($beforeBoth);
         expect($stream->current()?->id)->toBe(\T_SR)
             ->and($stream->current()?->pos)->toBe(18)
@@ -74,16 +71,15 @@ describe('TokenStream', function () {
     test('distinguishes rawPeek adjacency from peekSignificant trivia skipping', function () {
         $stream = TokenStream::fromSource('<?php foo<int>() + bar < int');
 
-        $stream->advance(); // <?php
+        $stream->advance();
         expect($stream->current()?->text)->toBe('foo');
-        $stream->advance(); // foo
+        $stream->advance();
         expect($stream->rawPeek()?->text)->toBe('<');
 
-        // Advance to `bar`
         while (! $stream->eof() && $stream->current()?->text !== 'bar') {
             $stream->advance();
         }
-        $stream->advance(); // bar
+        $stream->advance();
 
         expect($stream->rawPeek()?->id)->toBe(\T_WHITESPACE)
             ->and($stream->peekSignificant()?->text)->toBe('<')
@@ -94,7 +90,7 @@ describe('TokenStream', function () {
         $source = '<?php { $s = "hello {$user->name}"; $x = 1; } $after = true;';
         $stream = TokenStream::fromSource($source);
 
-        $stream->advance(); // <?php
+        $stream->advance();
         expect($stream->skipBalanced('{', '}'))->toBeTrue();
 
         $stream->skipTrivia();
@@ -126,7 +122,7 @@ PHP;
 
     test('recognizes PHP keyword tokens as identifier-like for types and shape keys', function () {
         $stream = TokenStream::fromSource('<?php list array class default callable positive-int');
-        $stream->advance(); // <?php
+        $stream->advance();
 
         $words = [];
         while (! $stream->eof()) {

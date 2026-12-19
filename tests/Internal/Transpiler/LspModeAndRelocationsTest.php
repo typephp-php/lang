@@ -29,11 +29,9 @@ class Box<covariant T of Animal = Dog> extends BaseBox<T>
 }
 TPHP;
 
-        // Default mode (lspMode: false) stays 1-to-1 line-preserving
         $runtimeRes = Lang::transpileWithMap($tphp, 'src/Box.tphp');
         expect(substr_count($runtimeRes->code, "\n"))->toBe(substr_count($tphp, "\n"));
 
-        // LSP mode expands multi-tag docblocks onto separate `* @tag` lines for PHPantom/LSP parsing
         $lspRes = Lang::transpileWithMap($tphp, 'src/Box.tphp', tolerant: true, lspMode: true);
 
         expect($lspRes->hasErrors())->toBeFalse()
@@ -49,7 +47,6 @@ TPHP;
             )
         ;
 
-        // SourceMap accurately maps untouched code AFTER expanded multi-line docblocks across shifted line numbers
         $srcReturnOffset = (int) strpos($tphp, 'return [];');
         $genReturnOffset = (int) strpos($lspRes->code, 'return [];');
 
@@ -57,7 +54,6 @@ TPHP;
             ->and($lspRes->sourceMap->toSourceOffset($genReturnOffset))->toBe($srcReturnOffset)
         ;
 
-        // Verify LSP (line, column) translation crosses the expanded lines accurately
         $srcLines = explode("\n", $tphp);
         $genLines = explode("\n", $lspRes->code);
         $srcRetLine = (int) array_search('        return [];', $srcLines, true);
@@ -94,14 +90,12 @@ TPHP;
 
         expect($map->relocations())->not()->toBeEmpty();
 
-        // 1. Upper bound `Animal` in `<covariant T of Animal = Dog>`
         $srcAnimal = (int) strpos($tphp, 'Animal');
         $genAnimal = (int) strpos($res->code, 'Animal');
         expect($map->toGeneratedOffset($srcAnimal))->toBe($genAnimal)
             ->and($map->toSourceOffset($genAnimal))->toBe($srcAnimal)
         ;
 
-        // 2. Default type `Dog` in `= Dog>` (including cursor right at end of `Dog|` before `>`)
         $srcDefaultDog = (int) strpos($tphp, '= Dog') + 2;
         $genDefaultDog = (int) strpos($res->code, '= Dog') + 2;
         expect($map->toGeneratedOffset($srcDefaultDog))->toBe($genDefaultDog)
@@ -110,35 +104,30 @@ TPHP;
             ->and($map->toSourceOffset($genDefaultDog + 3))->toBe($srcDefaultDog + 3)
         ;
 
-        // 3. `T` inside `extends BaseBox<T>`
         $srcExtendsT = (int) strpos($tphp, 'BaseBox<T>') + 8;
         $genExtendsT = (int) strpos($res->code, '@extends BaseBox<T>') + 17;
         expect($map->toGeneratedOffset($srcExtendsT))->toBe($genExtendsT)
             ->and($map->toSourceOffset($genExtendsT))->toBe($srcExtendsT)
         ;
 
-        // 4. `Dog` inside hoisted `type UserRow = array{id: positive-int, owner: Dog};`
         $srcAliasDog = (int) strpos($tphp, 'owner: Dog') + 7;
         $genAliasDog = (int) strpos($res->code, 'owner: Dog') + 7;
         expect($map->toGeneratedOffset($srcAliasDog))->toBe($genAliasDog)
             ->and($map->toSourceOffset($genAliasDog))->toBe($srcAliasDog)
         ;
 
-        // 5. `VendorService` inside hoisted `import type RemoteCfg from VendorService;`
         $srcImportVendor = (int) strpos($tphp, 'VendorService');
         $genImportVendor = (int) strpos($res->code, 'VendorService');
         expect($map->toGeneratedOffset($srcImportVendor))->toBe($genImportVendor)
             ->and($map->toSourceOffset($genImportVendor))->toBe($srcImportVendor)
         ;
 
-        // 6. `Dog` inside `public list<Dog> $dogs = [];`
         $srcPropDog = (int) strpos($tphp, 'list<Dog>') + 5;
         $genPropDog = (int) strpos($res->code, '@var list<Dog>') + 10;
         expect($map->toGeneratedOffset($srcPropDog))->toBe($genPropDog)
             ->and($map->toSourceOffset($genPropDog))->toBe($srcPropDog)
         ;
 
-        // 7. `Dog` inside `: Box<Dog>` return type
         $srcRetDog = (int) strpos($tphp, ': Box<Dog>') + 6;
         $genRetDog = (int) strpos($res->code, '@return Box<Dog>') + 12;
         expect($map->toGeneratedOffset($srcRetDog))->toBe($genRetDog)
@@ -161,7 +150,6 @@ TPHP;
         $res = Lang::transpileWithMap($tphp, 'src/ExprReloc.tphp', tolerant: true, lspMode: true);
         $map = $res->sourceMap;
 
-        // `Box` in `new Box<Dog>` stays on `new Box(` in generated code, while `Dog` relocates into `@var Box<Dog>`
         $srcNewBox = (int) strpos($tphp, 'new Box<Dog>') + 4;
         $genNewBox = (int) strpos($res->code, 'new Box(') + 4;
         expect($map->toGeneratedOffset($srcNewBox))->toBe($genNewBox);
@@ -170,11 +158,9 @@ TPHP;
         $genNewDog = (int) strpos($res->code, '@var Box<Dog> $a') + 9;
         expect($map->toGeneratedOffset($srcNewDog))->toBe($genNewDog)
             ->and($map->toSourceOffset($genNewDog))->toBe($srcNewDog)
-            // Simulated LSP TextEdit end right after `Dog` maps cleanly back to end of `Dog` in `new Box<Dog>`
             ->and($map->toSourceOffset($genNewDog + 3))->toBe($srcNewDog + 3)
         ;
 
-        // `Dog` in `emptyBox<Dog>()` relocates into `@template-bind <Dog>`, while `(` stays on `emptyBox()`
         $srcCallDog = (int) strpos($tphp, 'emptyBox<Dog>()') + 9;
         $genCallDog = (int) strpos($res->code, '@template-bind <Dog>') + 16;
         $srcCallParen = (int) strpos($tphp, 'emptyBox<Dog>()') + 13;
@@ -185,7 +171,6 @@ TPHP;
             ->and($map->toGeneratedOffset($srcCallParen))->toBe($genCallParen)
         ;
 
-        // `string` in `$box->map<string>(...)` relocates into `@template-bind <string>`
         $srcMapStr = (int) strpos($tphp, 'map<string>') + 4;
         $genMapStr = (int) strpos($res->code, '@template-bind <string>') + 16;
 

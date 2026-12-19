@@ -45,7 +45,6 @@ describe('ComposerAutoloadMap: Classmap AOT Shadowing (TDD)', function () {
         Lang::reset();
     });
 
-    // Edge Case #5: Side-by-side .php must take precedence over classmap .tphp just like PSR-4
     test('prefers side-by-side compiled .php file over classmap .tphp entry', function () {
         $tmpDir = classmapShadowCreateDir();
 

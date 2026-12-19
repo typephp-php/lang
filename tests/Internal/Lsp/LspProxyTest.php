@@ -100,7 +100,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
     });
 
     test('CompletionEnricher virtually closes unclosed generics and detects type positions', function () {
-        // 1. Mid-typing `new Box<Do|` -> closes to `new Box<Do>`
         $src1 = "<?php\n\n\$b = new Box<Do\n";
         $prep1 = CompletionEnricher::prepareForCompletion($src1, 2, 15);
         expect($prep1['source'])->toBe("<?php\n\n\$b = new Box<Do>\n")
@@ -108,7 +107,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
             ->and($prep1['inTypePosition'])->toBeTrue()
         ;
 
-        // 2. Empty generic slot `new Box<|()` -> inserts `mixed>` so TypeParser doesn't reject `<>`
         $src2 = "<?php\n\n\$b = new Box<();\n";
         $prep2 = CompletionEnricher::prepareForCompletion($src2, 2, 13);
         expect($prep2['source'])->toBe("<?php\n\n\$b = new Box<mixed>();\n")
@@ -116,7 +114,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
             ->and($prep2['inTypePosition'])->toBeTrue()
         ;
 
-        // 3. Already closed `new Box<Do|>()` -> no virtual insertion needed
         $src3 = "<?php\n\n\$b = new Box<Do>();\n";
         $prep3 = CompletionEnricher::prepareForCompletion($src3, 2, 15);
         expect($prep3['source'])->toBe($src3)
@@ -124,7 +121,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
             ->and($prep3['inTypePosition'])->toBeTrue()
         ;
 
-        // 4. Built-in type keyword filtering
         $posItems = CompletionEnricher::builtinTypeCompletionItems('pos');
         $labels = array_column($posItems, 'label');
         expect($labels)->toContain('positive-int')
@@ -140,7 +136,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
         $genReturnLine = (int) array_search('    return $x', explode("\n", $res->code), true);
 
         $upstream = [
-            // Pure PHP syntax error (MUST pass through and map back to line 4 in .tphp)
             [
                 'range' => [
                     'start' => ['line' => $genReturnLine, 'character' => 13],
@@ -150,7 +145,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 'code' => 'syntax_error',
                 'message' => 'Expected `;`',
             ],
-            // Upstream type-inference warning/error (MUST be dropped to avoid false positives!)
             [
                 'range' => [
                     'start' => ['line' => $genReturnLine, 'character' => 11],
@@ -160,7 +154,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 'code' => 'argument_type_mismatch',
                 'message' => 'Expected Dog, got mixed',
             ],
-            // Upstream unused import warning (MUST be dropped)
             [
                 'range' => [
                     'start' => ['line' => 0, 'character' => 0],
@@ -170,7 +163,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 'code' => 'unused_import',
                 'message' => 'Unused import',
             ],
-            // Upstream undefined variable warning (MUST pass through as yellow severity 2)
             [
                 'range' => [
                     'start' => ['line' => $genReturnLine, 'character' => 11],
@@ -202,7 +194,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
         $genEchoLine = (int) array_search('    echo $missing;', explode("\n", $res->code), true);
 
         $upstream = [
-            // Red structural errors (MUST pass through as severity 1)
             [
                 'range' => ['start' => ['line' => $genNewLine, 'character' => 32], 'end' => ['line' => $genNewLine, 'character' => 34]],
                 'severity' => 1,
@@ -215,21 +206,18 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 'code' => 'unknown_named_argument',
                 'message' => 'Unknown named parameter $wrong',
             ],
-            // Yellow undefined symbol warning (MUST pass through as severity 2)
             [
                 'range' => ['start' => ['line' => $genEchoLine, 'character' => 9], 'end' => ['line' => $genEchoLine, 'character' => 17]],
                 'severity' => 1,
                 'code' => 'unknown_variable',
                 'message' => 'Undefined variable $missing',
             ],
-            // TypePHP-only refinement keyword false positive (MUST be dropped)
             [
                 'range' => ['start' => ['line' => 4, 'character' => 0], 'end' => ['line' => 4, 'character' => 12]],
                 'severity' => 2,
                 'code' => 'unknown_class',
                 'message' => 'Class unsigned-int not found',
             ],
-            // Static type-mismatch & unused property noise (MUST be dropped)
             [
                 'range' => ['start' => ['line' => $genEchoLine, 'character' => 9], 'end' => ['line' => $genEchoLine, 'character' => 17]],
                 'severity' => 1,
@@ -287,7 +275,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 workspace: $workspace,
             );
 
-            // 1. Initialize rewrites rootUri to shadow workspace and filters capabilities
             $proxy->handleClientMessage([
                 'jsonrpc' => '2.0',
                 'id' => 1,
@@ -322,7 +309,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 ->and(\array_key_exists('inlayHintProvider', $initCaps))->toBeFalse()
             ;
 
-            // 2. didOpen transpiles `.tphp` -> shadow `.php` and publishes `.tphp` structural error for unclosed `<`
             $runnerUri = UriMapper::pathToUri($runnerFile);
             $proxy->handleClientMessage([
                 'jsonrpc' => '2.0',
@@ -344,7 +330,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 ->and($didOpenDiag['params']['diagnostics'][0]['source'])->toBe('tphp')
             ;
 
-            // 3. Completion at `new Box<Do|` sends FIFO virtual didChange -> completion -> restore didChange
             $upstreamInbox = [];
             $proxy->handleClientMessage([
                 'jsonrpc' => '2.0',
@@ -362,7 +347,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 ->and($upstreamInbox[1]['method'])->toBe('textDocument/completion')
             ;
 
-            // Simulate upstream returning `Dog` completion item; proxy merges `.tphp` keywords & remaps textEdit
             $compPos = $upstreamInbox[1]['params']['position'];
             $proxy->handleUpstreamMessage([
                 'jsonrpc' => '2.0',
@@ -518,9 +502,8 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
 
             $transpiledLines = explode("\n", (string) file_get_contents($shadowDir . '/src/Runner.php'));
             $genReturnLine = (int) array_search('        return $x;', $transpiledLines, true);
-            expect($genReturnLine)->toBeGreaterThan(8); // expanded docblock shifted lines down
+            expect($genReturnLine)->toBeGreaterThan(8);
 
-            // 1. textDocument/documentHighlight rewrites URI + position outgoing, and range incoming
             $upstreamInbox = [];
             $proxy->handleClientMessage([
                 'jsonrpc' => '2.0',
@@ -556,7 +539,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 'end' => ['line' => 8, 'character' => 17],
             ]);
 
-            // 2. callHierarchy/incomingCalls maps params.item outgoing and remaps cross-file from.uri + fromRanges incoming
             $upstreamInbox = [];
             $proxy->handleClientMessage([
                 'jsonrpc' => '2.0',
@@ -630,7 +612,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 ])
             ;
 
-            // 3. textDocument/foldingRange remaps startLine/endLine back to .tphp lines
             $proxy->handleClientMessage([
                 'jsonrpc' => '2.0',
                 'id' => 12,
@@ -648,7 +629,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
             $foldRes = end($clientInbox);
             expect($foldRes['result'][0])->toBe(['startLine' => 6, 'endLine' => 9]);
 
-            // 4. workspace/didChangeWatchedFiles syncs new disk .tphp files and rewrites change URI
             $newTphp = $projectDir . '/src/Added.tphp';
             $newTphpUri = UriMapper::pathToUri($newTphp);
             $shadowAddedUri = UriMapper::pathToUri($shadowDir . '/src/Added.php');
@@ -716,7 +696,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
             ]);
             $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
 
-            // 1. Open both files while User<T> IS generic -> 0 warnings
             $proxy->handleClientMessage([
                 'jsonrpc' => '2.0',
                 'method' => 'textDocument/didOpen',
@@ -731,7 +710,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
             $initialDiag = end($clientInbox);
             expect($initialDiag['params']['diagnostics'])->toBe([]);
 
-            // 2. Remove <T> from User.tphp in memory (unsaved) and re-check Runner.tphp -> immediate yellow warning
             $proxy->handleClientMessage([
                 'jsonrpc' => '2.0',
                 'method' => 'textDocument/didChange',
@@ -764,7 +742,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
     });
 
     test('CompletionEnricher detects parameter, union, intersection, shape, multi-line generic, and statement-start type alias contexts without value-expression false positives', function () {
-        // 1. Function/method/closure parameter positions
         $paramSrc = "<?php\nclass Svc { public function build(UserI";
         $prepParam = CompletionEnricher::prepareForCompletion($paramSrc, 1, 39);
         expect($prepParam['inTypePosition'])->toBeTrue();
@@ -773,12 +750,10 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
         $prepSecond = CompletionEnricher::prepareForCompletion($secondParamSrc, 1, 26);
         expect($prepSecond['inTypePosition'])->toBeTrue();
 
-        // Default value expression after `=` must NOT be treated as a parameter type
         $defaultExprSrc = "<?php\nfunction run(int \$a = UserI";
         $prepDefault = CompletionEnricher::prepareForCompletion($defaultExprSrc, 1, 26);
         expect($prepDefault['inTypePosition'])->toBeFalse();
 
-        // 2. Return/property unions, intersections, and array shapes
         $unionRet = "<?php\nfunction run(): int|UserI";
         expect(CompletionEnricher::prepareForCompletion($unionRet, 1, 25)['inTypePosition'])->toBeTrue();
 
@@ -788,11 +763,9 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
         $shapeSrc = "<?php\nclass C { public array{id: UserI";
         expect(CompletionEnricher::prepareForCompletion($shapeSrc, 1, 32)['inTypePosition'])->toBeTrue();
 
-        // Bitwise OR inside value expression must NOT be treated as a type position
         $bitwiseSrc = "<?php\nfunction run(): void { \$m = FLAG_A | FLAG_B";
         expect(CompletionEnricher::prepareForCompletion($bitwiseSrc, 1, 44)['inTypePosition'])->toBeFalse();
 
-        // 3. Multi-line unclosed generic `<`
         $multiLineGeneric = "<?php\n\$b = new Box<\n    UserI\n";
         $prepMulti = CompletionEnricher::prepareForCompletion($multiLineGeneric, 2, 9);
         expect($prepMulti['inTypePosition'])->toBeTrue()
@@ -800,7 +773,6 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
             ->and($prepMulti['source'])->toBe("<?php\n\$b = new Box<\n    UserI>\n")
         ;
 
-        // 4. Statement start inside function allows local typed-local alias completion without triggering type probe
         $stmtSrc = "<?php\nfunction run(): void {\n    UserI";
         $prepStmt = CompletionEnricher::prepareForCompletion($stmtSrc, 2, 9);
         expect($prepStmt['inTypePosition'])->toBeFalse()
@@ -834,7 +806,6 @@ class OrderService<TState>
 }
 TPHP;
 
-        // Cursor inside OrderService::pay( | ) (line 15, col 8)
         $cursorOffset = CompletionEnricher::utf16PositionToByteOffset($src, 15, 8);
         $items = CompletionEnricher::localTypeSymbolCompletions($src, $cursorOffset);
         $labels = array_column($items, 'label');
@@ -941,7 +912,6 @@ TPHP;
                 ],
             ]);
 
-            // 1. Cross-file `import type { UserId, User| } from UserTypes;` (line 6, col 31)
             $upstreamInbox = [];
             $proxy->handleClientMessage([
                 'jsonrpc' => '2.0',
@@ -953,15 +923,13 @@ TPHP;
                 ],
             ]);
 
-            // Resolved directly without sending a type probe to upstream
             expect($upstreamInbox)->toBe([]);
             $importComp = end($clientInbox);
             $importLabels = array_column($importComp['result'], 'label');
             expect($importLabels)->toContain('UserRow')
-                ->and($importLabels)->not()->toContain('UserId') // already imported in `{ UserId, ... }`
+                ->and($importLabels)->not()->toContain('UserId')
             ;
 
-            // 2. Parameter position `public function build(UserI|` (line 9, col 31)
             $upstreamInbox = [];
             $proxy->handleClientMessage([
                 'jsonrpc' => '2.0',
@@ -972,14 +940,13 @@ TPHP;
                     'position' => ['line' => 9, 'character' => 31],
                 ],
             ]);
-            expect($upstreamInbox)->toHaveCount(2); // didChange probe + completion
+            expect($upstreamInbox)->toHaveCount(2);
             $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 21, 'result' => []]);
             $paramLabels = array_column(end($clientInbox)['result'], 'label');
             expect($paramLabels)->toContain('UserId')
                 ->and($paramLabels)->not()->toContain('User')
             ;
 
-            // 3. Array shape position `array{id: Serv|` (line 10, col 40)
             $upstreamInbox = [];
             $proxy->handleClientMessage([
                 'jsonrpc' => '2.0',
@@ -995,7 +962,6 @@ TPHP;
             $shapeLabels = array_column(end($clientInbox)['result'], 'label');
             expect($shapeLabels)->toContain('ServiceCode');
 
-            // 4. Union return position `: int|UserI|` (line 11, col 38)
             $upstreamInbox = [];
             $proxy->handleClientMessage([
                 'jsonrpc' => '2.0',
@@ -1011,7 +977,6 @@ TPHP;
             $unionLabels = array_column(end($clientInbox)['result'], 'label');
             expect($unionLabels)->toContain('UserId');
 
-            // 5. Statement-start typed local `Serv|` inside method body (line 14, col 12) — NO type probe!
             $upstreamInbox = [];
             $proxy->handleClientMessage([
                 'jsonrpc' => '2.0',
@@ -1106,46 +1071,41 @@ TPHP;
         };
 
         $fooParamAlias = $findPos('@param StringOrInt $bar');
-        $fooParamAlias['character'] += 7; // `StringOrInt`
+        $fooParamAlias['character'] += 7;
 
         $fooOutOfScope = $findPos('SecretAlias $outOfScope');
         $fooMissing = $findPos('MissingClass $missing');
         $newAlias = $findPos('new StringOrInt()');
-        $newAlias['character'] += 4; // `StringOrInt`
+        $newAlias['character'] += 4;
 
         $bodyAlias = $findPos('@param LocalRow $row');
-        $bodyAlias['character'] += 7; // `LocalRow`
+        $bodyAlias['character'] += 7;
 
         $upstream = [
-            // 1. In-scope file alias on standalone function (MUST be suppressed, including namespace-qualified message)
             [
                 'range' => ['start' => $fooParamAlias, 'end' => ['line' => $fooParamAlias['line'], 'character' => $fooParamAlias['character'] + 11]],
                 'severity' => 2,
                 'code' => 'unknown_class',
                 'message' => 'Class App\\StringOrInt not found',
             ],
-            // 2. Out-of-scope alias from ClosedTypes without import type (MUST remain)
             [
                 'range' => ['start' => $fooOutOfScope, 'end' => ['line' => $fooOutOfScope['line'], 'character' => $fooOutOfScope['character'] + 11]],
                 'severity' => 2,
                 'code' => 'unknown_class',
                 'message' => 'Class App\\SecretAlias not found',
             ],
-            // 3. Truly missing class (MUST remain)
             [
                 'range' => ['start' => $fooMissing, 'end' => ['line' => $fooMissing['line'], 'character' => $fooMissing['character'] + 12]],
                 'severity' => 2,
                 'code' => 'unknown_class',
                 'message' => 'Class App\\MissingClass not found',
             ],
-            // 4. Misusing alias with `new StringOrInt()` (MUST remain)
             [
                 'range' => ['start' => $newAlias, 'end' => ['line' => $newAlias['line'], 'character' => $newAlias['character'] + 11]],
                 'severity' => 2,
                 'code' => 'unknown_class',
                 'message' => 'Class App\\StringOrInt not found',
             ],
-            // 5. Function-body `type LocalRow` used in function signature (MUST be suppressed)
             [
                 'range' => ['start' => $bodyAlias, 'end' => ['line' => $bodyAlias['line'], 'character' => $bodyAlias['character'] + 8]],
                 'severity' => 2,
@@ -1165,7 +1125,6 @@ TPHP;
     });
 
     test('CompletionEnricher suggests contextual .tphp keywords (type, import type, from, as, covariant, contravariant, of, mutates) only in valid positions', function () {
-        // 1. Statement start in file, class, and function suggests `type` and `import type`
         $fileStart = "<?php\n\nty";
         $fileItems = CompletionEnricher::contextualKeywordCompletions($fileStart, \strlen($fileStart), 'ty');
         expect(array_column($fileItems, 'label'))->toContain('type');
@@ -1186,14 +1145,12 @@ TPHP;
         $importAsItems = CompletionEnricher::contextualKeywordCompletions($importAs, \strlen($importAs), 'a');
         expect(array_column($importAsItems, 'label'))->toContain('as');
 
-        // Forbidden inside property hooks and value expressions
         $inHook = "<?php\nclass Box { public int \$x { get {\n    ty";
         expect(CompletionEnricher::contextualKeywordCompletions($inHook, \strlen($inHook), 'ty'))->toBe([]);
 
         $inExpr = "<?php\nfunction f(): void { \$x = ty";
         expect(CompletionEnricher::contextualKeywordCompletions($inExpr, \strlen($inExpr), 'ty'))->toBe([]);
 
-        // 2. Class template header suggests `covariant`, `contravariant`, and `of`; function template suggests `of` only
         $classTplStart = "<?php\nclass Box<co";
         $classTplLabels = array_column(CompletionEnricher::contextualKeywordCompletions($classTplStart, \strlen($classTplStart), 'co'), 'label');
         expect($classTplLabels)->toContain('covariant')
@@ -1211,7 +1168,6 @@ TPHP;
             ->toContain('of')
         ;
 
-        // 3. `mutates` after non-static method signature only (not static method or standalone function)
         $methodMut = "<?php\nclass S { public function logout() mut";
         expect(array_column(CompletionEnricher::contextualKeywordCompletions($methodMut, \strlen($methodMut), 'mut'), 'label'))
             ->toContain('mutates')
@@ -1272,7 +1228,6 @@ TPHP;
             $codes = array_column($openDiag['params']['diagnostics'], 'code');
             expect($codes)->toContain('unused_template_parameter');
 
-            // Completion at `    ty|` inside class Demo (line 4, char 6) merges `type` without a type probe
             $upstreamInbox = [];
             $proxy->handleClientMessage([
                 'jsonrpc' => '2.0',

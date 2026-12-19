@@ -31,8 +31,6 @@ TPHP;
 
         $map = $result->sourceMap;
 
-        // Line 2 (0-based): `function id<T>(T $x): T`
-        // Generated line 2: `/** @template T @param T $x @return T */ function id(mixed $x): mixed`
         $tphpLines = explode("\n", $tphp);
         $phpLines = explode("\n", $result->code);
 
@@ -49,24 +47,20 @@ TPHP;
             ->and($map->toSourcePosition(2, $genFnCol))->toBe(['line' => 2, 'column' => $srcFnCol])
             ->and($map->toSourcePosition(2, $genIdCol))->toBe(['line' => 2, 'column' => $srcIdCol])
             ->and($map->toSourcePosition(2, $genVarCol))->toBe(['line' => 2, 'column' => $srcVarCol])
-            // Hovering inside the inserted `/** @template ... */` docblock maps back to start of `function`
             ->and($map->toSourcePosition(2, 5))->toBe(['line' => 2, 'column' => $srcFnCol])
         ;
 
-        // Line 4 (0-based): `    positive-int $count = 42;`
         $srcCountCol = (int) strpos($tphpLines[4], '$count');
         $genCountCol = (int) strpos($phpLines[4], '$count = 42');
         expect($map->toGeneratedPosition(4, $srcCountCol))->toBe(['line' => 4, 'column' => $genCountCol])
             ->and($map->toSourcePosition(4, $genCountCol))->toBe(['line' => 4, 'column' => $srcCountCol])
         ;
 
-        // Line 6 (0-based): untouched `    return $x;`
         $srcRetCol = (int) strpos($tphpLines[6], '$x');
         expect($map->toGeneratedPosition(6, $srcRetCol))->toBe(['line' => 6, 'column' => $srcRetCol])
             ->and($map->toSourcePosition(6, $srcRetCol))->toBe(['line' => 6, 'column' => $srcRetCol])
         ;
 
-        // Byte-offset clamping
         expect($map->toGeneratedOffset(-10))->toBe(0)
             ->and($map->toSourceOffset(-10))->toBe(0)
             ->and($map->toGeneratedOffset(999999))->toBe(\strlen($result->code))
@@ -120,12 +114,10 @@ function afterBroken<U>(U $val): U
 }
 TPHP;
 
-        // Strict mode (default) still throws immediately on the first error
         expect(static fn () => Lang::transpileWithMap($tphp, 'src/Broken.tphp'))
             ->toThrow(TranspileError::class, 'declare(strict_types=0) is not allowed')
         ;
 
-        // Tolerant mode collects all errors and still transpiles valid declarations around them
         $result = Lang::transpileWithMap($tphp, 'src/Broken.tphp', tolerant: true);
 
         expect($result->hasErrors())->toBeTrue()
@@ -144,7 +136,6 @@ TPHP;
             ->and($result->code)->toContain('/** @template U @param U $val @return U */ function afterBroken(mixed $val): mixed')
         ;
 
-        // SourceMap remains accurate on valid lines after recovered errors
         $srcAfterOffset = (int) strpos($tphp, 'afterBroken');
         $genAfterOffset = (int) strpos($result->code, 'afterBroken');
         expect($result->sourceMap->toGeneratedOffset($srcAfterOffset))->toBe($genAfterOffset)
@@ -197,7 +188,6 @@ TPHP;
             ->toBe(['line' => 2, 'column' => 6])
             ->and($map->toSourcePosition($genBoxLine, 9, utf16: true, isRangeEnd: true))
             ->toBe(['line' => 2, 'column' => 9])
-            // Point cursor at `\n` right after `Box` still maps after `<T, U>`
             ->and($map->toSourcePosition($genBoxLine, 9, utf16: true, isRangeEnd: false))
             ->toBe(['line' => 2, 'column' => 15])
         ;

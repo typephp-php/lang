@@ -7,8 +7,6 @@ use TypePHP\Lang\Internal\Lsp\JsonRpcTransport;
 use TypePHP\Lang\Internal\Lsp\UriMapper;
 
 /**
- * Reads JSON-RPC messages from a running `tphp lsp` stdout pipe until `$predicate` matches or timeout expires.
- *
  * @param resource $stdout
  * @param callable(array<string, mixed>): bool $predicate
  *
@@ -83,7 +81,6 @@ describe('Live PHPantom LSP Integration (tphp lsp)', function () {
         $transport = new JsonRpcTransport();
 
         try {
-            // 1. Initialize against the real typephp-lang workspace
             JsonRpcTransport::write($pipes[0], [
                 'jsonrpc' => '2.0',
                 'id' => 1,
@@ -106,7 +103,6 @@ describe('Live PHPantom LSP Integration (tphp lsp)', function () {
                 'params' => new stdClass(),
             ]);
 
-            // 2. Open `tests/Fixtures/Generics/Runner.tphp` with an added `$box->get()->` completion probe
             $runnerPath = $projectRoot . '/tests/Fixtures/Generics/Runner.tphp';
             $runnerUri = UriMapper::pathToUri($runnerPath);
             $runnerSource = <<<'TPHP'
@@ -138,8 +134,6 @@ TPHP;
                 ],
             ]);
 
-            // 3. Request member completion on `$box->get()->|` (line 10, right after `->`, before `name`)
-            //    `Box<Dog>::get(): T` must substitute `T = Dog` (which inherits `public string $name` from `Animal.php`!)
             JsonRpcTransport::write($pipes[0], [
                 'jsonrpc' => '2.0',
                 'id' => 2,
@@ -157,7 +151,6 @@ TPHP;
             $labels = \is_array($rawItems) ? array_column($rawItems, 'label') : [];
             expect($labels)->toContain('name');
 
-            // 4. Go-to-definition on `Box` in `new Box<Dog>` must map back to `tests/Fixtures/Generics/Box.tphp`
             JsonRpcTransport::write($pipes[0], [
                 'jsonrpc' => '2.0',
                 'id' => 3,
@@ -177,7 +170,6 @@ TPHP;
 
             expect($defUri)->toBe(UriMapper::pathToUri($projectRoot . '/tests/Fixtures/Generics/Box.tphp'));
 
-            // 4b. Typing `$box = new Box<D|` completes `Dog` via the type probe
             $boxProbeSource = str_replace("\$box = new Box<Dog>(new Dog('Rex'));", '$box = new Box<D', $runnerSource);
 
             JsonRpcTransport::write($pipes[0], [
@@ -206,7 +198,6 @@ TPHP;
             $boxLabels = \is_array($boxRawItems) ? array_column($boxRawItems, 'label') : [];
             expect($boxLabels)->toContain('Dog');
 
-            // Restore the original Runner buffer
             JsonRpcTransport::write($pipes[0], [
                 'jsonrpc' => '2.0',
                 'method' => 'textDocument/didChange',
@@ -216,7 +207,6 @@ TPHP;
                 ],
             ]);
 
-            // 4c. Undefined variable surfaces as a yellow warning (severity 2) via pull diagnostics
             $undefSource = str_replace('return $box->get()->name;', "\$missingVar;\n        return \$box->get()->name;", $runnerSource);
 
             JsonRpcTransport::write($pipes[0], [
@@ -247,7 +237,6 @@ TPHP;
                 ->and($diagSeverities)->toContain(2)
             ;
 
-            // 5. Clean shutdown
             JsonRpcTransport::write($pipes[0], ['jsonrpc' => '2.0', 'id' => 4, 'method' => 'shutdown', 'params' => null]);
             lspIntegrationReadUntil($pipes[1], $transport, static fn (array $m): bool => ($m['id'] ?? null) === 4, 2.0);
             JsonRpcTransport::write($pipes[0], ['jsonrpc' => '2.0', 'method' => 'exit', 'params' => null]);
@@ -395,17 +384,14 @@ TPHP;
                 $byCode[$code][] = $item;
             }
 
-            // Red errors (severity 1) for missing required args & unknown named args
             expect(isset($byCode['argument_count_mismatch']))->toBeTrue()
                 ->and($byCode['argument_count_mismatch'][0]['severity'])->toBe(1)
                 ->and(isset($byCode['unknown_named_argument']))->toBeTrue()
                 ->and($byCode['unknown_named_argument'][0]['severity'])->toBe(1)
-                // Yellow warnings (severity 2) for undefined variable & undefined function
                 ->and(isset($byCode['unknown_variable']))->toBeTrue()
                 ->and($byCode['unknown_variable'][0]['severity'])->toBe(2)
                 ->and(isset($byCode['unknown_function']))->toBeTrue()
                 ->and($byCode['unknown_function'][0]['severity'])->toBe(2)
-                // Zero false positives on `(T) => R` in `namespace App;` or MagicBox `__get`/`__call`
                 ->and(isset($byCode['unknown_class']))->toBeFalse()
                 ->and(isset($byCode['unknown_member']))->toBeFalse()
                 ->and(isset($byCode['unused_template_parameter']))->toBeTrue()

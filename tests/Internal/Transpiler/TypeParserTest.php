@@ -19,7 +19,7 @@ function parseType(
     bool $isReturn = false,
 ): TypeExpression {
     $stream = TokenStream::fromSource('<?php ' . $typeSource, 'type.tphp');
-    $stream->advance(); // <?php
+    $stream->advance();
 
     $expr = TypeParser::parse($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn);
     expect($expr)->not()->toBeNull();
@@ -108,7 +108,6 @@ describe('TypeParser & NativeTypeLowerer', function () {
             ->and($tuple->nativePhpType)->toBe('array')
         ;
 
-        // Space before `{` (e.g. `function f(): array { ... }`) must NOT be parsed as a shape
         $stream = TokenStream::fromSource('<?php array { return []; }');
         $stream->advance();
         $ret = TypeParser::parse($stream);
@@ -372,7 +371,6 @@ describe('TypeParser & NativeTypeLowerer', function () {
             ;
         }
 
-        // Valid keyword-based types still parse cleanly
         expect(parseType('class-string<Animal>')->nativePhpType)->toBe('string')
             ->and(parseType('static-closure')->nativePhpType)->toBe('\Closure')
             ->and(parseType('callable-string')->nativePhpType)->toBe('string')
