@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace TypePHP\Lang\Internal\Cli;
 
 use TypePHP\Internal\Cli\CliFormatter;
+use TypePHP\Internal\Cli\CommandRunner as TypePHPCommandRunner;
+use TypePHP\Lang\Lang;
 
 /**
  * CLI command router for `bin/tphp`.
@@ -14,13 +16,32 @@ use TypePHP\Internal\Cli\CliFormatter;
 final class CommandRunner
 {
     private const KNOWN_COMMANDS = [
+        'run',
+        'fmt',
+        'lsp',
         'config:init',
         'build',
         'clean',
-        'fmt',
-        'run',
-        'lsp',
+        'cache:warm',
+        'cache:clear',
+        'cache:rebuild',
+        'report:show',
+        'report:merge',
+        'report:clear',
         'help',
+    ];
+
+    private const TYPEPHP_CACHE_COMMANDS = [
+        'cache:warm' => true,
+        'cache:clear' => true,
+        'cache:rebuild' => true,
+    ];
+
+    private const TYPEPHP_REPORT_COMMANDS = [
+        'report' => true,
+        'report:show' => true,
+        'report:merge' => true,
+        'report:clear' => true,
     ];
 
     /**
@@ -69,6 +90,10 @@ final class CommandRunner
             return (new LspCommand())->execute($args, $errorStream);
         }
 
+        if (isset(self::TYPEPHP_CACHE_COMMANDS[$firstArg]) || isset(self::TYPEPHP_REPORT_COMMANDS[$firstArg])) {
+            return self::proxyToTypePHP($args, $outputStream, $errorStream);
+        }
+
         $hasFileExtension = str_contains(basename($firstArg), '.');
         if (is_file($firstArg) || $hasFileExtension) {
             return (new RunCommand())->execute($args, $outputStream, $errorStream);
@@ -92,17 +117,76 @@ final class CommandRunner
     {
         $c = [CliFormatter::class, 'color'];
 
-        fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge_green') . ' ' . $c('Typed PHP (.tphp) Transpiler & Runner', 'bold') . "\n\n");
+        fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge_green') . ' ' . $c('Typed PHP (.tphp) CLI', 'bold') . "\n\n");
         fwrite($outputStream, '  ' . $c('USAGE', 'yellow') . "\n");
-        fwrite($outputStream, "    vendor/bin/tphp <command> [options]\n");
-        fwrite($outputStream, "    vendor/bin/tphp run <script.tphp>\n\n");
-        fwrite($outputStream, '  ' . $c('COMMANDS', 'yellow') . "\n");
-        fwrite($outputStream, '    ' . $c('config:init', 'green') . "                  Create typephp.php or append 'lang' config section\n");
-        fwrite($outputStream, '    ' . $c('build', 'green') . " [--out=dir] [--force]  Compile .tphp files to .php and run after_build hooks\n");
-        fwrite($outputStream, '    ' . $c('clean', 'green') . " [--out=dir]            Remove generated .php build artifacts\n");
-        fwrite($outputStream, '    ' . $c('fmt', 'green') . " [--check] [--tabs] [paths...]  Format .tphp files (PSR-12 + .tphp syntax)\n");
-        fwrite($outputStream, '    ' . $c('run', 'green') . " <script.tphp>            Execute a .tphp script via JIT with TypePHP\n");
-        fwrite($outputStream, '    ' . $c('lsp', 'green') . " [--backend=cmd]         Start the .tphp Language Server proxy (stdio)\n");
-        fwrite($outputStream, '    ' . $c('help', 'green') . "                         Display this help menu\n\n");
+        fwrite($outputStream, "    tphp <command> [options]\n");
+        fwrite($outputStream, "    tphp run <script.tphp>\n\n");
+
+        fwrite($outputStream, '  ' . $c('EXECUTION & TOOLING', 'yellow') . "\n");
+        fwrite($outputStream, self::formatHelpLine('run', '<script.tphp>', 'Execute a .tphp or .php script via JIT with TypePHP'));
+        fwrite($outputStream, self::formatHelpLine('fmt', '[--check] [--tabs] [paths...]', 'Format .tphp files (PSR-12 + .tphp syntax)'));
+        fwrite($outputStream, self::formatHelpLine('lsp', '[--backend=cmd]', 'Start the .tphp Language Server proxy (stdio)'));
+        fwrite($outputStream, self::formatHelpLine('config:init', '', "Create typephp.php or append the 'lang' config section"));
+        fwrite($outputStream, self::formatHelpLine('help', '', 'Display this help menu'));
+        fwrite($outputStream, "\n");
+
+        fwrite($outputStream, '  ' . $c('AOT BUILD (.tphp -> .php files)', 'yellow') . "\n");
+        fwrite($outputStream, self::formatHelpLine('build', '[--out=dir] [--force]', 'Compile .tphp files to .php and run after_build hooks'));
+        fwrite($outputStream, self::formatHelpLine('clean', '[--out=dir]', 'Remove AOT-compiled .php files (keeps handwritten .php)'));
+        fwrite($outputStream, "\n");
+
+        fwrite($outputStream, '  ' . $c('JIT TRANSFORM CACHE (TypePHP runtime)', 'yellow') . "\n");
+        fwrite($outputStream, self::formatHelpLine('cache:warm', '', 'Pre-transform .tphp and .php files into the JIT disk cache'));
+        fwrite($outputStream, self::formatHelpLine('cache:clear', '', 'Delete all files from the TypePHP JIT disk cache'));
+        fwrite($outputStream, self::formatHelpLine('cache:rebuild', '', 'Clear and immediately re-warm the TypePHP JIT disk cache'));
+        fwrite($outputStream, "\n");
+
+        fwrite($outputStream, '  ' . $c('VIOLATION REPORTS (TypePHP runtime)', 'yellow') . "\n");
+        fwrite($outputStream, self::formatHelpLine('report:show', '', 'Display the TypePHP violation audit report (alias: report)'));
+        fwrite($outputStream, self::formatHelpLine('report:merge', '<files...> [-o file]', 'Merge multiple JSON violation reports into one file'));
+        fwrite($outputStream, self::formatHelpLine('report:clear', '', 'Delete the violation report file and worker shards'));
+        fwrite($outputStream, "\n");
+    }
+
+    /**
+     * @param list<string> $args
+     * @param resource $outputStream
+     * @param resource $errorStream
+     */
+    private static function proxyToTypePHP(array $args, $outputStream, $errorStream): int
+    {
+        $firstArg = $args[0] ?? '';
+
+        if ($firstArg === 'cache:warm' || $firstArg === 'cache:rebuild') {
+            Lang::restoreEnabledForCacheWarm();
+        }
+
+        if ($firstArg === 'report:merge') {
+            $errBuf = fopen('php://memory', 'r+');
+            if ($errBuf !== false) {
+                $exitCode = TypePHPCommandRunner::run($args, $outputStream, $errBuf);
+                rewind($errBuf);
+                $errText = stream_get_contents($errBuf);
+                fclose($errBuf);
+
+                if (\is_string($errText) && $errText !== '') {
+                    fwrite($errorStream, str_replace('vendor/bin/typephp ', 'tphp ', $errText));
+                }
+
+                return $exitCode;
+            }
+        }
+
+        return TypePHPCommandRunner::run($args, $outputStream, $errorStream);
+    }
+
+    private static function formatHelpLine(string $command, string $args, string $description): string
+    {
+        $c = [CliFormatter::class, 'color'];
+        $suffix = $args !== '' ? ' ' . $args : '';
+        $visibleLen = \strlen($command) + \strlen($suffix);
+        $padding = str_repeat(' ', max(2, 37 - $visibleLen));
+
+        return '    ' . $c($command, 'green') . $suffix . $padding . $description . "\n";
     }
 }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TypePHP\Lang;
 
 use TypePHP\Internal\Io\StreamWrapper;
+use TypePHP\Internal\Util\Config as TypePHPConfig;
 use TypePHP\Lang\Build\AfterBuildHook;
 use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
 use TypePHP\Lang\Internal\Build\Config;
@@ -19,12 +20,15 @@ final class Lang
 {
     private static bool $locatorRegistered = false;
 
+    private static bool $disabledByPreprocessorOnly = false;
+
     /**
      * Registers `.tphp` autoloading, preprocessor, class locator, and internal path exclusion,
      * then boots TypePHP's stream wrapper (idempotent).
      */
     public static function boot(): void
     {
+        self::$disabledByPreprocessorOnly = false;
         self::registerRuntimeHooks();
         TypePHP::boot();
     }
@@ -38,9 +42,29 @@ final class Lang
      */
     public static function bootPreprocessorOnly(): void
     {
+        self::$disabledByPreprocessorOnly = TypePHPConfig::isEnabled();
         TypePHP::setConfig(['enabled' => false]);
         self::registerRuntimeHooks();
         StreamWrapper::register(TypePHP::getConfig());
+    }
+
+    /**
+     * Restores TypePHP instrumentation before explicit CLI cache warm-ups when
+     * `bootPreprocessorOnly()` previously disabled it due to `auto_boot => false`.
+     *
+     * @internal
+     */
+    public static function restoreEnabledForCacheWarm(): void
+    {
+        if (self::$disabledByPreprocessorOnly) {
+            self::$disabledByPreprocessorOnly = false;
+            TypePHP::setConfig(['enabled' => true]);
+            self::boot();
+
+            return;
+        }
+
+        self::registerRuntimeHooks();
     }
 
     /**
@@ -232,6 +256,7 @@ final class Lang
 
     public static function reset(): void
     {
+        self::$disabledByPreprocessorOnly = false;
         Config::reset();
         TphpAutoloader::reset();
         GenericArityChecker::reset();
