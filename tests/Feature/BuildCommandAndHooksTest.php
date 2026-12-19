@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use InvalidArgumentException;
 use TypePHP\Lang\Build\AfterBuildHook;
 use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;

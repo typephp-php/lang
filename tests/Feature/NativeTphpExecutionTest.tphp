@@ -1,0 +1,22 @@
+<?php
+
+use TypePHP\Exception\TypeError as TypePHPTypeError;
+use TypePHP\Lang\Tests\Fixtures\Generics\Box;
+use TypePHP\Lang\Tests\Fixtures\Generics\Dog;
+use TypePHP\TypePHP;
+
+describe('Native .tphp Pest Test Execution (Serial & Parallel)', function () {
+    test('discovers and executes .tphp test files with full TypePHP runtime enforcement', function () {
+        positive-int $count = 3;
+        $box = new Box<Dog>(new Dog('Bolt'));
+
+        expect($count)->toBe(3)
+            ->and($box->get()->name)->toBe('Bolt')
+            ->and(TypePHP::getGenericType($box))->toBe(Dog::class)
+        ;
+
+        expect(static function (): void {
+            positive-int $invalid = 0;
+        })->toThrow(TypePHPTypeError::class);
+    });
+});

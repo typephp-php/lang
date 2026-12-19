@@ -22,6 +22,8 @@ use TypePHP\Lang\TranspileResult;
  */
 final class Transpiler
 {
+    public const CACHE_VERSION = '1';
+
     private const MODIFIER_TOKENS = [
         \T_PUBLIC => true,
         \T_PROTECTED => true,
@@ -2057,6 +2059,7 @@ final class Transpiler
     private function processParameterList(
         array $erasedParamIndices = [],
         array &$paramMixedFlags = [],
+        ?string $propertyRichDocType = null,
     ): array {
         $stream = $this->stream;
         $openLine = $stream->currentLine();
@@ -2181,6 +2184,13 @@ final class Transpiler
                             'tagRelEnd' => 7 + \strlen($paramType->phpDocType),
                         ]]);
                     }
+                } elseif ($propertyRichDocType !== null && $paramType->phpDocType !== $propertyRichDocType && $varName !== null) {
+                    $tags[] = new DocblockTag('@param ' . $paramType->phpDocType . ' ' . $varName, [[
+                        'srcStart' => $paramType->startOffset,
+                        'srcEnd' => $paramType->endOffset,
+                        'tagRelStart' => 7,
+                        'tagRelEnd' => 7 + \strlen($paramType->phpDocType),
+                    ]]);
                 }
                 $paramMixedFlags[] = ($emittedNative === 'mixed');
             } elseif ($varName !== null) {
@@ -2188,7 +2198,8 @@ final class Transpiler
             }
             $paramIndex++;
 
-            $this->skipToParamEnd($isPromoted);
+            $promotedRichDocType = ($isPromoted && $paramType !== null && $paramType->isRich) ? $paramType->phpDocType : null;
+            $this->skipToParamEnd($isPromoted, $promotedRichDocType);
 
             if ($stream->currentText() === ',') {
                 $stream->advance();
@@ -2369,6 +2380,7 @@ final class Transpiler
         }
 
         $this->recordUsedFileAliases($propType->phpDocType);
+        $propertyRichDocType = $propType->isRich ? $propType->phpDocType : null;
 
         $stream->skipTrivia();
         $firstVarTok = $stream->current();
@@ -2450,7 +2462,7 @@ final class Transpiler
             }
             if ($t->id === \ord('{') && ! $seenEquals && $parenDepth === 0 && $bracketDepth === 0) {
                 $hasHooks = true;
-                $this->processPropertyHooks($forceEraseSetToMixed, $hasSetHook);
+                $this->processPropertyHooks($forceEraseSetToMixed, $hasSetHook, $propertyRichDocType);
 
                 break;
             }
@@ -2486,7 +2498,7 @@ final class Transpiler
                 }
                 if ($t->id === \ord('{')) {
                     $hasHooks = true;
-                    $this->processPropertyHooks($forceEraseSetToMixed, $hasSetHook);
+                    $this->processPropertyHooks($forceEraseSetToMixed, $hasSetHook, $propertyRichDocType);
 
                     break;
                 }
@@ -2538,8 +2550,11 @@ final class Transpiler
      * Scans PHP 8.4 property hooks `{ get { ... } set(Type $v) { ... } }` and interface hooks `{ get; set; }`.
      * Emits `@param` on `set(...)` parameters when lowered or rich, and preserves 1-to-1 line numbers.
      */
-    private function processPropertyHooks(bool $forceEraseSetToMixed, bool &$hasSetHook): void
-    {
+    private function processPropertyHooks(
+        bool $forceEraseSetToMixed,
+        bool &$hasSetHook,
+        ?string $propertyRichDocType = null,
+    ): void {
         $stream = $this->stream;
         $stream->advance();
 
@@ -2602,7 +2617,7 @@ final class Transpiler
                         $erasedIndices = ($isSet && $forceEraseSetToMixed) ? [0 => true] : [];
                         /** @var list<bool> $paramMixedFlags */
                         $paramMixedFlags = [];
-                        $paramTags = $this->processParameterList($erasedIndices, $paramMixedFlags);
+                        $paramTags = $this->processParameterList($erasedIndices, $paramMixedFlags, $isSet ? $propertyRichDocType : null);
                         if ($paramTags !== []) {
                             $existingDoc = $stream->findPrecedingDocblock($docIdx);
                             $this->addDocblock($docOffset, $existingDoc, $paramTags);
@@ -5270,7 +5285,7 @@ final class Transpiler
         return $third !== null && (TokenStream::isIdentifierLike($third) || $third->text === '{');
     }
 
-    private function skipToParamEnd(bool $isPromoted = false): void
+    private function skipToParamEnd(bool $isPromoted = false, ?string $promotedRichDocType = null): void
     {
         $stream = $this->stream;
         $paren = 0;
@@ -5323,7 +5338,7 @@ final class Transpiler
                 && $t->id === \ord('{')
             ) {
                 $hasSetHook = false;
-                $this->processPropertyHooks(false, $hasSetHook);
+                $this->processPropertyHooks(false, $hasSetHook, $promotedRichDocType);
 
                 continue;
             }

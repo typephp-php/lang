@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang;
 
+use TypePHP\Internal\Io\StreamWrapper;
 use TypePHP\Lang\Build\AfterBuildHook;
 use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
 use TypePHP\Lang\Internal\Build\Config;
@@ -24,17 +25,143 @@ final class Lang
      */
     public static function boot(): void
     {
+        self::registerRuntimeHooks();
+        TypePHP::boot();
+    }
+
+    /**
+     * Registers `.tphp` autoloading and Phase 1 transpilation only (disabling Phase 2 instrumentation
+     * and violation shutdown handlers in the current process).
+     *
+     * Used by parallel test coordinator parent processes (`pest --parallel`, `paratest`) so
+     * `*Test.tphp` files can be discovered cleanly while worker processes run full Phase 1 + Phase 2.
+     */
+    public static function bootPreprocessorOnly(): void
+    {
+        TypePHP::setConfig(['enabled' => false]);
+        self::registerRuntimeHooks();
+        StreamWrapper::register(TypePHP::getConfig());
+    }
+
+    /**
+     * Determines the bootstrap mode for the current PHP process:
+     * - `'skip'` for static-analysis, formatting, and packaging CLI tools.
+     * - `'preprocessor'` for parallel test coordinator parent processes.
+     * - `'full'` for normal runtime, serial tests, and parallel test workers.
+     *
+     * @param array<int|string, mixed> $argv
+     * @param array<string, mixed>|null $env Optional env map override (defaults to process env)
+     *
+     * @return 'full'|'preprocessor'|'skip'
+     */
+    public static function resolveBootMode(array $argv, ?array $env = null): string
+    {
+        $binary = '';
+        $hasParallelArg = false;
+
+        if (isset($argv[0]) && \is_string($argv[0])) {
+            $candidate = $argv[0];
+            $baseArg0 = strtolower(basename(str_replace('\\', '/', $candidate)));
+            if (\in_array($baseArg0, ['php', 'php.exe', 'php-cgi', 'php-fpm'], true) && isset($argv[1]) && \is_string($argv[1])) {
+                $candidate = $argv[1];
+            }
+
+            $rawBinary = strtolower(basename(str_replace('\\', '/', $candidate)));
+            foreach (['.phar', '.bat', '.exe', '.cmd'] as $ext) {
+                if (str_ends_with($rawBinary, $ext)) {
+                    $rawBinary = substr($rawBinary, 0, -\strlen($ext));
+
+                    break;
+                }
+            }
+            $binary = $rawBinary;
+        }
+
+        $toolingBinaries = [
+            'phpstan' => true,
+            'psalm' => true,
+            'php-cs-fixer' => true,
+            'phpcs' => true,
+            'phpcbf' => true,
+            'pint' => true,
+            'rector' => true,
+            'mago' => true,
+            'composer' => true,
+            'deptrac' => true,
+            'phan' => true,
+        ];
+
+        if (isset($toolingBinaries[$binary])) {
+            return 'skip';
+        }
+
+        foreach ($argv as $arg) {
+            if (! \is_string($arg)) {
+                continue;
+            }
+            if (
+                str_starts_with($arg, '--parallel')
+                || $arg === '-p'
+                || (str_starts_with($arg, '-p') && \strlen($arg) > 2 && ctype_digit(substr($arg, 2)))
+                || str_starts_with($arg, '--processes')
+            ) {
+                $hasParallelArg = true;
+
+                break;
+            }
+        }
+
+        $isParallelRunner = ($binary === 'paratest') || ($binary === 'pest' && $hasParallelArg);
+        if ($isParallelRunner && ! self::isParallelWorkerEnv($env)) {
+            return 'preprocessor';
+        }
+
+        return 'full';
+    }
+
+    private static function registerRuntimeHooks(): void
+    {
         TphpAutoloader::register();
 
         TypePHP::registerInternalPath(__DIR__);
-        TypePHP::registerPreprocessor('tphp', Transpiler::transpile(...));
+        TypePHP::registerPreprocessor('tphp', Transpiler::transpile(...), Transpiler::CACHE_VERSION);
 
         if (! self::$locatorRegistered) {
             TypePHP::registerClassLocator(TphpAutoloader::findFile(...));
             self::$locatorRegistered = true;
         }
+    }
 
-        TypePHP::boot();
+    /**
+     * @param array<string, mixed>|null $env
+     */
+    private static function isParallelWorkerEnv(?array $env = null): bool
+    {
+        $workerVars = ['TEST_TOKEN', 'PARATEST', 'PEST_PARALLEL_WORKER_ID'];
+
+        foreach ($workerVars as $key) {
+            if ($env !== null) {
+                $val = $env[$key] ?? null;
+                if (\is_scalar($val) && (string) $val !== '') {
+                    return true;
+                }
+
+                continue;
+            }
+
+            $fromGetEnv = getenv($key);
+            if ($fromGetEnv !== false && $fromGetEnv !== '') {
+                return true;
+            }
+
+            foreach ([$_ENV[$key] ?? null, $_SERVER[$key] ?? null] as $superVal) {
+                if (\is_scalar($superVal) && (string) $superVal !== '') {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**

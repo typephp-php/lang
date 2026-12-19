@@ -1,0 +1,35 @@
+<?php
+
+namespace TypePHP\Lang\Tests\Fixtures\Php84;
+
+class WidenedSetHook
+{
+    public positive-int $age = 1 {
+        set(int|string $v) {
+            $parsed = (int) $v;
+            $this->age = $parsed > 0 ? $parsed : 1;
+        }
+    }
+
+    public positive-int $score = 1 {
+        set(int|numeric-string $v) {
+            $parsed = (int) $v;
+            $this->score = $parsed > 0 ? $parsed : 1;
+        }
+    }
+
+    public non-empty-string $tag = 'default' {
+        set(string $v) {
+            $trimmed = trim($v);
+            $this->tag = $trimmed !== '' ? $trimmed : 'default';
+        }
+    }
+
+    public positive-int $clamped = 1 {
+        set(int|string $v) => max(1, (int) $v);
+    }
+
+    public positive-int $broken = 1 {
+        set(int|string $v) => (int) $v - 100;
+    }
+}

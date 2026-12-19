@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use TypeError;
 use TypePHP\Exception\TypeError as TypePHPTypeError;
 use TypePHP\Lang\Lang;
 use TypePHP\Lang\Tests\Fixtures\Aliases\FileScopedConsumer;
