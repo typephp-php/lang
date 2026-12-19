@@ -567,19 +567,13 @@ final class Transpiler
                     continue;
                 }
 
-                if ($tok->id === \T_NEW) {
-                    $afterNew = $stream->peekSignificant(1);
-                    if (
-                        $afterNew !== null
-                        && ($afterNew->id === \T_CLASS || ($afterNew->id === \T_READONLY && $stream->peekSignificant(2)?->id === \T_CLASS))
-                    ) {
-                        $pendingAttrStartIdx = null;
-                        $pendingAttrStartOffset = null;
-                        $this->processAnonymousClass();
-                        $atStatementStart = false;
+                if ($tok->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
+                    $pendingAttrStartIdx = null;
+                    $pendingAttrStartOffset = null;
+                    $this->processAnonymousClass();
+                    $atStatementStart = false;
 
-                        continue;
-                    }
+                    continue;
                 }
 
                 if (
@@ -803,18 +797,12 @@ final class Transpiler
                 continue;
             }
 
-            if ($tok->id === \T_NEW) {
-                $afterNew = $stream->peekSignificant(1);
-                if (
-                    $afterNew !== null
-                    && ($afterNew->id === \T_CLASS || ($afterNew->id === \T_READONLY && $stream->peekSignificant(2)?->id === \T_CLASS))
-                ) {
-                    $pendingAttrStartIdx = null;
-                    $pendingAttrStartOffset = null;
-                    $this->processAnonymousClass();
+            if ($tok->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+                $this->processAnonymousClass();
 
-                    continue;
-                }
+                continue;
             }
 
             if (
@@ -992,9 +980,9 @@ final class Transpiler
 
         if ($hasModifiers && $this->scopeKind === 'classlike') {
             if ($targetTok->id === \T_VARIABLE) {
-                $this->recordUntypedPropertyNames();
+                $this->processUntypedProperty();
 
-                return false;
+                return true;
             }
 
             if ($isStatic && $targetTok->id === \T_DOUBLE_COLON) {
@@ -1174,14 +1162,22 @@ final class Transpiler
     {
         $stream = $this->stream;
         $newTok = $stream->current();
-        if ($newTok === null) {
+        if ($newTok === null || $newTok->id !== \T_NEW) {
             return;
         }
 
-        $declOffset = $newTok->pos;
+        $stream->advance();
+        $stream->skipTrivia();
+
+        $firstHeaderTok = $stream->current();
+        if ($firstHeaderTok === null) {
+            return;
+        }
+
+        $declOffset = $firstHeaderTok->pos;
         $existingDoc = $stream->findPrecedingDocblock($stream->index());
 
-        $stream->advance();
+        $stream->skipAttributeGroups();
         $stream->skipTrivia();
 
         if ($stream->currentId() === \T_READONLY) {
@@ -1196,7 +1192,7 @@ final class Transpiler
         $stream->skipTrivia();
 
         if ($stream->currentText() === '(') {
-            $stream->skipBalanced('(', ')');
+            $this->scanAnonymousClassCtorArgs();
         }
 
         $prevScopeKind = $this->scopeKind;
@@ -1307,6 +1303,163 @@ final class Transpiler
             if ($isTopLevelDecl) {
                 $this->referencedFileAliases = $prevReferenced;
             }
+        }
+    }
+
+    private function isAnonymousClassAfterNew(): bool
+    {
+        $stream = $this->stream;
+        if ($stream->currentId() !== \T_NEW) {
+            return false;
+        }
+
+        $cp = $stream->checkpoint();
+
+        try {
+            $stream->advance();
+            $stream->skipAttributeGroups();
+            $stream->skipTrivia();
+
+            if ($stream->currentId() === \T_READONLY) {
+                $stream->advance();
+                $stream->skipTrivia();
+            }
+
+            return $stream->currentId() === \T_CLASS;
+        } finally {
+            $stream->rollback($cp);
+        }
+    }
+
+    private function scanAnonymousClassCtorArgs(): void
+    {
+        $stream = $this->stream;
+        if ($stream->currentText() !== '(') {
+            return;
+        }
+
+        $stream->advance();
+        $depth = 1;
+        $pendingAttrStartIdx = null;
+        $pendingAttrStartOffset = null;
+
+        while (! $stream->eof() && $depth > 0) {
+            $stream->skipTrivia();
+            $tok = $stream->current();
+            if ($tok === null) {
+                return;
+            }
+
+            if ($tok->id === \T_ATTRIBUTE) {
+                if ($pendingAttrStartIdx === null) {
+                    $pendingAttrStartIdx = $stream->index();
+                    $pendingAttrStartOffset = $tok->pos;
+                }
+                $stream->skipAttributeGroups();
+
+                continue;
+            }
+
+            if ($tok->text === '(') {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+                $depth++;
+                $stream->advance();
+
+                continue;
+            }
+
+            if ($tok->text === ')') {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+                $depth--;
+                $stream->advance();
+
+                continue;
+            }
+
+            if ($tok->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+                $this->processAnonymousClass();
+
+                continue;
+            }
+
+            if (
+                $tok->text === '<'
+                && $this->canStartShorthandGenericArrow($pendingAttrStartIdx ?? $stream->index())
+                && $this->tryProcessShorthandGenericArrow(
+                    null,
+                    null,
+                    $pendingAttrStartIdx,
+                    $pendingAttrStartOffset,
+                    $this->hasThisScope,
+                )
+            ) {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+
+                continue;
+            }
+
+            if (
+                $tok->id === \T_STATIC
+                && ! $this->startsHyphenatedType()
+                && $stream->peekSignificant(1)?->text === '<'
+                && $this->canStartShorthandGenericArrow($pendingAttrStartIdx ?? $stream->index())
+            ) {
+                $staticTok = $tok;
+                $staticIdx = $stream->index();
+                $cp = $stream->checkpoint();
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($this->tryProcessShorthandGenericArrow(
+                    $staticTok,
+                    $staticIdx,
+                    $pendingAttrStartIdx,
+                    $pendingAttrStartOffset,
+                    false,
+                )) {
+                    $pendingAttrStartIdx = null;
+                    $pendingAttrStartOffset = null;
+
+                    continue;
+                }
+                $stream->rollback($cp);
+            }
+
+            if (($tok->id === \T_FUNCTION || $tok->id === \T_FN || $tok->id === \T_STATIC) && ! $this->startsHyphenatedType()) {
+                $attrIdx = $pendingAttrStartIdx;
+                $attrOffset = $pendingAttrStartOffset;
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+
+                $prevScope = $this->scopeKind;
+                $prevTags = $this->headerTags;
+                $this->scopeKind = 'callable';
+                $this->headerTags = [];
+
+                try {
+                    if ($this->tryProcessDeclaration($attrIdx, $attrOffset)) {
+                        continue;
+                    }
+                } finally {
+                    $this->scopeKind = $prevScope;
+                    $this->headerTags = $prevTags;
+                }
+            }
+
+            if ($this->tryProcessExpressionToken()) {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+
+                continue;
+            }
+
+            $pendingAttrStartIdx = null;
+            $pendingAttrStartOffset = null;
+            $stream->advance();
         }
     }
 
@@ -1813,7 +1966,10 @@ final class Transpiler
                 $this->appendHoistedFileAliases($arrowTags);
             }
             $this->addDocblock($declOffset, $existingDoc, $arrowTags);
-            $this->replacePreservingLines($openTok->pos, $tpl['endOffset'], 'fn ');
+            $fnReplacement = ($staticTok !== null && $staticTok->pos + \strlen($staticTok->text) === $openTok->pos)
+                ? ' fn '
+                : 'fn ';
+            $this->replacePreservingLines($openTok->pos, $tpl['endOffset'], $fnReplacement);
 
             return true;
         } finally {
@@ -2151,12 +2307,29 @@ final class Transpiler
                 $stream->advance();
             }
 
-            $forceEraseToMixed = isset($erasedParamIndices[$paramIndex]);
+            $promotedPropName = ($isPromoted && $varName !== null) ? ltrim($varName, '$') : null;
+            $promotedInvariance = ($promotedPropName !== null && $this->classParents !== [])
+                ? HierarchySymbolScanner::resolvePropertyInvariance($this->classParents, $promotedPropName, $this->fileClasses)
+                : null;
+
+            $forceEraseToMixed = isset($erasedParamIndices[$paramIndex]) || $promotedInvariance === 'mixed';
+            $emittedNative = '';
 
             if ($paramType !== null) {
                 $this->recordUsedFileAliases($paramType->phpDocType);
                 $emittedNative = $paramType->nativePhpType;
-                if ($isOut || $forceEraseToMixed) {
+                if ($promotedInvariance === 'untyped' && $varTok !== null) {
+                    $emittedNative = '';
+                    $this->replacePreservingLines($paramType->startOffset, $varTok->pos, '');
+                    if ($varName !== null) {
+                        $tags[] = new DocblockTag('@param ' . $paramType->phpDocType . ' ' . $varName, [[
+                            'srcStart' => $paramType->startOffset,
+                            'srcEnd' => $paramType->endOffset,
+                            'tagRelStart' => 7,
+                            'tagRelEnd' => 7 + \strlen($paramType->phpDocType),
+                        ]]);
+                    }
+                } elseif ($isOut || $forceEraseToMixed) {
                     $emittedNative = 'mixed';
                     if ($paramType->nativePhpType !== 'mixed') {
                         $this->replacePreservingLines($paramType->startOffset, $paramType->endOffset, 'mixed');
@@ -2192,14 +2365,30 @@ final class Transpiler
                         'tagRelEnd' => 7 + \strlen($paramType->phpDocType),
                     ]]);
                 }
-                $paramMixedFlags[] = ($emittedNative === 'mixed');
+                $paramMixedFlags[] = ($emittedNative === 'mixed' || $emittedNative === '');
             } elseif ($varName !== null) {
                 $paramMixedFlags[] = true;
             }
             $paramIndex++;
 
             $promotedRichDocType = ($isPromoted && $paramType !== null && $paramType->isRich) ? $paramType->phpDocType : null;
-            $this->skipToParamEnd($isPromoted, $promotedRichDocType);
+            $hasPromotedHooks = false;
+            $hasPromotedSetHook = false;
+            $this->skipToParamEnd(
+                $isPromoted,
+                $promotedRichDocType,
+                $promotedInvariance !== null,
+                $hasPromotedHooks,
+                $hasPromotedSetHook,
+            );
+
+            if ($promotedPropName !== null) {
+                if ($paramType === null || $promotedInvariance === 'untyped') {
+                    $this->classPropMap[$promotedPropName] = 'untyped';
+                } elseif ($emittedNative === 'mixed' && (! $hasPromotedHooks || $hasPromotedSetHook)) {
+                    $this->classPropMap[$promotedPropName] = 'mixed';
+                }
+            }
 
             if ($stream->currentText() === ',') {
                 $stream->advance();
@@ -2308,66 +2497,119 @@ final class Transpiler
         ]]);
     }
 
-    private function recordUntypedPropertyNames(): void
+    private function processUntypedProperty(): void
     {
         $stream = $this->stream;
-        $cp = $stream->checkpoint();
+        $firstVar = $stream->current();
+        if ($firstVar === null || $firstVar->id !== \T_VARIABLE) {
+            return;
+        }
 
-        try {
-            $firstVar = $stream->current();
-            if ($firstVar === null || $firstVar->id !== \T_VARIABLE) {
-                return;
+        $this->classPropMap[ltrim($firstVar->text, '$')] = 'untyped';
+        $stream->advance();
+
+        $seenEquals = false;
+        $parenDepth = 0;
+        $bracketDepth = 0;
+
+        while (! $stream->eof()) {
+            $t = $stream->current();
+            if ($t === null) {
+                break;
             }
+            if ($t->text === ';' && $parenDepth === 0 && $bracketDepth === 0) {
+                $stream->advance();
 
-            $this->classPropMap[ltrim($firstVar->text, '$')] = 'untyped';
-            $stream->advance();
+                break;
+            }
+            if ($t->text === '=' && ! $seenEquals && $parenDepth === 0 && $bracketDepth === 0) {
+                $seenEquals = true;
+                $stream->advance();
 
-            $seenEquals = false;
-            while (! $stream->eof()) {
-                $t = $stream->current();
-                if ($t === null || $t->text === ';') {
-                    break;
-                }
-                if ($t->text === '=') {
-                    $seenEquals = true;
+                continue;
+            }
+            if (
+                $parenDepth === 0
+                && $bracketDepth === 0
+                && $t->text === ','
+                && $stream->peekSignificant(1)?->id === \T_VARIABLE
+            ) {
+                $seenEquals = false;
+                $stream->advance();
+                $stream->skipTrivia();
+                $nextVar = $stream->current();
+                if ($nextVar !== null && $nextVar->id === \T_VARIABLE) {
+                    $this->classPropMap[ltrim($nextVar->text, '$')] = 'untyped';
                     $stream->advance();
+                }
+
+                continue;
+            }
+            if ($t->id === \ord('{') && ! $seenEquals && $parenDepth === 0 && $bracketDepth === 0) {
+                $hasSetHook = false;
+                $this->processPropertyHooks(false, $hasSetHook, null);
+
+                break;
+            }
+            if ($seenEquals) {
+                if ($t->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
+                    $this->processAnonymousClass();
 
                     continue;
                 }
-                if ($t->text === ',' && $stream->peekSignificant(1)?->id === \T_VARIABLE) {
-                    $seenEquals = false;
+                if ($t->id === \T_FUNCTION || $t->id === \T_FN || ($t->id === \T_STATIC && ! $this->startsHyphenatedType())) {
+                    $prevScope = $this->scopeKind;
+                    $prevTags = $this->headerTags;
+                    $this->scopeKind = 'callable';
+                    $this->headerTags = [];
+
+                    try {
+                        if ($this->tryProcessDeclaration()) {
+                            continue;
+                        }
+                    } finally {
+                        $this->scopeKind = $prevScope;
+                        $this->headerTags = $prevTags;
+                    }
+                }
+                if ($this->tryProcessExpressionToken()) {
+                    continue;
+                }
+                if ($t->id === \ord('{') && $parenDepth === 0 && $bracketDepth === 0) {
+                    $hasSetHook = false;
+                    $this->processPropertyHooks(false, $hasSetHook, null);
+
+                    break;
+                }
+                if (TokenStream::isOpenBrace($t)) {
                     $stream->advance();
-                    $stream->skipTrivia();
-                    $nextVar = $stream->current();
-                    if ($nextVar !== null && $nextVar->id === \T_VARIABLE) {
-                        $this->classPropMap[ltrim($nextVar->text, '$')] = 'untyped';
-                        $stream->advance();
+                    $prevScope = $this->scopeKind;
+                    $prevTags = $this->headerTags;
+                    $this->scopeKind = 'callable';
+                    $this->headerTags = [];
+
+                    try {
+                        $this->scanBlock(stopAtCloseBrace: true);
+                    } finally {
+                        $this->scopeKind = $prevScope;
+                        $this->headerTags = $prevTags;
                     }
 
                     continue;
                 }
-                if (! $seenEquals && $t->id === \ord('{')) {
-                    break;
-                }
-                if ($t->text === '(') {
-                    $stream->skipBalanced('(', ')');
-
-                    continue;
-                }
-                if ($t->text === '[') {
-                    $stream->skipBalanced('[', ']');
-
-                    continue;
-                }
-                if (TokenStream::isOpenBrace($t)) {
-                    $stream->skipBalanced('{', '}');
-
-                    continue;
-                }
-                $stream->advance();
             }
-        } finally {
-            $stream->rollback($cp);
+
+            if ($t->text === '(') {
+                $parenDepth++;
+            } elseif ($t->text === ')' && $parenDepth > 0) {
+                $parenDepth--;
+            } elseif ($t->text === '[') {
+                $bracketDepth++;
+            } elseif ($t->text === ']' && $bracketDepth > 0) {
+                $bracketDepth--;
+            }
+
+            $stream->advance();
         }
     }
 
@@ -2467,16 +2709,10 @@ final class Transpiler
                 break;
             }
             if ($seenEquals) {
-                if ($t->id === \T_NEW) {
-                    $afterNew = $stream->peekSignificant(1);
-                    if (
-                        $afterNew !== null
-                        && ($afterNew->id === \T_CLASS || ($afterNew->id === \T_READONLY && $stream->peekSignificant(2)?->id === \T_CLASS))
-                    ) {
-                        $this->processAnonymousClass();
+                if ($t->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
+                    $this->processAnonymousClass();
 
-                        continue;
-                    }
+                    continue;
                 }
                 if ($t->id === \T_FUNCTION || $t->id === \T_FN || ($t->id === \T_STATIC && ! $this->startsHyphenatedType())) {
                     $prevScope = $this->scopeKind;
@@ -5285,8 +5521,13 @@ final class Transpiler
         return $third !== null && (TokenStream::isIdentifierLike($third) || $third->text === '{');
     }
 
-    private function skipToParamEnd(bool $isPromoted = false, ?string $promotedRichDocType = null): void
-    {
+    private function skipToParamEnd(
+        bool $isPromoted = false,
+        ?string $promotedRichDocType = null,
+        bool $forceEraseSetToMixed = false,
+        bool &$hasPromotedHooks = false,
+        bool &$hasPromotedSetHook = false,
+    ): void {
         $stream = $this->stream;
         $paren = 0;
         $bracket = 0;
@@ -5298,16 +5539,10 @@ final class Transpiler
                 return;
             }
 
-            if ($t->id === \T_NEW) {
-                $afterNew = $stream->peekSignificant(1);
-                if (
-                    $afterNew !== null
-                    && ($afterNew->id === \T_CLASS || ($afterNew->id === \T_READONLY && $stream->peekSignificant(2)?->id === \T_CLASS))
-                ) {
-                    $this->processAnonymousClass();
+            if ($t->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
+                $this->processAnonymousClass();
 
-                    continue;
-                }
+                continue;
             }
 
             if (
@@ -5337,8 +5572,8 @@ final class Transpiler
                 && $brace === 0
                 && $t->id === \ord('{')
             ) {
-                $hasSetHook = false;
-                $this->processPropertyHooks(false, $hasSetHook, $promotedRichDocType);
+                $hasPromotedHooks = true;
+                $this->processPropertyHooks($forceEraseSetToMixed, $hasPromotedSetHook, $promotedRichDocType);
 
                 continue;
             }

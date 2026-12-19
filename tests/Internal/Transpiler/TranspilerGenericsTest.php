@@ -129,7 +129,7 @@ TPHP;
         expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
             ->and($php)->toContain('/** @var positive-int */ public const int MAX_SIZE = 100;')
             ->and($php)->toContain('/** @var non-empty-string */ public string $name {')
-            ->and($php)->toContain('/** @extends Box<Dog> */ new class extends Box implements Stringable {')
+            ->and($php)->toContain('new /** @extends Box<Dog> */ class extends Box implements Stringable {')
         ;
     });
 
@@ -320,7 +320,7 @@ TPHP;
 
         expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
             ->and($php)->toContain('/** @var Box<int> */ public Box $box = /** @var Box<int> */ new Box(1);')
-            ->and($php)->toContain('/** @extends Box<Dog> */ new class extends Box {};')
+            ->and($php)->toContain('new /** @extends Box<Dog> */ class extends Box {};')
             ->and($php)->toContain('/** @var non-empty-string */ public string $label = \'init\' {')
             ->and($php)->toContain('set(string $v)')
         ;
