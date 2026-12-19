@@ -252,7 +252,14 @@ final class NativeTypeLowerer
                 return 'mixed';
             }
 
-            $key = $lower === '\closure' ? 'closure' : $lower;
+            if (str_contains($lower, '&')) {
+                $parts = array_map('trim', explode('&', $lower));
+                sort($parts);
+                $key = implode('&', $parts);
+            } else {
+                $key = $lower === '\closure' ? 'closure' : $lower;
+            }
+
             if (! isset($unique[$key])) {
                 $unique[$key] = $item;
             } elseif ($lower === '\closure') {

@@ -368,6 +368,9 @@ final class Transpiler
         $patches = $this->patches;
         $atStatementStart = true;
         $expectingCaseColon = false;
+        $caseParenDepth = 0;
+        $caseBracketDepth = 0;
+        $caseTernaryDepth = 0;
         $expectingControlParen = false;
         $controlParenDepth = 0;
         $pendingAttrStartIdx = null;
@@ -436,6 +439,9 @@ final class Transpiler
 
             if (TokenStream::isOpenBrace($tok)) {
                 $expectingCaseColon = false;
+                $caseParenDepth = 0;
+                $caseBracketDepth = 0;
+                $caseTernaryDepth = 0;
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
                 $stream->advance();
@@ -447,6 +453,9 @@ final class Transpiler
 
             if ($tok->text === ';' || $tok->id === \T_OPEN_TAG || $tok->id === \T_CLOSE_TAG) {
                 $expectingCaseColon = false;
+                $caseParenDepth = 0;
+                $caseBracketDepth = 0;
+                $caseTernaryDepth = 0;
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
                 $stream->advance();
@@ -457,6 +466,9 @@ final class Transpiler
 
             if ($tok->id === \T_CASE || $tok->id === \T_DEFAULT) {
                 $expectingCaseColon = true;
+                $caseParenDepth = 0;
+                $caseBracketDepth = 0;
+                $caseTernaryDepth = 0;
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
                 $stream->advance();
@@ -465,14 +477,70 @@ final class Transpiler
                 continue;
             }
 
-            if ($tok->text === ':' && $expectingCaseColon) {
-                $expectingCaseColon = false;
-                $pendingAttrStartIdx = null;
-                $pendingAttrStartOffset = null;
-                $stream->advance();
-                $atStatementStart = true;
+            if ($expectingCaseColon) {
+                if ($tok->text === '(') {
+                    $caseParenDepth++;
+                    $pendingAttrStartIdx = null;
+                    $pendingAttrStartOffset = null;
+                    $stream->advance();
+                    $atStatementStart = false;
 
-                continue;
+                    continue;
+                }
+                if ($tok->text === ')' && $caseParenDepth > 0) {
+                    $caseParenDepth--;
+                    $pendingAttrStartIdx = null;
+                    $pendingAttrStartOffset = null;
+                    $stream->advance();
+                    $atStatementStart = false;
+
+                    continue;
+                }
+                if ($tok->text === '[') {
+                    $caseBracketDepth++;
+                    $pendingAttrStartIdx = null;
+                    $pendingAttrStartOffset = null;
+                    $stream->advance();
+                    $atStatementStart = false;
+
+                    continue;
+                }
+                if ($tok->text === ']' && $caseBracketDepth > 0) {
+                    $caseBracketDepth--;
+                    $pendingAttrStartIdx = null;
+                    $pendingAttrStartOffset = null;
+                    $stream->advance();
+                    $atStatementStart = false;
+
+                    continue;
+                }
+                if ($tok->text === '?' && $caseParenDepth === 0 && $caseBracketDepth === 0) {
+                    $caseTernaryDepth++;
+                    $pendingAttrStartIdx = null;
+                    $pendingAttrStartOffset = null;
+                    $stream->advance();
+                    $atStatementStart = false;
+
+                    continue;
+                }
+                if ($tok->text === ':') {
+                    $pendingAttrStartIdx = null;
+                    $pendingAttrStartOffset = null;
+                    if ($caseParenDepth === 0 && $caseBracketDepth === 0 && $caseTernaryDepth === 0) {
+                        $expectingCaseColon = false;
+                        $stream->advance();
+                        $atStatementStart = true;
+
+                        continue;
+                    }
+                    if ($caseParenDepth === 0 && $caseBracketDepth === 0 && $caseTernaryDepth > 0) {
+                        $caseTernaryDepth--;
+                    }
+                    $stream->advance();
+                    $atStatementStart = false;
+
+                    continue;
+                }
             }
 
             if ($atStatementStart && ($tok->id === \T_ELSE || $tok->id === \T_DO)) {
@@ -709,6 +777,7 @@ final class Transpiler
 
         $parenDepth = 0;
         $bracketDepth = 0;
+        $ternaryDepth = 0;
         $pendingAttrStartIdx = null;
         $pendingAttrStartOffset = null;
 
@@ -727,6 +796,7 @@ final class Transpiler
                     || $tok->text === ','
                     || $tok->text === ')'
                     || $tok->text === ']'
+                    || ($tok->text === ':' && $ternaryDepth === 0)
                     || TokenStream::isCloseBrace($tok)
                     || $tok->id === \T_CLOSE_TAG
                 )
@@ -775,6 +845,24 @@ final class Transpiler
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
                 $bracketDepth--;
+                $stream->advance();
+
+                continue;
+            }
+
+            if ($parenDepth === 0 && $bracketDepth === 0 && $tok->text === '?') {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+                $ternaryDepth++;
+                $stream->advance();
+
+                continue;
+            }
+
+            if ($parenDepth === 0 && $bracketDepth === 0 && $tok->text === ':' && $ternaryDepth > 0) {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+                $ternaryDepth--;
                 $stream->advance();
 
                 continue;
@@ -5532,80 +5620,86 @@ final class Transpiler
         $paren = 0;
         $bracket = 0;
         $brace = 0;
+        $prevHasThis = $this->hasThisScope;
+        $this->hasThisScope = false;
 
-        while (! $stream->eof()) {
-            $t = $stream->current();
-            if ($t === null) {
-                return;
-            }
-
-            if ($t->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
-                $this->processAnonymousClass();
-
-                continue;
-            }
-
-            if (
-                $t->id === \T_FUNCTION
-                || $t->id === \T_FN
-                || ($t->id === \T_STATIC && ! $this->startsHyphenatedType())
-            ) {
-                $prevScope = $this->scopeKind;
-                $prevTags = $this->headerTags;
-                $this->scopeKind = 'callable';
-                $this->headerTags = [];
-
-                try {
-                    if ($this->tryProcessDeclaration()) {
-                        continue;
-                    }
-                } finally {
-                    $this->scopeKind = $prevScope;
-                    $this->headerTags = $prevTags;
-                }
-            }
-
-            if (
-                $isPromoted
-                && $paren === 0
-                && $bracket === 0
-                && $brace === 0
-                && $t->id === \ord('{')
-            ) {
-                $hasPromotedHooks = true;
-                $this->processPropertyHooks($forceEraseSetToMixed, $hasPromotedSetHook, $promotedRichDocType);
-
-                continue;
-            }
-
-            if ($t->text === '(') {
-                $paren++;
-            } elseif ($t->text === ')') {
-                if ($paren === 0 && $bracket === 0 && $brace === 0) {
+        try {
+            while (! $stream->eof()) {
+                $t = $stream->current();
+                if ($t === null) {
                     return;
                 }
-                if ($paren > 0) {
-                    $paren--;
-                }
-            } elseif ($t->text === '[') {
-                $bracket++;
-            } elseif ($t->text === ']') {
-                if ($bracket > 0) {
-                    $bracket--;
-                }
-            } elseif (TokenStream::isOpenBrace($t)) {
-                $brace++;
-            } elseif (TokenStream::isCloseBrace($t)) {
-                if ($brace > 0) {
-                    $brace--;
-                }
-            } elseif ($t->text === ',' && $paren === 0 && $bracket === 0 && $brace === 0) {
-                return;
-            } elseif ($t->id === \T_NEW && $this->tryProcessGenericNew()) {
-                continue;
-            }
 
-            $stream->advance();
+                if ($t->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
+                    $this->processAnonymousClass();
+
+                    continue;
+                }
+
+                if (
+                    $t->id === \T_FUNCTION
+                    || $t->id === \T_FN
+                    || ($t->id === \T_STATIC && ! $this->startsHyphenatedType())
+                ) {
+                    $prevScope = $this->scopeKind;
+                    $prevTags = $this->headerTags;
+                    $this->scopeKind = 'callable';
+                    $this->headerTags = [];
+
+                    try {
+                        if ($this->tryProcessDeclaration()) {
+                            continue;
+                        }
+                    } finally {
+                        $this->scopeKind = $prevScope;
+                        $this->headerTags = $prevTags;
+                    }
+                }
+
+                if (
+                    $isPromoted
+                    && $paren === 0
+                    && $bracket === 0
+                    && $brace === 0
+                    && $t->id === \ord('{')
+                ) {
+                    $hasPromotedHooks = true;
+                    $this->processPropertyHooks($forceEraseSetToMixed, $hasPromotedSetHook, $promotedRichDocType);
+
+                    continue;
+                }
+
+                if ($t->text === '(') {
+                    $paren++;
+                } elseif ($t->text === ')') {
+                    if ($paren === 0 && $bracket === 0 && $brace === 0) {
+                        return;
+                    }
+                    if ($paren > 0) {
+                        $paren--;
+                    }
+                } elseif ($t->text === '[') {
+                    $bracket++;
+                } elseif ($t->text === ']') {
+                    if ($bracket > 0) {
+                        $bracket--;
+                    }
+                } elseif (TokenStream::isOpenBrace($t)) {
+                    $brace++;
+                } elseif (TokenStream::isCloseBrace($t)) {
+                    if ($brace > 0) {
+                        $brace--;
+                    }
+                } elseif ($t->text === ',' && $paren === 0 && $bracket === 0 && $brace === 0) {
+                    return;
+                } elseif ($this->tryProcessExpressionToken()) {
+                    continue;
+                }
+
+                $stream->advance();
+            }
+        } finally {
+            $this->hasThisScope = $prevHasThis;
         }
     }
 

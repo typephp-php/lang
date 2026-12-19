@@ -689,6 +689,19 @@ final class TypeParser
             ];
         }
 
+        if ($stream->peekText() === '*' && ! str_contains($name, '-')) {
+            /** @var PhpToken $star */
+            $star = $stream->advance();
+
+            return [
+                'phpDoc' => $name . '*',
+                'native' => 'mixed',
+                'isRich' => true,
+                'endOffset' => $star->pos + 1,
+                'endLine' => $star->line,
+            ];
+        }
+
         $lowerName = strtolower($name);
         $rawNext = $stream->rawPeek();
 
@@ -970,11 +983,11 @@ final class TypeParser
         if ($stream->currentText() === ':') {
             $stream->advance();
             $stream->skipTrivia();
-            $returnType = self::parsePrimary($stream, $templates, $aliasNativeTypes, false, true, $deferUnknownError, $deferredError);
+            $returnType = self::parseIntersection($stream, $templates, $aliasNativeTypes, false, true, $deferUnknownError, $deferredError);
             if ($returnType === null) {
                 throw new TranspileError("Expected return type after `:` in {$baseName}(...):", $stream->sourceFile(), $stream->currentLine());
             }
-            $returnDoc = ': ' . $returnType['phpDoc'];
+            $returnDoc = ': ' . self::formatArrowReturnPhpDoc($returnType['phpDoc']);
             $endOffset = $returnType['endOffset'];
             $endLine = $returnType['endLine'];
         } else {
@@ -1359,9 +1372,16 @@ final class TypeParser
                 if ($stream->currentId() === \T_ELLIPSIS) {
                     $stream->advance();
                     $restDoc = '...';
-                    if ($stream->peekText() === '<') {
+                    $stream->skipTrivia();
+                    if ($stream->currentText() === '<') {
                         $restGen = self::parseGenericArgumentList($stream, $templates, $aliasNativeTypes, false, $deferUnknownError, $deferredError);
                         $restDoc .= '<' . implode(', ', $restGen['phpDocArgs']) . '>';
+                    } elseif ($stream->currentText() !== '}' && $stream->currentText() !== ',') {
+                        $restType = self::parseUnion($stream, $templates, $aliasNativeTypes, false, false, $deferUnknownError, $deferredError);
+                        if ($restType === null) {
+                            throw new TranspileError("Expected rest type after `...` in `{$baseName}{...}` shape", $stream->sourceFile(), $stream->currentLine());
+                        }
+                        $restDoc .= self::normalizeShapeRestPhpDoc($restType['phpDoc']);
                     }
                     $items[] = $restDoc;
                 } else {
@@ -1432,11 +1452,19 @@ final class TypeParser
         if ($tok->id === \T_CONSTANT_ENCAPSED_STRING || $tok->id === \T_LNUMBER) {
             $stream->advance();
             $keyText = $tok->text;
+        } elseif ($tok->text === '-' && $stream->rawPeek(1)?->id === \T_LNUMBER) {
+            $stream->advance();
+            /** @var PhpToken $numTok */
+            $numTok = $stream->advance();
+            $keyText = '-' . $numTok->text;
         } elseif (TokenStream::isNameToken($tok) || TokenStream::isIdentifierLike($tok)) {
             $stream->advance();
             $keyText = $tok->text;
 
-            while ($stream->peekText() === '-' && TokenStream::isIdentifierLike($stream->rawPeek(1))) {
+            while (
+                $stream->peekText() === '-'
+                && ($stream->rawPeek(1)?->id === \T_LNUMBER || TokenStream::isIdentifierLike($stream->rawPeek(1)))
+            ) {
                 $stream->advance();
                 /** @var PhpToken $part */
                 $part = $stream->advance();
@@ -1534,6 +1562,23 @@ final class TypeParser
         }
 
         return $base;
+    }
+
+    private static function normalizeShapeRestPhpDoc(string $phpDoc): string
+    {
+        if (str_ends_with($phpDoc, '[]')) {
+            return '<' . substr($phpDoc, 0, -2) . '>';
+        }
+
+        $anglePos = strpos($phpDoc, '<');
+        if ($anglePos !== false && str_ends_with($phpDoc, '>')) {
+            $base = strtolower(substr($phpDoc, 0, $anglePos));
+            if (\in_array($base, ['array', 'list', 'non-empty-array', 'non-empty-list'], true)) {
+                return substr($phpDoc, $anglePos);
+            }
+        }
+
+        return '<' . $phpDoc . '>';
     }
 
     private static function createUnknownHyphenatedTypeError(string $name, string $file, int $line): TranspileError

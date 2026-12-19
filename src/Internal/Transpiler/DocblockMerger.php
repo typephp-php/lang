@@ -48,17 +48,22 @@ final class DocblockMerger
             if ($clean === $tagObj->text) {
                 $sanitized[] = $tagObj;
             } else {
-                $cleanLen = \strlen($clean);
-                $clamped = [];
+                $collapsed = self::collapseTagWithOffsetMap($tagObj->text);
+                $map = $collapsed['map'];
+                $maxIdx = \count($map) - 1;
+                $cleanLen = \strlen($collapsed['text']);
+                $remapped = [];
                 foreach ($tagObj->relocations as $rel) {
-                    $clamped[] = [
+                    $startIdx = max(0, min($rel['tagRelStart'], $maxIdx));
+                    $endIdx = max($startIdx, min($rel['tagRelEnd'], $maxIdx));
+                    $remapped[] = [
                         'srcStart' => $rel['srcStart'],
                         'srcEnd' => $rel['srcEnd'],
-                        'tagRelStart' => min($rel['tagRelStart'], $cleanLen),
-                        'tagRelEnd' => min($rel['tagRelEnd'], $cleanLen),
+                        'tagRelStart' => min($map[$startIdx], $cleanLen),
+                        'tagRelEnd' => min($map[$endIdx], $cleanLen),
                     ];
                 }
-                $sanitized[] = new DocblockTag($clean, $clamped);
+                $sanitized[] = new DocblockTag($collapsed['text'], $remapped);
             }
         }
 
@@ -246,8 +251,21 @@ final class DocblockMerger
             return trim($tag);
         }
 
+        return self::collapseTagWithOffsetMap($tag)['text'];
+    }
+
+    /**
+     * Collapses newlines and surrounding indentation into single spaces while building
+     * a byte-offset map from the input tag (`0..strlen($tag)`) to the collapsed output.
+     *
+     * @return array{text: string, map: list<int>}
+     */
+    private static function collapseTagWithOffsetMap(string $tag): array
+    {
         $len = \strlen($tag);
         $out = '';
+        /** @var array<int, int> $rawMap */
+        $rawMap = [];
         $inQuote = null;
         $inWs = false;
 
@@ -255,9 +273,11 @@ final class DocblockMerger
             $ch = $tag[$i];
 
             if ($inQuote !== null) {
+                $rawMap[$i] = \strlen($out);
                 $out .= $ch;
                 if ($ch === '\\' && $i + 1 < $len) {
                     $i++;
+                    $rawMap[$i] = \strlen($out);
                     $out .= $tag[$i];
 
                     continue;
@@ -272,12 +292,14 @@ final class DocblockMerger
             if ($ch === '\'' || $ch === '"') {
                 $inQuote = $ch;
                 $inWs = false;
+                $rawMap[$i] = \strlen($out);
                 $out .= $ch;
 
                 continue;
             }
 
             if ($ch === "\r" || $ch === "\n") {
+                $rawMap[$i] = \strlen($out);
                 if (! $inWs && $out !== '') {
                     $out .= ' ';
                 }
@@ -285,12 +307,14 @@ final class DocblockMerger
 
                 while ($i + 1 < $len && ($tag[$i + 1] === ' ' || $tag[$i + 1] === "\t")) {
                     $i++;
+                    $rawMap[$i] = \strlen($out);
                 }
 
                 continue;
             }
 
             if ($ch === ' ' || $ch === "\t") {
+                $rawMap[$i] = \strlen($out);
                 if (! $inWs && $out !== '') {
                     $out .= ' ';
                     $inWs = true;
@@ -300,10 +324,21 @@ final class DocblockMerger
             }
 
             $inWs = false;
+            $rawMap[$i] = \strlen($out);
             $out .= $ch;
         }
 
-        return trim($out);
+        $rawMap[$len] = \strlen($out);
+        $trimmed = rtrim($out);
+        $trimmedLen = \strlen($trimmed);
+
+        /** @var list<int> $map */
+        $map = [];
+        for ($i = 0; $i <= $len; $i++) {
+            $map[] = min($rawMap[$i], $trimmedLen);
+        }
+
+        return ['text' => $trimmed, 'map' => $map];
     }
 
     /**
