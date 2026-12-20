@@ -7,7 +7,7 @@
         "typephp/typephp": "*"
     },
     "require-dev": {
-        "pestphp/pest": "^5.0",
+        "pestphp/pest": "^3.0|^4.0|^5.0",
         "phpstan/phpstan": "^2.0",
         "laravel/pint": "^1.0"
     },
@@ -32,10 +32,10 @@
             "TypePHP\\Lang\\Internal\\Cli\\ShimInstaller::installFromComposer"
         ],
         "qa": [
-          "vendor/bin/pint --parallel",
-          "vendor/bin/phpstan analyse",
-          "vendor/bin/pest --compact"
-       ]
+            "vendor/bin/pint --parallel",
+            "vendor/bin/phpstan analyse",
+            "vendor/bin/pest --compact"
+        ]
     },
     "config": {
         "allow-plugins": {
