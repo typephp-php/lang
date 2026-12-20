@@ -188,7 +188,7 @@ TPHP);
             );
             expect($sideBySideBridge)->toContain("'/src/helpers.tphp'")
                 ->and($sideBySideBridge)->toContain("'/src/helpers.php'")
-                ->and($sideBySideBridge)->toContain('Cannot load')
+                ->and($sideBySideBridge)->toContain('Missing compiled file for')
             ;
         } finally {
             phase3RemoveDir($tmpDir);

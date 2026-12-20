@@ -71,24 +71,48 @@ final class BuildCommand
                 continue;
             }
             if (str_starts_with($arg, '--out=')) {
-                $outDir = substr($arg, 6);
+                $val = trim(substr($arg, 6));
+                if ($val === '') {
+                    $this->writeCliError($errorStream, 'Option --out requires a non-empty directory path.');
+
+                    return 1;
+                }
+                $outDir = $val;
 
                 continue;
             }
-            if ($arg === '-o' && isset($args[$i + 1])) {
-                $outDir = $args[$i + 1];
+            if ($arg === '-o') {
+                $next = $args[$i + 1] ?? null;
+                if ($next === null || trim($next) === '' || str_starts_with($next, '-')) {
+                    $this->writeCliError($errorStream, 'Option -o requires a directory path.');
+
+                    return 1;
+                }
+                $outDir = trim($next);
                 $i++;
 
                 continue;
             }
             if (str_starts_with($arg, '--bridge=')) {
-                $bridgeOverride = substr($arg, 9);
+                $val = trim(substr($arg, 9));
+                if ($val === '') {
+                    $this->writeCliError($errorStream, 'Option --bridge requires a non-empty file path.');
+
+                    return 1;
+                }
+                $bridgeOverride = $val;
                 $initBridge = true;
 
                 continue;
             }
-            if ($arg === '--bridge' && isset($args[$i + 1])) {
-                $bridgeOverride = $args[$i + 1];
+            if ($arg === '--bridge') {
+                $next = $args[$i + 1] ?? null;
+                if ($next === null || trim($next) === '' || str_starts_with($next, '-')) {
+                    $this->writeCliError($errorStream, 'Option --bridge requires a file path.');
+
+                    return 1;
+                }
+                $bridgeOverride = trim($next);
                 $initBridge = true;
                 $i++;
 
@@ -104,10 +128,9 @@ final class BuildCommand
                 emitAutoloadOverride: $emitAutoload,
             );
         } catch (Throwable $e) {
-            fwrite($errorStream, "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Build Error', 'bold') . "\n\n");
-            fwrite(
+            $this->writeCliError(
                 $errorStream,
-                '  ' . $c('✗', 'red') . ' ' . $e->getMessage() . ' in ' . $e->getFile() . ' on line ' . $e->getLine() . "\n\n",
+                $e->getMessage() . ' in ' . $e->getFile() . ' on line ' . $e->getLine(),
             );
 
             return 1;
@@ -119,15 +142,17 @@ final class BuildCommand
 
         if ($initBridge) {
             $projectRoot = Config::getProjectRoot();
-            $bridgePath = self::resolveBridgePath($bridgeOverride, $projectRoot);
+            $realRoot = realpath($projectRoot);
+            $canonicalRoot = str_replace('\\', '/', $realRoot !== false ? $realRoot : $projectRoot);
+            $bridgePath = self::resolveBridgePath($bridgeOverride, $canonicalRoot);
             $bridgeResult = AutoloadGenerator::writeBridge(
                 $bridgePath,
-                $projectRoot,
+                $canonicalRoot,
                 $result['out_dir'],
                 Config::getFiles(),
             );
-            $bridgeRel = AutoloadGenerator::relativePath($projectRoot, $bridgeResult['path']) ?? $bridgeResult['path'];
-            $bridgeRegistered = BuildAuditor::isBridgeRegisteredInComposer($projectRoot, $bridgeResult['path']);
+            $bridgeRel = AutoloadGenerator::relativePath($canonicalRoot, $bridgeResult['path']) ?? $bridgeResult['path'];
+            $bridgeRegistered = BuildAuditor::isBridgeRegisteredInComposer($canonicalRoot, $bridgeResult['path']);
         }
 
         fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('AOT Build', 'bold') . "\n\n");
@@ -185,6 +210,16 @@ final class BuildCommand
         }
 
         return 0;
+    }
+
+    /**
+     * @param resource $errorStream
+     */
+    private function writeCliError($errorStream, string $message): void
+    {
+        $c = [CliFormatter::class, 'color'];
+        fwrite($errorStream, "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Build Error', 'bold') . "\n\n");
+        fwrite($errorStream, '  ' . $c('✗', 'red') . ' ' . $message . "\n\n");
     }
 
     private static function resolveBridgePath(?string $override, string $projectRoot): string

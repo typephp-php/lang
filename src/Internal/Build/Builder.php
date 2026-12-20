@@ -113,13 +113,43 @@ final class Builder
                 $outMtime = @filemtime($targetPhp);
 
                 if ($srcMtime !== false && $outMtime !== false && $outMtime >= $srcMtime) {
-                    $skipped++;
-                    $emittedFiles[] = $targetPhp;
-                    $canonicalTarget = self::canonicalizePath($targetPhp);
-                    $compiledTargets[$canonicalTarget] = true;
-                    $expectedTargets[$canonicalTarget] = true;
+                    $needsRecompileForRequires = false;
 
-                    continue;
+                    if ($effectiveRewriteRequires) {
+                        $existingPhp = @file_get_contents($targetPhp);
+                        if (
+                            \is_string($existingPhp)
+                            && (stripos($existingPhp, 'require') !== false || stripos($existingPhp, 'include') !== false)
+                        ) {
+                            $checkRewrite = AotRequireRewriter::rewrite(
+                                php: $existingPhp,
+                                sourceFile: $sourceFile,
+                                targetPhp: $targetPhp,
+                                compiledSourceMap: $compiledSourceMap,
+                                projectRoot: $projectRoot,
+                                resolvedOutDir: $resolvedOutDir,
+                                copyPhp: $effectiveCopyPhp,
+                            );
+
+                            if ($checkRewrite['code'] !== $existingPhp) {
+                                $needsRecompileForRequires = true;
+                            } else {
+                                foreach ($checkRewrite['diagnostics'] as $diag) {
+                                    $diagnostics[] = $diag;
+                                }
+                            }
+                        }
+                    }
+
+                    if (! $needsRecompileForRequires) {
+                        $skipped++;
+                        $emittedFiles[] = $targetPhp;
+                        $canonicalTarget = self::canonicalizePath($targetPhp);
+                        $compiledTargets[$canonicalTarget] = true;
+                        $expectedTargets[$canonicalTarget] = true;
+
+                        continue;
+                    }
                 }
             }
 
@@ -214,7 +244,7 @@ final class Builder
         }
 
         if ($resolvedOutDir !== null && is_dir($resolvedOutDir) && self::isSafeCleanDir($resolvedOutDir, $projectRoot)) {
-            $pruned = self::pruneOrphanGeneratedFiles($resolvedOutDir, $expectedTargets);
+            $pruned = self::pruneOrphanGeneratedFiles($resolvedOutDir, $expectedTargets, $effectiveCopyPhp, $projectRoot);
         }
 
         foreach (
@@ -228,6 +258,7 @@ final class Builder
                 compiledSourceMap: $compiledSourceMap,
                 copiedSourceFiles: $copiedSourceFiles,
                 overwrittenUnmarked: $overwrittenUnmarked,
+                emittedFiles: $emittedFiles,
             ) as $diag
         ) {
             $diagnostics[] = $diag;
@@ -601,15 +632,24 @@ final class Builder
     }
 
     /**
-     * Deletes orphaned `/* @tphp-generated *\/` `.php` files inside `$resolvedOutDir`
-     * that are no longer part of `$expectedTargets`, then removes empty subdirectories
-     * while leaving `$resolvedOutDir` itself intact.
+     * Deletes orphaned `/* @tphp-generated *\/` `.php` files (and deleted `copy_php` mirrors
+     * matching configured `lang.paths`) inside `$resolvedOutDir` that are no longer part of
+     * `$expectedTargets`, then removes empty subdirectories while leaving `$resolvedOutDir`
+     * and custom `AfterBuildHook` artifacts intact.
      *
      * @param array<string, true> $expectedTargets Canonicalized target file paths
      */
-    private static function pruneOrphanGeneratedFiles(string $resolvedOutDir, array $expectedTargets): int
-    {
+    private static function pruneOrphanGeneratedFiles(
+        string $resolvedOutDir,
+        array $expectedTargets,
+        bool $copyPhp,
+        string $projectRoot,
+    ): int {
         $pruned = 0;
+        $normOutDir = self::canonicalizePath($resolvedOutDir);
+        $normRoot = self::canonicalizePath($projectRoot);
+        $paths = Config::getPaths();
+        $excludes = Config::getExclude();
 
         $iterator = new RecursiveIteratorIterator(
             new RecursiveDirectoryIterator($resolvedOutDir, FilesystemIterator::SKIP_DOTS),
@@ -640,8 +680,26 @@ final class Builder
                 continue;
             }
 
-            if (self::hasGeneratedMarker($canonical) && @unlink($item->getPathname())) {
-                $pruned++;
+            if (self::hasGeneratedMarker($canonical)) {
+                if (@unlink($item->getPathname())) {
+                    $pruned++;
+                }
+
+                continue;
+            }
+
+            if ($copyPhp && str_starts_with($canonical, $normOutDir . '/')) {
+                $rel = substr($canonical, \strlen($normOutDir) + 1);
+                if (! str_starts_with($rel, '_external/')) {
+                    $originCandidate = $normRoot . '/' . $rel;
+                    if (
+                        ! is_file($originCandidate)
+                        && PathMatcher::isPathIncluded($originCandidate, $paths, $excludes, '', $normRoot)
+                        && @unlink($item->getPathname())
+                    ) {
+                        $pruned++;
+                    }
+                }
             }
         }
 

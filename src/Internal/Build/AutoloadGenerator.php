@@ -71,16 +71,20 @@ final class AutoloadGenerator
         foreach ($langFiles as $entry) {
             $absSource = self::resolveProjectFile($entry, $projectRoot);
             $targetPhp = Builder::resolveOutputPath($absSource, $normOutDir, $projectRoot);
-            if (! is_file($targetPhp)) {
+
+            $resolvedInclude = null;
+            if (is_file($targetPhp)) {
+                $resolvedInclude = self::canonicalizePath($targetPhp);
+            } elseif (str_ends_with(strtolower($absSource), '.php') && is_file($absSource)) {
+                $resolvedInclude = self::canonicalizePath($absSource);
+            }
+
+            if ($resolvedInclude === null || isset($seenRequires[$resolvedInclude])) {
                 continue;
             }
 
-            $canonicalTarget = self::canonicalizePath($targetPhp);
-            if (isset($seenRequires[$canonicalTarget])) {
-                continue;
-            }
-            $seenRequires[$canonicalTarget] = true;
-            $requireExprs[] = self::toPhpPathExpr($canonicalTarget, $canonicalOutDir);
+            $seenRequires[$resolvedInclude] = true;
+            $requireExprs[] = self::toPhpPathExpr($resolvedInclude, $canonicalOutDir);
         }
 
         $lines = [
@@ -245,9 +249,9 @@ final class AutoloadGenerator
             $lines[] = '        require_once $__tphpCompiled;';
             $lines[] = '    } elseif ($__tphpJitActive && is_file($__tphpSrc)) {';
             $lines[] = '        require_once $__tphpSrc;';
-            $lines[] = '    } elseif (! $__tphpInstalled && is_file($__tphpSrc)) {';
+            $lines[] = '    } elseif (! $__tphpInstalled) {';
             $lines[] = '        throw new \RuntimeException(';
-            $lines[] = '            "Cannot load \'{$__tphpLabel}\' without \'typephp/lang\'. Run `vendor/bin/tphp build` before uninstalling `typephp/lang`.",';
+            $lines[] = '            "Missing compiled file for \'{$__tphpLabel}\'. Run `vendor/bin/tphp build` before uninstalling `typephp/lang`.",';
             $lines[] = '        );';
             $lines[] = '    }';
             $lines[] = '}';

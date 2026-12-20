@@ -11,8 +11,9 @@ use TypePHP\Lang\Internal\Transpiler\TokenStream;
 /**
  * Pure `\PhpToken` AOT rewriter converting static literal `require`/`include` targets
  * ending in `.tphp` into `.php` when the target is part of the compiled build, while
- * reporting uncompiled `.tphp` targets, `_external/` path mismatches, and handwritten
- * `.php` siblings missing in isolated `out_dir` builds without `copy_php`.
+ * reporting uncompiled `.tphp` targets, split unrewritable `.tphp` literals, `_external/`
+ * path mismatches, and handwritten `.php` siblings missing in isolated `out_dir` builds
+ * without `copy_php`.
  *
  * @phpstan-type BuildDiagnostic array{
  *     severity: 'warning'|'error',
@@ -144,6 +145,14 @@ final class AotRequireRewriter
 
             $canonicalSource = self::canonicalizePath($sourceEval);
 
+            if ($isTphp && ! isset($compiledSourceMap[$canonicalSource]) && ! $isDirAnchored && ! self::isAbsolutePath($tail)) {
+                $rootCandidate = self::canonicalizePath(self::normalizePath($normRoot . '/' . $tail));
+                if (isset($compiledSourceMap[$rootCandidate])) {
+                    $canonicalSource = $rootCandidate;
+                    $targetEvalBase = $normRoot;
+                }
+            }
+
             if ($isTphp) {
                 if (! isset($compiledSourceMap[$canonicalSource])) {
                     $diagnostics[] = [
@@ -185,6 +194,14 @@ final class AotRequireRewriter
 
                 if ($extStart > $lastToken->pos && strtolower(substr($php, $extStart, 5)) === '.tphp') {
                     $patches->add($extStart, $extEnd, '.php');
+                } else {
+                    $diagnostics[] = [
+                        'severity' => 'error',
+                        'code' => 'unrewritable_tphp_require',
+                        'file' => $sourceFile,
+                        'line' => $line,
+                        'message' => "Static {$keyword} splits the '.tphp' extension across tokens ('{$tail}') and could not be rewritten safely to '.php'. Combine the filename into a single string literal.",
+                    ];
                 }
 
                 continue;
@@ -221,8 +238,9 @@ final class AotRequireRewriter
 
     /**
      * Parses a static `require`/`include` path expression composed of an optional leading
-     * `__DIR__` / `dirname(__DIR__[, N])` base concatenated with constant string literals.
-     * Returns `null` for dynamic variables, expressions, or interpolated strings.
+     * `__DIR__` / `dirname(__DIR__[, N])` / `dirname(__FILE__[, N])` base concatenated with
+     * constant string literals and `DIRECTORY_SEPARATOR`. Returns `null` for dynamic variables,
+     * expressions, or interpolated strings.
      *
      * @return array{levels: int<0, max>|null, tail: string, lastToken: PhpToken}|null
      */
@@ -243,16 +261,24 @@ final class AotRequireRewriter
 
         if ($levels === null) {
             $first = $stream->current();
-            if ($first === null || $first->id !== \T_CONSTANT_ENCAPSED_STRING) {
+            if ($first === null) {
                 return null;
             }
-            $decoded = self::decodeConstantString($first->text);
-            if ($decoded === null) {
+
+            if (self::isDirectorySeparatorToken($first)) {
+                $tail = '/';
+                $stream->advance();
+            } elseif ($first->id === \T_CONSTANT_ENCAPSED_STRING) {
+                $decoded = self::decodeConstantString($first->text);
+                if ($decoded === null) {
+                    return null;
+                }
+                $tail = $decoded;
+                $lastToken = $first;
+                $stream->advance();
+            } else {
                 return null;
             }
-            $tail = $decoded;
-            $lastToken = $first;
-            $stream->advance();
         }
 
         while (true) {
@@ -272,7 +298,18 @@ final class AotRequireRewriter
             $stream->skipTrivia();
 
             $segTok = $stream->current();
-            if ($segTok === null || $segTok->id !== \T_CONSTANT_ENCAPSED_STRING) {
+            if ($segTok === null) {
+                return null;
+            }
+
+            if (self::isDirectorySeparatorToken($segTok)) {
+                $tail .= '/';
+                $stream->advance();
+
+                continue;
+            }
+
+            if ($segTok->id !== \T_CONSTANT_ENCAPSED_STRING) {
                 return null;
             }
 
@@ -310,7 +347,7 @@ final class AotRequireRewriter
     }
 
     /**
-     * Parses `__DIR__` (`0`) or nested `dirname(__DIR__[, N])` (`>= 1`) expressions.
+     * Parses `__DIR__` (`0`) or nested `dirname(__DIR__[, N])` / `dirname(__FILE__[, N])` (`>= 0`) expressions.
      *
      * @return int<0, max>|null
      */
@@ -348,11 +385,16 @@ final class AotRequireRewriter
         $stream->advance();
         $stream->skipTrivia();
 
-        $innerLevels = self::tryConsumeDirLevels($stream);
-        if ($innerLevels === null) {
-            $stream->rollback($cp);
+        $innerLevels = null;
+        if ($stream->currentId() === \T_FILE) {
+            $stream->advance();
+        } else {
+            $innerLevels = self::tryConsumeDirLevels($stream);
+            if ($innerLevels === null) {
+                $stream->rollback($cp);
 
-            return null;
+                return null;
+            }
         }
 
         $stream->skipTrivia();
@@ -386,7 +428,19 @@ final class AotRequireRewriter
 
         $stream->advance();
 
+        if ($innerLevels === null) {
+            return $extraLevels - 1;
+        }
+
         return $innerLevels + $extraLevels;
+    }
+
+    private static function isDirectorySeparatorToken(PhpToken $tok): bool
+    {
+        $upper = strtoupper($tok->text);
+
+        return ($tok->id === \T_STRING && $upper === 'DIRECTORY_SEPARATOR')
+            || ($tok->id === \T_NAME_FULLY_QUALIFIED && $upper === '\DIRECTORY_SEPARATOR');
     }
 
     private static function decodeConstantString(string $raw): ?string

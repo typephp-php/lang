@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TypePHP\Lang\Internal\Build;
 
 use TypePHP\Internal\Util\PathMatcher;
+use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
 
 /**
  * Audits `composer.json`, `typephp.php`, and build outputs for issues that would break
@@ -32,6 +33,7 @@ final class BuildAuditor
      * @param list<string> $langFiles
      * @param list<string> $extensionPaths
      * @param array<string, string> $compiledSourceMap Canonical `.tphp` source path => output `.php` path
+     * @param list<string> $emittedFiles Compiled `.php` output paths
      * @param list<string> $copiedSourceFiles Canonical source `.php` paths mirrored via `copy_php`
      * @param list<string> $overwrittenUnmarked Side-by-side `.php` targets overwritten without `@tphp-generated`
      *
@@ -47,6 +49,7 @@ final class BuildAuditor
         array $compiledSourceMap,
         array $copiedSourceFiles,
         array $overwrittenUnmarked,
+        array $emittedFiles = [],
     ): array {
         /** @var list<BuildDiagnostic> $diagnostics */
         $diagnostics = [];
@@ -63,6 +66,32 @@ final class BuildAuditor
                 'line' => 0,
                 'message' => "Overwrote '{$targetPhp}', which did not contain the " . Builder::GENERATED_MARKER . ' marker.',
             ];
+        }
+
+        /** @var array<string, string> $declaredSymbols Lowercased FQCN => first emitted file */
+        $declaredSymbols = [];
+        foreach ($emittedFiles as $emittedFile) {
+            if (! is_file($emittedFile)) {
+                continue;
+            }
+            $raw = @file_get_contents($emittedFile);
+            if (! \is_string($raw) || $raw === '') {
+                continue;
+            }
+            foreach (ClassMapScanner::extractDeclaredSymbols($raw) as $fqcn) {
+                $key = strtolower($fqcn);
+                if (isset($declaredSymbols[$key]) && $declaredSymbols[$key] !== $emittedFile) {
+                    $diagnostics[] = [
+                        'severity' => 'warning',
+                        'code' => 'duplicate_compiled_class',
+                        'file' => $emittedFile,
+                        'line' => 0,
+                        'message' => "Duplicate symbol '{$fqcn}' declared in both '{$declaredSymbols[$key]}' and '{$emittedFile}'.",
+                    ];
+                } else {
+                    $declaredSymbols[$key] = $emittedFile;
+                }
+            }
         }
 
         foreach ($langFiles as $entry) {
@@ -153,12 +182,32 @@ final class BuildAuditor
                 }
             }
 
-            if ($resolvedOutDir !== null && ! $emitAutoload) {
+            if ($resolvedOutDir === null || ! $emitAutoload) {
+                $autoloadClassmap = \is_array($autoloadSection['classmap'] ?? null) ? $autoloadSection['classmap'] : [];
+                foreach ($autoloadClassmap as $cmEntry) {
+                    if (! \is_string($cmEntry) || trim($cmEntry) === '') {
+                        continue;
+                    }
+                    $trimmedCm = str_replace('\\', '/', trim($cmEntry));
+                    if (str_ends_with(strtolower($trimmedCm), '.tphp')) {
+                        $diagnostics[] = [
+                            'severity' => 'error',
+                            'code' => 'composer_classmap_tphp_file',
+                            'file' => $composerFile,
+                            'line' => 0,
+                            'message' => "composer.json autoload.classmap lists single .tphp file '{$trimmedCm}', which Composer ignores once `typephp/lang` is uninstalled. Point classmap to its parent directory (or use out_dir with emit_autoload).",
+                        ];
+                    }
+                }
+            }
+
+            if ($resolvedOutDir !== null) {
                 $canonicalOutDir = self::canonicalizePath($resolvedOutDir);
                 $outRel = AutoloadGenerator::relativePath($normRoot, $canonicalOutDir);
                 $outLabel = $outRel ?? $canonicalOutDir;
+                $hasPsr4OutDir = self::hasPsr4MappingForOutDir($autoloadSection, $normRoot, $canonicalOutDir);
 
-                if (! self::hasPsr4MappingForOutDir($autoloadSection, $normRoot, $canonicalOutDir)) {
+                if (! $emitAutoload && ! $hasPsr4OutDir) {
                     $diagnostics[] = [
                         'severity' => 'warning',
                         'code' => 'out_dir_without_autoload',
@@ -166,7 +215,27 @@ final class BuildAuditor
                         'line' => 0,
                         'message' => "Isolated out_dir '{$outLabel}' has emit_autoload disabled and no composer.json autoload.psr-4 entry points into it. Enable emit_autoload (with `tphp build --init-bridge`) or configure a PSR-4 fallback path.",
                     ];
+                } elseif (
+                    $emitAutoload
+                    && ! $hasPsr4OutDir
+                    && ! self::hasOutDirBridgeRegistered($autoloadFiles, $normRoot, $canonicalOutDir)
+                ) {
+                    $diagnostics[] = [
+                        'severity' => 'warning',
+                        'code' => 'autoload_bridge_not_registered',
+                        'file' => $composerFile,
+                        'line' => 0,
+                        'message' => "Generated '{$outLabel}/autoload.php', but composer.json does not register a bridge (e.g. tphp_autoload.php) in autoload.files or map '{$outLabel}' under autoload.psr-4. Run `tphp build --init-bridge` and register it under composer.json autoload.files.",
+                    ];
                 }
+            } elseif ($langFiles !== [] && ! self::hasSideBySideBridgeRegistered($autoloadFiles, $normRoot)) {
+                $diagnostics[] = [
+                    'severity' => 'warning',
+                    'code' => 'lang_files_bridge_not_registered',
+                    'file' => $composerFile,
+                    'line' => 0,
+                    'message' => 'Configured lang.files entries will not load automatically in production without a bridge registered in composer.json autoload.files. Run `tphp build --init-bridge` and add it to autoload.files.',
+                ];
             }
 
             $scripts = \is_array($composer['scripts'] ?? null) ? $composer['scripts'] : [];
@@ -219,14 +288,34 @@ final class BuildAuditor
                     }
                 }
 
-                $probeFile = $canonicalOutDir . '/__tphp_probe__.php';
-                if (! PathMatcher::isPathIncluded($probeFile, $includes, $excludes, '', $normRoot)) {
+                /** @var list<string> $probeFiles */
+                $probeFiles = [];
+                foreach ($emittedFiles as $emittedFile) {
+                    $canonicalEmitted = self::canonicalizePath($emittedFile);
+                    if (str_starts_with($canonicalEmitted, $canonicalOutDir . '/')) {
+                        $probeFiles[] = $canonicalEmitted;
+                    }
+                }
+                if ($probeFiles === []) {
+                    $probeFiles[] = $canonicalOutDir . '/__tphp_probe__.php';
+                }
+
+                $allIncluded = true;
+                foreach ($probeFiles as $probeFile) {
+                    if (! PathMatcher::isPathIncluded($probeFile, $includes, $excludes, '', $normRoot)) {
+                        $allIncluded = false;
+
+                        break;
+                    }
+                }
+
+                if (! $allIncluded) {
                     $diagnostics[] = [
                         'severity' => 'warning',
                         'code' => 'typephp_include_missing_out_dir',
                         'file' => $typephpConfigFile,
                         'line' => 0,
-                        'message' => "typephp/typephp is in composer.json require, but typephp.php 'include' does not cover '{$outLabel}/**'. Add '{$outLabel}/**' so runtime checks remain active on compiled output.",
+                        'message' => "typephp/typephp is in composer.json require, but typephp.php 'include' does not cover compiled files under '{$outLabel}/**'. Add '{$outLabel}/**' so runtime checks remain active on compiled output.",
                     ];
                 }
             }
@@ -257,6 +346,69 @@ final class BuildAuditor
             $entryCanonical = self::canonicalizePath(self::resolveProjectFile($entry, $normRoot));
             if ($entryCanonical === $targetCanonical) {
                 return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<mixed, mixed> $autoloadFiles
+     */
+    private static function hasOutDirBridgeRegistered(
+        array $autoloadFiles,
+        string $normRoot,
+        string $canonicalOutDir,
+    ): bool {
+        $canonicalOutAutoload = $canonicalOutDir . '/' . AutoloadGenerator::OUT_DIR_AUTOLOAD_FILENAME;
+
+        foreach ($autoloadFiles as $entry) {
+            if (! \is_string($entry) || trim($entry) === '') {
+                continue;
+            }
+
+            $abs = self::canonicalizePath(self::resolveProjectFile($entry, $normRoot));
+            if (
+                $abs === $canonicalOutAutoload
+                || strtolower(basename($abs)) === AutoloadGenerator::DEFAULT_BRIDGE_FILENAME
+            ) {
+                return true;
+            }
+
+            if (is_file($abs)) {
+                $raw = @file_get_contents($abs);
+                if (
+                    \is_string($raw)
+                    && (str_contains($raw, AutoloadGenerator::OUT_DIR_AUTOLOAD_FILENAME) || str_contains($raw, 'TphpAutoloader::isRegistered'))
+                ) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<mixed, mixed> $autoloadFiles
+     */
+    private static function hasSideBySideBridgeRegistered(array $autoloadFiles, string $normRoot): bool
+    {
+        foreach ($autoloadFiles as $entry) {
+            if (! \is_string($entry) || trim($entry) === '') {
+                continue;
+            }
+
+            $abs = self::canonicalizePath(self::resolveProjectFile($entry, $normRoot));
+            if (strtolower(basename($abs)) === AutoloadGenerator::DEFAULT_BRIDGE_FILENAME) {
+                return true;
+            }
+
+            if (is_file($abs)) {
+                $raw = @file_get_contents($abs);
+                if (\is_string($raw) && str_contains($raw, 'TphpAutoloader::isRegistered')) {
+                    return true;
+                }
             }
         }
 
