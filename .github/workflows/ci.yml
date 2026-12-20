@@ -111,7 +111,7 @@ jobs:
           dependency-versions: highest
 
       - name: Run Pest test suite
-        run: vendor/bin/pest --compact
+        run: vendor/bin/pest --compact --display-warnings
 
       - name: Run Pest test suite (parallel)
         if: matrix.os == 'ubuntu-latest'
