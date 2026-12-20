@@ -131,7 +131,7 @@ final class CommandRunner
         fwrite($outputStream, "\n");
 
         fwrite($outputStream, '  ' . $c('AOT BUILD (.tphp -> .php files)', 'yellow') . "\n");
-        fwrite($outputStream, self::formatHelpLine('build', '[--out=dir] [--force]', 'Compile .tphp files to .php and run after_build hooks'));
+        fwrite($outputStream, self::formatHelpLine('build', '[--out=dir] [--force] [--strict]', 'Compile .tphp to .php (+ --copy-php, --no-autoload, --init-bridge)'));
         fwrite($outputStream, self::formatHelpLine('clean', '[--out=dir]', 'Remove AOT-compiled .php files (keeps handwritten .php)'));
         fwrite($outputStream, "\n");
 

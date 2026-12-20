@@ -648,8 +648,14 @@ PHP);
                 ->toBe('/proj/dist/_external/a/c/Item.php')
             ;
 
+            $distAutoload = $projectDir . '/dist/autoload.php';
+            expect($result['autoload_file'])->toBe($distAutoload)
+                ->and(is_file($distAutoload))->toBeTrue()
+            ;
+
             $removed = Builder::clean();
-            expect($removed)->toBe(3)
+            expect($removed)->toBe(4)
+                ->and(is_file($distAutoload))->toBeFalse()
                 ->and(is_file($externalDir . '/src/Models/User.tphp'))->toBeTrue()
                 ->and(is_file($externalDir . '/src/Http/User.tphp'))->toBeTrue()
             ;

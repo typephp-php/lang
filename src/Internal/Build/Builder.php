@@ -19,7 +19,8 @@ use TypePHP\Lang\Internal\Transpiler\Transpiler;
 /**
  * AOT compiler converting `.tphp` source files into `.php` files with incremental mtime checks,
  * static `require`/`include` rewriting, generated-artifact marking, orphan cleanup, opt-in
- * handwritten `.php` mirroring, and `hooks.after_build` execution.
+ * handwritten `.php` mirroring, standalone `out_dir/autoload.php` generation, and
+ * `hooks.after_build` execution.
  *
  * @phpstan-type BuildDiagnostic array{
  *     severity: 'warning'|'error',
@@ -38,8 +39,9 @@ final class Builder
     /**
      * Compiles all configured `.tphp` files to `.php`, rewrites static AOT `require`/`include`
      * `.tphp` paths to `.php` when enabled, optionally mirrors handwritten `.php` files when
-     * `copy_php` is enabled on an isolated `out_dir`, prunes orphaned generated artifacts inside
-     * `out_dir`, and runs `hooks.after_build`.
+     * `copy_php` is enabled on an isolated `out_dir`, emits `<out_dir>/autoload.php` when
+     * `emit_autoload` is enabled on an isolated `out_dir`, prunes orphaned generated artifacts
+     * inside `out_dir`, and runs `hooks.after_build`.
      *
      * @return array{
      *     total: int,
@@ -47,6 +49,7 @@ final class Builder
      *     skipped: int,
      *     copied: int,
      *     pruned: int,
+     *     autoload_file: ?string,
      *     emitted_files: list<string>,
      *     copied_files: list<string>,
      *     overwritten_unmarked: list<string>,
@@ -59,12 +62,14 @@ final class Builder
         bool $force = false,
         ?bool $copyPhpOverride = null,
         ?bool $rewriteRequiresOverride = null,
+        ?bool $emitAutoloadOverride = null,
     ): array {
         $projectRoot = Config::getProjectRoot();
         $effectiveOutDir = $outDirOverride ?? Config::getOutDir();
         $resolvedOutDir = self::resolveOutDir($effectiveOutDir, $projectRoot);
         $effectiveCopyPhp = $copyPhpOverride ?? Config::shouldCopyPhp();
         $effectiveRewriteRequires = $rewriteRequiresOverride ?? Config::shouldRewriteRequires();
+        $effectiveEmitAutoload = $emitAutoloadOverride ?? Config::shouldEmitAutoload();
 
         $sourceFiles = self::findSourceFiles($projectRoot, $resolvedOutDir);
         $total = \count($sourceFiles);
@@ -72,10 +77,13 @@ final class Builder
         $skipped = 0;
         $copied = 0;
         $pruned = 0;
+        $autoloadFile = null;
         /** @var list<string> $emittedFiles */
         $emittedFiles = [];
         /** @var list<string> $copiedFiles */
         $copiedFiles = [];
+        /** @var list<string> $copiedSourceFiles */
+        $copiedSourceFiles = [];
         /** @var list<string> $overwrittenUnmarked */
         $overwrittenUnmarked = [];
         /** @var list<BuildDiagnostic> $diagnostics */
@@ -173,6 +181,7 @@ final class Builder
 
                     if ($srcMtime !== false && $outMtime !== false && $outMtime >= $srcMtime) {
                         $copiedFiles[] = $targetPhp;
+                        $copiedSourceFiles[] = self::canonicalizePath($phpFile);
                         $expectedTargets[$canonicalCandidate] = true;
 
                         continue;
@@ -187,13 +196,41 @@ final class Builder
                 if (@copy($phpFile, $targetPhp)) {
                     $copied++;
                     $copiedFiles[] = $targetPhp;
+                    $copiedSourceFiles[] = self::canonicalizePath($phpFile);
                     $expectedTargets[self::canonicalizePath($targetPhp)] = true;
                 }
             }
         }
 
+        if ($resolvedOutDir !== null && $effectiveEmitAutoload) {
+            $autoloadFile = AutoloadGenerator::generateOutDirAutoloader(
+                resolvedOutDir: $resolvedOutDir,
+                projectRoot: $projectRoot,
+                emittedFiles: $emittedFiles,
+                copiedFiles: $copiedFiles,
+                langFiles: Config::getFiles(),
+            );
+            $expectedTargets[self::canonicalizePath($autoloadFile)] = true;
+        }
+
         if ($resolvedOutDir !== null && is_dir($resolvedOutDir) && self::isSafeCleanDir($resolvedOutDir, $projectRoot)) {
             $pruned = self::pruneOrphanGeneratedFiles($resolvedOutDir, $expectedTargets);
+        }
+
+        foreach (
+            BuildAuditor::audit(
+                projectRoot: $projectRoot,
+                resolvedOutDir: $resolvedOutDir,
+                emitAutoload: $effectiveEmitAutoload,
+                copyPhp: $effectiveCopyPhp,
+                langFiles: Config::getFiles(),
+                extensionPaths: Config::getExtensionPaths(),
+                compiledSourceMap: $compiledSourceMap,
+                copiedSourceFiles: $copiedSourceFiles,
+                overwrittenUnmarked: $overwrittenUnmarked,
+            ) as $diag
+        ) {
+            $diagnostics[] = $diag;
         }
 
         foreach (Config::getAfterBuildHooks() as $hook) {
@@ -213,6 +250,7 @@ final class Builder
             'skipped' => $skipped,
             'copied' => $copied,
             'pruned' => $pruned,
+            'autoload_file' => $autoloadFile,
             'emitted_files' => $emittedFiles,
             'copied_files' => $copiedFiles,
             'overwritten_unmarked' => $overwrittenUnmarked,
