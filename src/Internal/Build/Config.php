@@ -288,7 +288,7 @@ final class Config
         return [
             'paths' => ['src/**'],
             'exclude' => ['vendor/**'],
-            'out_dir' => null,
+            'out_dir' => 'dist',
             'emit_autoload' => true,
             'copy_php' => false,
             'files' => [],

@@ -56,7 +56,7 @@ return [
         'paths' => [
             'src/**',
         ],
-        'out_dir' => null,
+        'out_dir' => 'dist',
         'hooks' => [
             'after_build' => [
                 // App\Build\OptimizeAutoloadHook::class,

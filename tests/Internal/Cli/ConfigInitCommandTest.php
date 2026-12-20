@@ -34,7 +34,7 @@ describe('CLI `tphp config:init` Command', function () {
             expect($loaded)->toBeArray()
                 ->and($loaded['enabled'])->toBeTrue()
                 ->and($loaded['lang']['paths'])->toBe(['src/**'])
-                ->and($loaded['lang']['out_dir'])->toBeNull()
+                ->and($loaded['lang']['out_dir'])->toBe('dist')
                 ->and($loaded['lang']['hooks']['after_build'])->toBe([])
             ;
         } finally {
@@ -84,7 +84,7 @@ PHP;
             expect($loaded['enabled'])->toBeTrue()
                 ->and($loaded['include'])->toBe(['src/**'])
                 ->and($loaded['lang']['paths'])->toBe(['src/**'])
-                ->and($loaded['lang']['out_dir'])->toBeNull()
+                ->and($loaded['lang']['out_dir'])->toBe('dist')
             ;
 
             $secondCode = (new ConfigInitCommand($dir))->execute(['config:init'], $out, $err);

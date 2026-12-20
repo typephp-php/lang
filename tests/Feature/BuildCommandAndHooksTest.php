@@ -574,7 +574,7 @@ PHP);
             ]);
 
             Builder::build();
-            expect($called)->toBe(['array:null', 'closure:null']);
+            expect($called)->toBe(['array:' . $tmpDir . '/dist', 'closure:' . $tmpDir . '/dist']);
         } finally {
             removeBuildDirRecursive($tmpDir);
         }

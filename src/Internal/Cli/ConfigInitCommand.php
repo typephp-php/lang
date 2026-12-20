@@ -273,7 +273,7 @@ final class ConfigInitCommand
             "{$i2}'paths' => [",
             "{$i3}'src/**',",
             "{$i2}],",
-            "{$i2}'out_dir' => null,",
+            "{$i2}'out_dir' => 'dist',",
             "{$i2}'hooks' => [",
             "{$i3}'after_build' => [",
             "{$i4}// App\\Build\\OptimizeAutoloadHook::class,",
@@ -385,7 +385,7 @@ return [
         'paths' => [
             'src/**',
         ],
-        'out_dir' => null,
+        'out_dir' => 'dist',
         'hooks' => [
             'after_build' => [
                 // App\Build\OptimizeAutoloadHook::class,

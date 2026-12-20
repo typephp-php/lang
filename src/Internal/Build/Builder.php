@@ -63,9 +63,10 @@ final class Builder
         ?bool $copyPhpOverride = null,
         ?bool $rewriteRequiresOverride = null,
         ?bool $emitAutoloadOverride = null,
+        bool $sideBySide = false,
     ): array {
         $projectRoot = Config::getProjectRoot();
-        $effectiveOutDir = $outDirOverride ?? Config::getOutDir();
+        $effectiveOutDir = $sideBySide ? null : ($outDirOverride ?? Config::getOutDir());
         $resolvedOutDir = self::resolveOutDir($effectiveOutDir, $projectRoot);
         $effectiveCopyPhp = $copyPhpOverride ?? Config::shouldCopyPhp();
         $effectiveRewriteRequires = $rewriteRequiresOverride ?? Config::shouldRewriteRequires();
@@ -296,10 +297,10 @@ final class Builder
      *
      * @throws InvalidArgumentException If isolated `$outDirOverride` / `out_dir` points at an unsafe directory
      */
-    public static function clean(?string $outDirOverride = null): int
+    public static function clean(?string $outDirOverride = null, bool $sideBySide = false): int
     {
         $projectRoot = Config::getProjectRoot();
-        $effectiveOutDir = $outDirOverride ?? Config::getOutDir();
+        $effectiveOutDir = $sideBySide ? null : ($outDirOverride ?? Config::getOutDir());
         $resolvedOutDir = self::resolveOutDir($effectiveOutDir, $projectRoot);
 
         $removed = 0;

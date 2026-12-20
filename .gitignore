@@ -1,6 +1,7 @@
 /vendor/
 /index.tphp
 /build/
+/dist/
 /composer.lock
 /.idea/
 /.vscode/

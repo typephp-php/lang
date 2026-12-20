@@ -12,7 +12,7 @@ use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
 
 /**
- * `tphp build [--out=dir] [--force] [--emit-autoload|--no-autoload] [--copy-php] [--init-bridge] [--bridge=path] [--strict]`
+ * `tphp build [--out=dir|--side-by-side] [--force] [--emit-autoload|--no-autoload] [--copy-php] [--init-bridge] [--bridge=path] [--strict]`
  *
  * @internal
  */
@@ -27,6 +27,7 @@ final class BuildCommand
     {
         $c = [CliFormatter::class, 'color'];
         $outDir = null;
+        $sideBySide = false;
         $force = false;
         $copyPhp = null;
         $emitAutoload = null;
@@ -38,6 +39,11 @@ final class BuildCommand
         for ($i = 0; $i < $count; $i++) {
             $arg = $args[$i];
             if ($arg === 'build') {
+                continue;
+            }
+            if ($arg === '--side-by-side') {
+                $sideBySide = true;
+
                 continue;
             }
             if ($arg === '--force' || $arg === '-f') {
@@ -120,12 +126,19 @@ final class BuildCommand
             }
         }
 
+        if ($sideBySide && $outDir !== null) {
+            $this->writeCliError($errorStream, 'Cannot combine --side-by-side with --out/-o.');
+
+            return 1;
+        }
+
         try {
             $result = Builder::build(
                 outDirOverride: $outDir,
                 force: $force,
                 copyPhpOverride: $copyPhp,
                 emitAutoloadOverride: $emitAutoload,
+                sideBySide: $sideBySide,
             );
         } catch (Throwable $e) {
             $this->writeCliError(

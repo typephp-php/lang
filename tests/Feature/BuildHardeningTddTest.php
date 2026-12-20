@@ -424,4 +424,55 @@ PHP);
             hardeningRemoveDir($tmpDir);
         }
     });
+
+    test('8. defaults out_dir to dist and supports --side-by-side override on build and clean while rejecting conflicting --out flags', function () {
+        $tmpDir = hardeningTempDir();
+
+        try {
+            mkdir($tmpDir . '/src', 0777, true);
+            $boxTphp = $tmpDir . '/src/Box.tphp';
+            $sidePhp = $tmpDir . '/src/Box.php';
+            $distPhp = $tmpDir . '/dist/src/Box.php';
+            file_put_contents($boxTphp, "<?php\n\nnamespace H8;\n\nclass Box<T> {}\n");
+
+            Config::setProjectRoot($tmpDir);
+            expect(Config::getOutDir())->toBe('dist');
+
+            $defaultBuild = Builder::build();
+            expect($defaultBuild['out_dir'])->toBe($tmpDir . '/dist')
+                ->and(is_file($distPhp))->toBeTrue()
+                ->and(is_file($tmpDir . '/dist/autoload.php'))->toBeTrue()
+                ->and(is_file($sidePhp))->toBeFalse()
+            ;
+
+            expect(Builder::clean())->toBe(2)
+                ->and(is_dir($tmpDir . '/dist'))->toBeFalse()
+            ;
+
+            $out = fopen('php://memory', 'r+');
+            $err = fopen('php://memory', 'r+');
+            /** @var resource $out */
+            /** @var resource $err */
+
+            expect(CommandRunner::run(['build', '--side-by-side'], $out, $err))->toBe(0)
+                ->and(is_file($sidePhp))->toBeTrue()
+                ->and(is_dir($tmpDir . '/dist'))->toBeFalse()
+            ;
+
+            expect(CommandRunner::run(['clean', '--side-by-side'], $out, $err))->toBe(0)
+                ->and(is_file($sidePhp))->toBeFalse()
+            ;
+
+            expect(CommandRunner::run(['build', '--side-by-side', '--out=dist'], $out, $err))->toBe(1)
+                ->and(CommandRunner::run(['clean', '--side-by-side', '-o', 'dist'], $out, $err))->toBe(1)
+                ->and(CommandRunner::run(['clean', '-o'], $out, $err))->toBe(1)
+                ->and(CommandRunner::run(['clean', '--out='], $out, $err))->toBe(1)
+            ;
+
+            fclose($out);
+            fclose($err);
+        } finally {
+            hardeningRemoveDir($tmpDir);
+        }
+    });
 });

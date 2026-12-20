@@ -131,8 +131,8 @@ final class CommandRunner
         fwrite($outputStream, "\n");
 
         fwrite($outputStream, '  ' . $c('AOT BUILD (.tphp -> .php files)', 'yellow') . "\n");
-        fwrite($outputStream, self::formatHelpLine('build', '[--out=dir] [--force] [--strict]', 'Compile .tphp to .php (+ --copy-php, --no-autoload, --init-bridge)'));
-        fwrite($outputStream, self::formatHelpLine('clean', '[--out=dir]', 'Remove AOT-compiled .php files (keeps handwritten .php)'));
+        fwrite($outputStream, self::formatHelpLine('build', '[--out=dir|--side-by-side] [--force]', 'Compile .tphp to .php (+ --copy-php, --no-autoload, --init-bridge, --strict)'));
+        fwrite($outputStream, self::formatHelpLine('clean', '[--out=dir|--side-by-side]', 'Remove AOT-compiled .php files (keeps handwritten .php)'));
         fwrite($outputStream, "\n");
 
         fwrite($outputStream, '  ' . $c('JIT TRANSFORM CACHE (TypePHP runtime)', 'yellow') . "\n");
