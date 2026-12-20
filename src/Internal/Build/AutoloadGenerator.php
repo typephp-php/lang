@@ -27,8 +27,10 @@ final class AutoloadGenerator
 
     /**
      * Generates `<out_dir>/autoload.php` idempotently (byte-comparing before writing)
-     * with a prepended lowercase classmap across `$emittedFiles` (taking precedence)
-     * and `$copiedFiles`, followed by `require_once` entries for compiled `lang.files`.
+     * with an exact-cased static classmap across `$emittedFiles` (taking precedence)
+     * and `$copiedFiles`. Injects directly into Composer's active `ClassLoader` via
+     * `addClassMap()` when Composer is loaded (falling back to `spl_autoload_register`
+     * when executed standalone), followed by `require_once` entries for `lang.files`.
      *
      * @param list<string> $emittedFiles Compiled `.tphp -> .php` paths
      * @param list<string> $copiedFiles Mirrored handwritten `.php` paths (`copy_php`)
@@ -49,20 +51,23 @@ final class AutoloadGenerator
         }
 
         $canonicalOutDir = self::canonicalizePath($normOutDir);
+        $canonicalRoot = self::canonicalizePath($projectRoot);
         $autoloadPath = $normOutDir . '/' . self::OUT_DIR_AUTOLOAD_FILENAME;
 
-        /** @var array<string, string> $classMap Lowercased FQCN => PHP path expression */
+        /** @var array<string, string> $classMap Original-cased FQCN => PHP path expression */
         $classMap = [];
+        /** @var array<string, string> $lowerToKey Lowercased FQCN => original-cased key in $classMap */
+        $lowerToKey = [];
 
         foreach ($emittedFiles as $file) {
-            self::indexFileSymbols($file, $canonicalOutDir, $classMap, overwrite: true);
+            self::indexFileSymbols($file, $canonicalOutDir, $classMap, $lowerToKey, overwrite: true);
         }
 
         foreach ($copiedFiles as $file) {
-            self::indexFileSymbols($file, $canonicalOutDir, $classMap, overwrite: false);
+            self::indexFileSymbols($file, $canonicalOutDir, $classMap, $lowerToKey, overwrite: false);
         }
 
-        ksort($classMap);
+        uksort($classMap, static fn (string $a, string $b): int => strcasecmp($a, $b) ?: strcmp($a, $b));
 
         /** @var list<string> $requireExprs */
         $requireExprs = [];
@@ -88,6 +93,8 @@ final class AutoloadGenerator
             $requireExprs[] = self::toPhpPathExpr($resolvedInclude, $canonicalOutDir);
         }
 
+        $projectRootExpr = self::toPhpPathExpr($canonicalRoot, $canonicalOutDir);
+
         $lines = [
             '<?php declare(strict_types=1); ' . Builder::GENERATED_MARKER,
             '',
@@ -98,22 +105,58 @@ final class AutoloadGenerator
 
         if ($classMap !== []) {
             $lines[] = '$__tphpClassMap = [';
-            foreach ($classMap as $lowerFqcn => $expr) {
-                $lines[] = '    ' . var_export($lowerFqcn, true) . ' => ' . $expr . ',';
+            foreach ($classMap as $fqcn => $expr) {
+                $lines[] = '    ' . var_export($fqcn, true) . ' => ' . $expr . ',';
             }
             $lines[] = '];';
             $lines[] = '';
-            $lines[] = 'spl_autoload_register(';
-            $lines[] = '    static function (string $class) use ($__tphpClassMap): void {';
-            $lines[] = '        $key = strtolower($class);';
-            $lines[] = '        if (isset($__tphpClassMap[$key])) {';
-            $lines[] = '            require_once $__tphpClassMap[$key];';
-            $lines[] = '        }';
-            $lines[] = '    },';
-            $lines[] = '    prepend: true,';
-            $lines[] = ');';
+            $lines[] = '$__tphpRegisteredWithComposer = false;';
+            $lines[] = 'if (class_exists(\Composer\Autoload\ClassLoader::class, false)) {';
+            $lines[] = '    $__tphpLoaders = \Composer\Autoload\ClassLoader::getRegisteredLoaders();';
+            $lines[] = '    if ($__tphpLoaders !== []) {';
+            $lines[] = '        $__tphpRootRaw = ' . $projectRootExpr . ';';
+            $lines[] = '        $__tphpRootReal = realpath($__tphpRootRaw);';
+            $lines[] = '        $__tphpProjectRoot = rtrim(str_replace(\'\\\\\', \'/\', $__tphpRootReal !== false ? $__tphpRootReal : $__tphpRootRaw), \'/\');';
+            $lines[] = '        $__tphpIsWin = \DIRECTORY_SEPARATOR === \'\\\\\';';
+            $lines[] = '        $__tphpRootPrefix = ($__tphpIsWin ? strtolower($__tphpProjectRoot) : $__tphpProjectRoot) . \'/\';';
+            $lines[] = '        foreach ($__tphpLoaders as $__tphpVendorDir => $__tphpLoader) {';
+            $lines[] = '            $__tphpVendorReal = realpath($__tphpVendorDir);';
+            $lines[] = '            $__tphpNormVendor = rtrim(str_replace(\'\\\\\', \'/\', $__tphpVendorReal !== false ? $__tphpVendorReal : $__tphpVendorDir), \'/\');';
+            $lines[] = '            $__tphpVendorCheck = $__tphpIsWin ? strtolower($__tphpNormVendor) : $__tphpNormVendor;';
+            $lines[] = '            if (str_starts_with($__tphpVendorCheck, $__tphpRootPrefix)) {';
+            $lines[] = '                $__tphpLoader->addClassMap($__tphpClassMap);';
+            $lines[] = '                $__tphpRegisteredWithComposer = true;';
             $lines[] = '';
-            $lines[] = 'unset($__tphpClassMap);';
+            $lines[] = '                break;';
+            $lines[] = '            }';
+            $lines[] = '        }';
+            $lines[] = '        if (! $__tphpRegisteredWithComposer) {';
+            $lines[] = '            foreach ($__tphpLoaders as $__tphpLoader) {';
+            $lines[] = '                $__tphpLoader->addClassMap($__tphpClassMap);';
+            $lines[] = '                $__tphpRegisteredWithComposer = true;';
+            $lines[] = '';
+            $lines[] = '                break;';
+            $lines[] = '            }';
+            $lines[] = '        }';
+            $lines[] = '    }';
+            $lines[] = '    unset($__tphpLoaders, $__tphpRootRaw, $__tphpRootReal, $__tphpProjectRoot, $__tphpIsWin, $__tphpRootPrefix, $__tphpVendorDir, $__tphpVendorReal, $__tphpNormVendor, $__tphpVendorCheck, $__tphpLoader);';
+            $lines[] = '}';
+            $lines[] = '';
+            $lines[] = 'if (! $__tphpRegisteredWithComposer) {';
+            $lines[] = '    $__tphpLowerClassMap = array_change_key_case($__tphpClassMap, \CASE_LOWER);';
+            $lines[] = '    spl_autoload_register(';
+            $lines[] = '        static function (string $class) use ($__tphpLowerClassMap): void {';
+            $lines[] = '            $key = strtolower($class);';
+            $lines[] = '            if (isset($__tphpLowerClassMap[$key])) {';
+            $lines[] = '                require_once $__tphpLowerClassMap[$key];';
+            $lines[] = '            }';
+            $lines[] = '        },';
+            $lines[] = '        prepend: true,';
+            $lines[] = '    );';
+            $lines[] = '    unset($__tphpLowerClassMap);';
+            $lines[] = '}';
+            $lines[] = '';
+            $lines[] = 'unset($__tphpClassMap, $__tphpRegisteredWithComposer);';
         }
 
         if ($requireExprs !== []) {
@@ -456,12 +499,14 @@ final class AutoloadGenerator
     }
 
     /**
-     * @param array<string, string> $classMap
+     * @param array<string, string> $classMap Original-cased FQCN => PHP path expression
+     * @param array<string, string> $lowerToKey Lowercased FQCN => original-cased key in $classMap
      */
     private static function indexFileSymbols(
         string $filePath,
         string $canonicalBaseDir,
         array &$classMap,
+        array &$lowerToKey,
         bool $overwrite,
     ): void {
         if (! is_file($filePath)) {
@@ -480,10 +525,16 @@ final class AutoloadGenerator
 
         $expr = self::toPhpPathExpr(self::canonicalizePath($filePath), $canonicalBaseDir);
         foreach ($symbols as $fqcn) {
-            $key = strtolower($fqcn);
-            if ($overwrite || ! isset($classMap[$key])) {
-                $classMap[$key] = $expr;
+            $lower = strtolower($fqcn);
+            if (isset($lowerToKey[$lower])) {
+                if (! $overwrite) {
+                    continue;
+                }
+                unset($classMap[$lowerToKey[$lower]]);
             }
+
+            $classMap[$fqcn] = $expr;
+            $lowerToKey[$lower] = $fqcn;
         }
     }
 

@@ -95,11 +95,13 @@ TPHP);
             ;
 
             $autoloadSource = (string) file_get_contents($autoloadPath);
-            expect($autoloadSource)->toContain("'p3demo\\\\models\\\\alpha' => __DIR__ . '/src/Models/Multi.php'")
-                ->and($autoloadSource)->toContain("'p3demo\\\\models\\\\beta' => __DIR__ . '/src/Models/Multi.php'")
-                ->and($autoloadSource)->toContain("'p3demo\\\\models\\\\gamma' => __DIR__ . '/src/Models/Multi.php'")
-                ->and($autoloadSource)->toContain("'p3demo\\\\plain' => __DIR__ . '/src/Plain.php'")
+            expect($autoloadSource)->toContain("'P3Demo\\\\Models\\\\Alpha' => __DIR__ . '/src/Models/Multi.php'")
+                ->and($autoloadSource)->toContain("'P3Demo\\\\Models\\\\Beta' => __DIR__ . '/src/Models/Multi.php'")
+                ->and($autoloadSource)->toContain("'P3Demo\\\\Models\\\\Gamma' => __DIR__ . '/src/Models/Multi.php'")
+                ->and($autoloadSource)->toContain("'P3Demo\\\\Plain' => __DIR__ . '/src/Plain.php'")
                 ->and($autoloadSource)->toContain("require_once __DIR__ . '/src/helpers.php';")
+                ->and($autoloadSource)->toContain('ClassLoader::getRegisteredLoaders()')
+                ->and($autoloadSource)->toContain('->addClassMap($__tphpClassMap)')
                 ->and($autoloadSource)->toContain('prepend: true')
                 ->and($autoloadSource)->not()->toContain('TypePHP\\Lang')
             ;

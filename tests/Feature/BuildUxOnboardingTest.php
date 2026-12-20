@@ -214,4 +214,121 @@ describe('UX Onboarding: Script-Only Quiet Build & Auto composer.json Bridge Reg
             uxRemoveDir($psr4Dir);
         }
     });
+
+    test('dist/autoload.php integrates natively into Composer ClassLoader::addClassMap() with classmap-authoritative, findFile(), zero extra SPL autoloaders, and multi-loader isolation', function () {
+        $projectDir = uxTempDir();
+        $otherVendorDir = uxTempDir() . '/vendor';
+        $classLoaderFile = realpath(__DIR__ . '/../../vendor/composer/ClassLoader.php');
+
+        expect($classLoaderFile)->not()->toBeFalse();
+
+        try {
+            mkdir($projectDir . '/src', 0777, true);
+            mkdir($projectDir . '/vendor', 0777, true);
+            mkdir($otherVendorDir, 0777, true);
+
+            file_put_contents($projectDir . '/src/Box.tphp', <<<'TPHP'
+<?php
+
+namespace UxComposer;
+
+class Box<T>
+{
+    public function __construct(public T $value) {}
+}
+TPHP);
+
+            file_put_contents($projectDir . '/src/Handwritten.php', <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace UxComposer;
+
+class Handwritten
+{
+    public static function tag(): string
+    {
+        return 'handwritten-ok';
+    }
+}
+PHP);
+
+            Config::setProjectRoot($projectDir);
+            Lang::setConfig(['paths' => ['src/**'], 'out_dir' => 'dist']);
+            $build = Builder::build(force: true);
+            $bridge = AutoloadGenerator::writeBridge(
+                AutoloadGenerator::defaultBridgePath($projectDir),
+                $projectDir,
+                $build['out_dir'],
+            );
+
+            $clFileVar = var_export(str_replace('\\', '/', (string) $classLoaderFile), true);
+            $otherVendorVar = var_export($otherVendorDir, true);
+            $projVendorVar = var_export($projectDir . '/vendor', true);
+            $handwrittenVar = var_export($projectDir . '/src/Handwritten.php', true);
+            $bridgeVar = var_export($bridge['path'], true);
+
+            $script = <<<PHP
+require_once {$clFileVar};
+
+\$otherLoader = new \\Composer\\Autoload\\ClassLoader({$otherVendorVar});
+\$otherLoader->setClassMapAuthoritative(true);
+\$otherLoader->register(true);
+
+\$projectLoader = new \\Composer\\Autoload\\ClassLoader({$projVendorVar});
+\$projectLoader->setClassMapAuthoritative(true);
+\$projectLoader->addClassMap(['UxComposer\\\\Handwritten' => {$handwrittenVar}]);
+\$projectLoader->register(true);
+
+\$beforeSplCount = count(spl_autoload_functions());
+require_once {$bridgeVar};
+\$afterSplCount = count(spl_autoload_functions());
+
+\$foundBox = \$projectLoader->findFile('UxComposer\\\\Box');
+\$foundPlain = \$projectLoader->findFile('UxComposer\\\\Handwritten');
+\$foundInOther = \$otherLoader->findFile('UxComposer\\\\Box');
+
+\$box = new \\UxComposer\\Box(77);
+
+echo json_encode([
+    'has_lang' => class_exists(\\TypePHP\\Lang\\Lang::class, false),
+    'spl_added' => \$afterSplCount - \$beforeSplCount,
+    'found_box' => is_string(\$foundBox) ? str_replace('\\\\', '/', \$foundBox) : false,
+    'found_plain' => is_string(\$foundPlain) ? str_replace('\\\\', '/', \$foundPlain) : false,
+    'found_in_other' => \$foundInOther,
+    'value' => \$box->value,
+    'plain' => \\UxComposer\\Handwritten::tag(),
+]);
+PHP;
+
+            $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+            $proc = proc_open([\PHP_BINARY, '-r', $script], $descriptors, $pipes);
+            expect($proc)->not()->toBeFalse();
+
+            if (\is_resource($proc)) {
+                fclose($pipes[0]);
+                $stdout = (string) stream_get_contents($pipes[1]);
+                $stderr = (string) stream_get_contents($pipes[2]);
+                fclose($pipes[1]);
+                fclose($pipes[2]);
+                $exit = proc_close($proc);
+
+                expect($exit)->toBe(0, $stderr);
+                $decoded = json_decode($stdout, true);
+
+                expect($decoded['has_lang'])->toBeFalse()
+                    ->and($decoded['spl_added'])->toBe(0)
+                    ->and($decoded['found_box'])->toBe($projectDir . '/dist/src/Box.php')
+                    ->and($decoded['found_plain'])->toBe($projectDir . '/src/Handwritten.php')
+                    ->and($decoded['found_in_other'])->toBeFalse()
+                    ->and($decoded['value'])->toBe(77)
+                    ->and($decoded['plain'])->toBe('handwritten-ok')
+                ;
+            }
+        } finally {
+            uxRemoveDir($projectDir);
+            uxRemoveDir(\dirname($otherVendorDir));
+        }
+    });
 });
