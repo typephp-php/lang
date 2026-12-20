@@ -18,8 +18,16 @@ use TypePHP\Lang\Internal\Transpiler\Transpiler;
 
 /**
  * AOT compiler converting `.tphp` source files into `.php` files with incremental mtime checks,
- * generated-artifact marking, orphan cleanup, opt-in handwritten `.php` mirroring, and
- * `hooks.after_build` execution.
+ * static `require`/`include` rewriting, generated-artifact marking, orphan cleanup, opt-in
+ * handwritten `.php` mirroring, and `hooks.after_build` execution.
+ *
+ * @phpstan-type BuildDiagnostic array{
+ *     severity: 'warning'|'error',
+ *     code: string,
+ *     file: string,
+ *     line: int,
+ *     message: string
+ * }
  *
  * @internal
  */
@@ -28,9 +36,10 @@ final class Builder
     public const GENERATED_MARKER = '/* @tphp-generated */';
 
     /**
-     * Compiles all configured `.tphp` files to `.php`, optionally mirrors handwritten `.php`
-     * files when `copy_php` is enabled on an isolated `out_dir`, prunes orphaned generated
-     * artifacts inside `out_dir`, and runs `hooks.after_build`.
+     * Compiles all configured `.tphp` files to `.php`, rewrites static AOT `require`/`include`
+     * `.tphp` paths to `.php` when enabled, optionally mirrors handwritten `.php` files when
+     * `copy_php` is enabled on an isolated `out_dir`, prunes orphaned generated artifacts inside
+     * `out_dir`, and runs `hooks.after_build`.
      *
      * @return array{
      *     total: int,
@@ -41,6 +50,7 @@ final class Builder
      *     emitted_files: list<string>,
      *     copied_files: list<string>,
      *     overwritten_unmarked: list<string>,
+     *     diagnostics: list<BuildDiagnostic>,
      *     out_dir: ?string
      * }
      */
@@ -48,11 +58,13 @@ final class Builder
         ?string $outDirOverride = null,
         bool $force = false,
         ?bool $copyPhpOverride = null,
+        ?bool $rewriteRequiresOverride = null,
     ): array {
         $projectRoot = Config::getProjectRoot();
         $effectiveOutDir = $outDirOverride ?? Config::getOutDir();
         $resolvedOutDir = self::resolveOutDir($effectiveOutDir, $projectRoot);
         $effectiveCopyPhp = $copyPhpOverride ?? Config::shouldCopyPhp();
+        $effectiveRewriteRequires = $rewriteRequiresOverride ?? Config::shouldRewriteRequires();
 
         $sourceFiles = self::findSourceFiles($projectRoot, $resolvedOutDir);
         $total = \count($sourceFiles);
@@ -66,10 +78,22 @@ final class Builder
         $copiedFiles = [];
         /** @var list<string> $overwrittenUnmarked */
         $overwrittenUnmarked = [];
+        /** @var list<BuildDiagnostic> $diagnostics */
+        $diagnostics = [];
         /** @var array<string, true> $compiledTargets */
         $compiledTargets = [];
         /** @var array<string, true> $expectedTargets */
         $expectedTargets = [];
+
+        /** @var array<string, string> $compiledSourceMap */
+        $compiledSourceMap = [];
+        foreach ($sourceFiles as $sourceFile) {
+            $compiledSourceMap[self::canonicalizePath($sourceFile)] = self::resolveOutputPath(
+                $sourceFile,
+                $resolvedOutDir,
+                $projectRoot,
+            );
+        }
 
         foreach ($sourceFiles as $sourceFile) {
             $targetPhp = self::resolveOutputPath($sourceFile, $resolvedOutDir, $projectRoot);
@@ -100,7 +124,25 @@ final class Builder
                 $overwrittenUnmarked[] = $targetPhp;
             }
 
-            $transpiled = self::stampGeneratedMarker(Transpiler::transpile($source, $sourceFile));
+            $transpiled = Transpiler::transpile($source, $sourceFile);
+
+            if ($effectiveRewriteRequires) {
+                $rewriteResult = AotRequireRewriter::rewrite(
+                    php: $transpiled,
+                    sourceFile: $sourceFile,
+                    targetPhp: $targetPhp,
+                    compiledSourceMap: $compiledSourceMap,
+                    projectRoot: $projectRoot,
+                    resolvedOutDir: $resolvedOutDir,
+                    copyPhp: $effectiveCopyPhp,
+                );
+                $transpiled = $rewriteResult['code'];
+                foreach ($rewriteResult['diagnostics'] as $diag) {
+                    $diagnostics[] = $diag;
+                }
+            }
+
+            $transpiled = self::stampGeneratedMarker($transpiled);
             $targetDir = \dirname($targetPhp);
             if (! is_dir($targetDir)) {
                 @mkdir($targetDir, 0775, true);
@@ -174,6 +216,7 @@ final class Builder
             'emitted_files' => $emittedFiles,
             'copied_files' => $copiedFiles,
             'overwritten_unmarked' => $overwrittenUnmarked,
+            'diagnostics' => $diagnostics,
             'out_dir' => $resolvedOutDir,
         ];
     }
