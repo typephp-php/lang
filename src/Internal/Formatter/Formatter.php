@@ -354,7 +354,7 @@ final class Formatter
                 && (TokenStream::isNameToken($prev['tok']) || TokenStream::isIdentifierLike($prev['tok']) || isset(TphpSyntax::SHAPE_BASE_WORDS[strtolower($prev['text'])]))
                 && (
                     $insideHeaderSubDelim
-                    || ! $inHeaderBeforeBrace
+                    || (! $inHeaderBeforeBrace && ! $inReturnType)
                     || ($inReturnType && $this->isReturnShapeOpenAt($prev, $item))
                 );
             $isAllmanBrace = $text === '{' && $inHeaderBeforeBrace && ! $isShapeOpen && ! $pendingImport && ! self::isEmptyBracesAhead($items, $i, $count);
@@ -406,7 +406,12 @@ final class Formatter
                 } elseif ($prevWasNamespaceStmt && ! $prevWasCommentOrAttr) {
                     $needNewline = true;
                     $wantBlankLine = true;
-                } elseif ($topKind === null && $prevWasDeclBlockClose && ! $prevWasCommentOrAttr && $text !== '}') {
+                } elseif (
+                    $topKind === null
+                    && $prevWasDeclBlockClose
+                    && ! $prevWasCommentOrAttr
+                    && ! \in_array($text, ['}', ';', ',', ')', ']'], true)
+                ) {
                     $needNewline = true;
                     $wantBlankLine = true;
                 } elseif ($topKind === null && $prevWasAliasStmt && ! $prevWasCommentOrAttr && ! self::startsImportOrTypeAlias($items, $i, $count) && $text !== '}') {

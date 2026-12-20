@@ -8,6 +8,7 @@ use PhpToken;
 use ReflectionClass;
 use ReflectionFunction;
 use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
+use TypePHP\Lang\Internal\Transpiler\ClosureCaptureScanner;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
@@ -3528,6 +3529,380 @@ final class CompletionEnricher
         }
 
         return ['line' => $line, 'column' => $units];
+    }
+
+    /**
+     * Suggests auto-capturable outer variables when typing `$...` inside a multi-line
+     * `fn (...) { ... }` closure body (before `ClosureCaptureScanner` has seen the completed
+     * variable name and emitted `use (...)` in the shadow PHP file).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public static function shortClosureOuterVariableCompletions(
+        string $source,
+        int $cursorOffset,
+        int $realLine,
+        int $realCursorCol,
+    ): array {
+        $clamped = max(0, min($cursorOffset, \strlen($source)));
+        $varPrefix = self::extractVariablePrefix($source, $clamped);
+        if ($varPrefix === '') {
+            return [];
+        }
+
+        $prefixStart = $clamped - \strlen($varPrefix);
+        $before = substr($source, 0, $clamped);
+        /** @var list<PhpToken> $beforeTokens */
+        $beforeTokens = PhpToken::tokenize($before);
+        if (self::isCursorInsideCommentOrString($beforeTokens, $clamped)) {
+            return [];
+        }
+
+        $stream = TokenStream::fromSource($source);
+        $count = $stream->count();
+
+        /**
+         * @var list<array{
+         *     kind: 'file'|'classlike'|'callable'|'short_fn'|'block',
+         *     startIdx: int,
+         *     fnIdx: int,
+         *     params: array<string, true>
+         * }> $stack
+         */
+        $stack = [[
+            'kind' => 'file',
+            'startIdx' => 0,
+            'fnIdx' => 0,
+            'params' => [],
+        ]];
+
+        $pendingClassLike = false;
+        $pendingCallable = false;
+        $pendingShortFn = false;
+        $pendingShortFnIdx = 0;
+        $pendingCallableStartIdx = 0;
+        /** @var array<string, true> $pendingShortFnParams */
+        $pendingShortFnParams = [];
+
+        for ($i = 0; $i < $count; $i++) {
+            $tok = $stream->tokenAt($i);
+            if ($tok === null || $tok->pos >= $prefixStart) {
+                break;
+            }
+            if (TokenStream::isTrivia($tok)) {
+                continue;
+            }
+
+            if ($tok->id === \T_ATTRIBUTE) {
+                $attrDepth = 1;
+                $i++;
+                while ($i < $count && $attrDepth > 0) {
+                    $at = $stream->tokenAt($i);
+                    if ($at !== null) {
+                        if ($at->text === '[' || $at->id === \T_ATTRIBUTE) {
+                            $attrDepth++;
+                        } elseif ($at->text === ']') {
+                            $attrDepth--;
+                        }
+                    }
+                    $i++;
+                }
+                $i--;
+
+                continue;
+            }
+
+            if (TokenStream::isOpenBrace($tok)) {
+                if ($pendingShortFn) {
+                    $stack[] = [
+                        'kind' => 'short_fn',
+                        'startIdx' => $i + 1,
+                        'fnIdx' => $pendingShortFnIdx,
+                        'params' => $pendingShortFnParams,
+                    ];
+                } elseif ($pendingClassLike) {
+                    $stack[] = [
+                        'kind' => 'classlike',
+                        'startIdx' => $i + 1,
+                        'fnIdx' => $i,
+                        'params' => [],
+                    ];
+                } elseif ($pendingCallable) {
+                    $stack[] = [
+                        'kind' => 'callable',
+                        'startIdx' => $pendingCallableStartIdx,
+                        'fnIdx' => $i,
+                        'params' => [],
+                    ];
+                } else {
+                    $stack[] = [
+                        'kind' => 'block',
+                        'startIdx' => $i + 1,
+                        'fnIdx' => $i,
+                        'params' => [],
+                    ];
+                }
+
+                $pendingClassLike = false;
+                $pendingCallable = false;
+                $pendingShortFn = false;
+                $pendingShortFnParams = [];
+
+                continue;
+            }
+
+            if (TokenStream::isCloseBrace($tok)) {
+                if (\count($stack) > 1) {
+                    array_pop($stack);
+                }
+                $pendingClassLike = false;
+                $pendingCallable = false;
+                $pendingShortFn = false;
+                $pendingShortFnParams = [];
+
+                continue;
+            }
+
+            if ($tok->text === ';') {
+                $pendingClassLike = false;
+                $pendingCallable = false;
+                $pendingShortFn = false;
+                $pendingShortFnParams = [];
+
+                continue;
+            }
+
+            if ($pendingShortFn && $tok->id === \T_DOUBLE_ARROW) {
+                $pendingShortFn = false;
+                $pendingShortFnParams = [];
+
+                continue;
+            }
+
+            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id])) {
+                $prev = TphpSyntax::previousSignificantToken($stream, $i);
+                if ($prev?->id !== \T_DOUBLE_COLON) {
+                    $pendingClassLike = true;
+                    $pendingCallable = false;
+                    $pendingShortFn = false;
+                }
+
+                continue;
+            }
+
+            if ($tok->id === \T_FUNCTION) {
+                $pendingCallable = true;
+                $pendingClassLike = false;
+                $pendingShortFn = false;
+                $pendingCallableStartIdx = $i + 1;
+
+                continue;
+            }
+
+            if ($tok->id === \T_FN) {
+                $pendingShortFn = true;
+                $pendingShortFnIdx = $i;
+                $pendingShortFnParams = [];
+                $pendingClassLike = false;
+                $pendingCallable = false;
+
+                $j = $i + 1;
+                while ($j < $count) {
+                    $nt = $stream->tokenAt($j);
+                    if ($nt === null || TokenStream::isTrivia($nt) || $nt->text === '&') {
+                        $j++;
+
+                        continue;
+                    }
+                    if ($nt->text === '<') {
+                        $aDepth = 1;
+                        $j++;
+                        while ($j < $count && $aDepth > 0) {
+                            $at = $stream->tokenAt($j);
+                            if ($at !== null) {
+                                if ($at->text === '<') {
+                                    $aDepth++;
+                                } elseif ($at->id === \T_SR) {
+                                    $aDepth -= 2;
+                                } elseif ($at->text === '>') {
+                                    $aDepth--;
+                                }
+                            }
+                            $j++;
+                        }
+
+                        continue;
+                    }
+                    if ($nt->text === '(') {
+                        $pDepth = 1;
+                        $inDefault = false;
+                        $j++;
+                        while ($j < $count && $pDepth > 0) {
+                            $pt = $stream->tokenAt($j);
+                            if ($pt === null) {
+                                break;
+                            }
+                            if ($pt->text === '(') {
+                                $pDepth++;
+                            } elseif ($pt->text === ')') {
+                                $pDepth--;
+                            } elseif ($pDepth === 1 && $pt->text === ',') {
+                                $inDefault = false;
+                            } elseif ($pDepth === 1 && $pt->text === '=') {
+                                $inDefault = true;
+                            } elseif ($pDepth === 1 && ! $inDefault && $pt->id === \T_VARIABLE) {
+                                $pendingShortFnParams[$pt->text] = true;
+                            }
+                            $j++;
+                        }
+                    }
+
+                    break;
+                }
+            }
+        }
+
+        /** @var list<array{kind: 'file'|'classlike'|'callable'|'short_fn'|'block', startIdx: int, fnIdx: int, params: array<string, true>}> $shortFnChain */
+        $shortFnChain = [];
+        $anchorFrame = null;
+
+        for ($s = \count($stack) - 1; $s >= 0; $s--) {
+            $frame = $stack[$s];
+            if ($frame['kind'] === 'block') {
+                continue;
+            }
+            if ($frame['kind'] === 'short_fn') {
+                $shortFnChain[] = $frame;
+
+                continue;
+            }
+            $anchorFrame = $frame;
+
+            break;
+        }
+
+        if ($shortFnChain === [] || $anchorFrame === null) {
+            return [];
+        }
+
+        $shortFnChain = array_reverse($shortFnChain);
+        $outermost = $shortFnChain[0];
+
+        $outerScanEnd = $outermost['fnIdx'];
+        $eqIdx = TphpSyntax::previousSignificantIndex($stream, $outermost['fnIdx']);
+        if ($eqIdx !== null && $stream->tokenAt($eqIdx)?->text === '=') {
+            $lhsIdx = TphpSyntax::previousSignificantIndex($stream, $eqIdx);
+            if ($lhsIdx !== null && $stream->tokenAt($lhsIdx)?->id === \T_VARIABLE) {
+                $outerScanEnd = $lhsIdx;
+            }
+        }
+
+        $anchorStart = $anchorFrame['startIdx'];
+        if ($anchorFrame['kind'] === 'callable') {
+            $j = $anchorStart;
+            while ($j < $count) {
+                $nt = $stream->tokenAt($j);
+                if ($nt === null || TokenStream::isTrivia($nt) || $nt->text === '&') {
+                    $j++;
+
+                    continue;
+                }
+                if (TokenStream::isIdentifierLike($nt)) {
+                    $j++;
+
+                    continue;
+                }
+                $anchorStart = $j;
+
+                break;
+            }
+        }
+
+        $availableVars = ClosureCaptureScanner::collectOuterVars($stream, $anchorStart, $outerScanEnd);
+        $chainCount = \count($shortFnChain);
+
+        for ($c = 0; $c < $chainCount - 1; $c++) {
+            $cur = $shortFnChain[$c];
+            $next = $shortFnChain[$c + 1];
+
+            $nextScanEnd = $next['fnIdx'];
+            $nextEqIdx = TphpSyntax::previousSignificantIndex($stream, $next['fnIdx']);
+            if ($nextEqIdx !== null && $stream->tokenAt($nextEqIdx)?->text === '=') {
+                $nextLhsIdx = TphpSyntax::previousSignificantIndex($stream, $nextEqIdx);
+                if ($nextLhsIdx !== null && $stream->tokenAt($nextLhsIdx)?->id === \T_VARIABLE) {
+                    $nextScanEnd = $nextLhsIdx;
+                }
+            }
+
+            foreach ($cur['params'] as $pName => $_) {
+                $availableVars[$pName] = true;
+            }
+            $availableVars = ClosureCaptureScanner::collectOuterVars($stream, $cur['startIdx'], $nextScanEnd, $availableVars);
+        }
+
+        $innermost = $shortFnChain[$chainCount - 1];
+        $innermostParams = $innermost['params'];
+        foreach ($innermostParams as $pName => $_) {
+            unset($availableVars[$pName]);
+        }
+
+        if ($availableVars === []) {
+            return [];
+        }
+
+        $prefixStartCol = self::byteOffsetToUtf16Position($source, $prefixStart)['column'];
+        /** @var list<array<string, mixed>> $items */
+        $items = [];
+
+        foreach (array_keys($availableVars) as $varName) {
+            if (! str_starts_with($varName, $varPrefix)) {
+                continue;
+            }
+
+            $items[] = [
+                'label' => $varName,
+                'kind' => 6,
+                'detail' => 'Auto-captured variable (by value)',
+                'sortText' => '0_' . ltrim($varName, '$'),
+                'textEdit' => [
+                    'range' => [
+                        'start' => ['line' => $realLine, 'character' => $prefixStartCol],
+                        'end' => ['line' => $realLine, 'character' => $realCursorCol],
+                    ],
+                    'newText' => $varName,
+                ],
+            ];
+        }
+
+        return $items;
+    }
+
+    /**
+     * Extracts a partial PHP variable token (`$` or `$foo`) immediately before `$byteOffset`,
+     * returning `''` for static property accesses (`Foo::$bar`).
+     */
+    private static function extractVariablePrefix(string $source, int $byteOffset): string
+    {
+        $start = $byteOffset;
+        while ($start > 0) {
+            $ch = $source[$start - 1];
+            if (ctype_alnum($ch) || $ch === '_' || \ord($ch) >= 128) {
+                $start--;
+            } else {
+                break;
+            }
+        }
+
+        if ($start === 0 || $source[$start - 1] !== '$') {
+            return '';
+        }
+
+        $dollarPos = $start - 1;
+        if ($dollarPos >= 2 && substr($source, $dollarPos - 2, 2) === '::') {
+            return '';
+        }
+
+        return substr($source, $dollarPos, $byteOffset - $dollarPos);
     }
 
     private static function locateClassFile(string $fqcn, ?string $projectRoot): ?string

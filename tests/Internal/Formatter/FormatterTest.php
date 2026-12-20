@@ -155,4 +155,38 @@ TPHP;
             ->and(Formatter::format($formatted, 'src/LargeBench.tphp'))->toBe($formatted)
         ;
     });
+
+    test('keeps closing punctuation attached to closure blocks (};, },, }), }])', function () {
+        $src = <<<'TPHP'
+<?php
+
+$func = fn(int $num1, $num2) {
+    echo $num1 + $num2 . PHP_EOL;
+};
+
+$long = function (int $a): int {
+    return $a;
+};
+
+foo(fn (int $x) {
+    return $x;
+}, $func);
+
+$arr = [fn () {
+    return 1;
+}];
+
+$func(1, 3);
+TPHP;
+
+        $formatted = Formatter::format($src, 'src/ClosureBlockFmt.tphp');
+
+        expect($formatted)->toContain("\$func = fn (int \$num1, \$num2) {\n    echo \$num1 + \$num2 . PHP_EOL;\n};")
+            ->and($formatted)->toContain("\$long = function (int \$a): int {\n    return \$a;\n};")
+            ->and($formatted)->toContain('}, $func);')
+            ->and($formatted)->toContain('}];')
+            ->and($formatted)->not()->toContain("}\n\n;")
+            ->and(Formatter::format($formatted, 'src/ClosureBlockFmt.tphp'))->toBe($formatted)
+        ;
+    });
 });

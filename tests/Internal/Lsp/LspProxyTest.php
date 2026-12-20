@@ -1926,4 +1926,58 @@ TPHP;
             lspTestRemoveDir($shadowDir);
         }
     });
+
+    test('CompletionEnricher suggests auto-capturable outer variables inside multi-line fn () { ... } closures without leaking into long function closures', function () {
+        $src = <<<'TPHP'
+<?php
+
+$name = 'John Doe';
+$age = 20;
+
+$func = fn () {
+    echo $n
+};
+TPHP;
+
+        $cursorOffset = CompletionEnricher::utf16PositionToByteOffset($src, 6, 11);
+        $items = CompletionEnricher::shortClosureOuterVariableCompletions($src, $cursorOffset, 6, 11);
+
+        expect($items)->toHaveCount(1)
+            ->and($items[0]['label'])->toBe('$name')
+            ->and($items[0]['kind'])->toBe(6)
+            ->and($items[0]['textEdit'])->toBe([
+                'range' => [
+                    'start' => ['line' => 6, 'character' => 9],
+                    'end' => ['line' => 6, 'character' => 11],
+                ],
+                'newText' => '$name',
+            ])
+        ;
+
+        $dollarOnly = str_replace('echo $n', 'echo $', $src);
+        $allItems = CompletionEnricher::shortClosureOuterVariableCompletions(
+            $dollarOnly,
+            CompletionEnricher::utf16PositionToByteOffset($dollarOnly, 6, 10),
+            6,
+            10,
+        );
+        expect(array_column($allItems, 'label'))->toBe(['$name', '$age']);
+
+        $nestedLong = "<?php\n\$name = 'Ada';\n\$f = fn () {\n    \$g = function () {\n        echo \$n\n    };\n};\n";
+        expect(CompletionEnricher::shortClosureOuterVariableCompletions(
+            $nestedLong,
+            CompletionEnricher::utf16PositionToByteOffset($nestedLong, 4, 15),
+            4,
+            15,
+        ))->toBe([]);
+
+        $nestedShort = "<?php\nfunction outer(string \$prefix): Closure {\n    return fn (string \$mid) {\n        \$local = '!';\n        return fn () {\n            echo \$\n        };\n    };\n}\n";
+        $nestedItems = CompletionEnricher::shortClosureOuterVariableCompletions(
+            $nestedShort,
+            CompletionEnricher::utf16PositionToByteOffset($nestedShort, 5, 18),
+            5,
+            18,
+        );
+        expect(array_column($nestedItems, 'label'))->toBe(['$prefix', '$mid', '$local']);
+    });
 });

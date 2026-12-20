@@ -1079,7 +1079,14 @@ abstract class TphpWalker
                 $this->processReturnType();
             }
 
-            $this->scanArrowBody();
+            $stream->skipTrivia();
+            $bodyStart = $stream->current();
+            if ($bodyStart !== null && TokenStream::isOpenBrace($bodyStart)) {
+                $stream->advance();
+                $this->scanBlock(stopAtCloseBrace: true);
+            } else {
+                $this->scanArrowBody();
+            }
         } finally {
             $this->onExitCallable();
             $this->scopeKind = $prevScopeKind;

@@ -1687,6 +1687,21 @@ final class ProxyServer
         }
 
         if (! $pending['inTypePosition'] && $pending['source'] !== null) {
+            foreach (
+                CompletionEnricher::shortClosureOuterVariableCompletions(
+                    $pending['source'],
+                    $pending['cursorOffset'],
+                    $pending['realLine'],
+                    $pending['realCursorCol'],
+                ) as $varItem
+            ) {
+                $varLabel = self::asString($varItem['label'] ?? null);
+                if ($varLabel !== null && ! isset($seenLabels[$varLabel])) {
+                    $transformed[] = $varItem;
+                    $seenLabels[$varLabel] = true;
+                }
+            }
+
             foreach (CompletionEnricher::contextualKeywordCompletions($pending['source'], $pending['cursorOffset'], $pending['typePrefix']) as $ctxItem) {
                 $ctxLabel = self::asString($ctxItem['label'] ?? null);
                 if ($ctxLabel !== null && ! isset($seenLabels[$ctxLabel])) {
