@@ -410,12 +410,30 @@ final class ProxyServer
             return;
         }
 
+        if ($pending['method'] === 'textDocument/codeLens') {
+            $rewritten = $this->transformCodeLensResult($msg['result'] ?? null, $pending['sourceMap']);
+            if ($pending['realUri'] !== null) {
+                $rewritten = $this->reconcileHintsOrLensesResponse($pending, $rewritten);
+            }
+            $msg['result'] = $rewritten;
+            ($this->sendToClient)($msg);
+
+            return;
+        }
+
+        if ($pending['method'] === 'codeLens/resolve') {
+            $lensArr = self::asArray($msg['result'] ?? null);
+            $msg['result'] = $lensArr !== null
+                ? $this->transformCodeLensItem($lensArr, $pending['sourceMap'])
+                : $msg['result'];
+            ($this->sendToClient)($msg);
+
+            return;
+        }
+
         $rewritten = $this->rewritePassthroughResult($msg['result'] ?? null, $pending['sourceMap']);
 
-        if (
-            ($pending['method'] === 'textDocument/inlayHint' || $pending['method'] === 'textDocument/codeLens')
-            && $pending['realUri'] !== null
-        ) {
+        if ($pending['method'] === 'textDocument/inlayHint' && $pending['realUri'] !== null) {
             $rewritten = $this->reconcileHintsOrLensesResponse($pending, $rewritten);
         }
 
@@ -1861,6 +1879,88 @@ final class ProxyServer
         }
 
         return $out;
+    }
+
+    private function transformCodeLensResult(mixed $result, ?SourceMap $defaultMap): mixed
+    {
+        if (! \is_array($result)) {
+            return $result;
+        }
+
+        /** @var list<array<string, mixed>> $out */
+        $out = [];
+        foreach ($result as $entry) {
+            $lens = self::asArray($entry);
+            if ($lens === null) {
+                continue;
+            }
+
+            $command = self::asArray($lens['command'] ?? null);
+            if ($command !== null) {
+                $cmdName = self::asString($command['command'] ?? null);
+                if ($cmdName === null || $cmdName === '') {
+                    continue;
+                }
+            } elseif (! \array_key_exists('data', $lens)) {
+                continue;
+            }
+
+            $out[] = $this->transformCodeLensItem($lens, $defaultMap);
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param array<string, mixed> $lens
+     *
+     * @return array<string, mixed>
+     */
+    private function transformCodeLensItem(array $lens, ?SourceMap $defaultMap): array
+    {
+        if ($defaultMap !== null && isset($lens['range'])) {
+            $mapped = self::mapRangeToSource(self::asArray($lens['range']), $defaultMap);
+            if ($mapped !== null) {
+                $lens['range'] = $mapped;
+            }
+        }
+
+        $command = self::asArray($lens['command'] ?? null);
+        if ($command === null) {
+            return $lens;
+        }
+
+        $cmdName = self::asString($command['command'] ?? null);
+        $args = $command['arguments'] ?? null;
+
+        if ($cmdName === 'editor.action.showReferences' && \is_array($args)) {
+            $activeMap = $defaultMap;
+            if (isset($args[0]) && \is_string($args[0])) {
+                $realUri = $this->resolveRealUri($args[0]);
+                $args[0] = $realUri;
+                $activeMap = $this->getSourceMapForUri($realUri) ?? $defaultMap;
+            }
+
+            if (isset($args[1]) && \is_array($args[1]) && $activeMap !== null) {
+                $mappedPos = self::mapPositionToSource(self::asArray($args[1]), $activeMap);
+                if ($mappedPos !== null) {
+                    $args[1] = $mappedPos;
+                }
+            }
+
+            if (isset($args[2]) && \is_array($args[2])) {
+                $args[2] = $this->transformLocationsResult($args[2]);
+            }
+
+            $command['arguments'] = $args;
+            $lens['command'] = $command;
+
+            return $lens;
+        }
+
+        $lens['command'] = $this->rewritePassthroughResult($command, $defaultMap);
+
+        return $lens;
     }
 
     private function resolveRealUri(string $shadowUri): string

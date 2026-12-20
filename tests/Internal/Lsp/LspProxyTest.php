@@ -1526,4 +1526,107 @@ TPHP;
             ->and($res['result']['items'][2]['insertText'])->toBe('get()$0')
         ;
     });
+
+    test('ProxyServer rewrites editor.action.showReferences CodeLens arguments back to .tphp URIs/positions and drops empty lenses', function () {
+        $projectDir = lspTestCreateDir('tphp-codelens-proj');
+        $shadowDir = lspTestCreateDir('tphp-codelens-shadow');
+
+        try {
+            mkdir($projectDir . '/src', 0777, true);
+            $file = $projectDir . '/src/Box.tphp';
+            $src = "<?php\n\nclass Box<T>\n{\n    public function add(T \$item): void {}\n}\n\n\$b = new Box<int>();\n\$b->add(1);\n";
+            file_put_contents($file, $src);
+
+            $workspace = new ShadowWorkspace($projectDir, $shadowDir);
+            /** @var list<array<string, mixed>> $clientInbox */
+            $clientInbox = [];
+
+            $proxy = new ProxyServer(
+                sendToClient: static function (array $msg) use (&$clientInbox): void {
+                    $clientInbox[] = $msg;
+                },
+                sendToUpstream: static function (array $msg): void {
+                },
+                workspace: $workspace,
+            );
+
+            $realUri = UriMapper::pathToUri($file);
+            $shadowUri = UriMapper::pathToUri($shadowDir . '/src/Box.php');
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => ['rootUri' => UriMapper::pathToUri($projectDir)],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => [
+                    'textDocument' => ['uri' => $realUri, 'languageId' => 'tphp', 'version' => 1, 'text' => $src],
+                ],
+            ]);
+
+            $genLines = explode("\n", (string) file_get_contents($shadowDir . '/src/Box.php'));
+            $genAddLine = 0;
+            $genCallLine = 0;
+            foreach ($genLines as $idx => $lineText) {
+                if (str_contains($lineText, 'public function add(')) {
+                    $genAddLine = $idx;
+                }
+                if (str_contains($lineText, '$b->add(1);')) {
+                    $genCallLine = $idx;
+                }
+            }
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 88,
+                'method' => 'textDocument/codeLens',
+                'params' => ['textDocument' => ['uri' => $realUri]],
+            ]);
+
+            $proxy->handleUpstreamMessage([
+                'jsonrpc' => '2.0',
+                'id' => 88,
+                'result' => [
+                    [
+                        'range' => ['start' => ['line' => $genAddLine, 'character' => 4], 'end' => ['line' => $genAddLine, 'character' => 23]],
+                        'command' => [
+                            'title' => '1 reference',
+                            'command' => 'editor.action.showReferences',
+                            'arguments' => [
+                                $shadowUri,
+                                ['line' => $genAddLine, 'character' => 20],
+                                [
+                                    [
+                                        'uri' => $shadowUri,
+                                        'range' => ['start' => ['line' => $genCallLine, 'character' => 4], 'end' => ['line' => $genCallLine, 'character' => 7]],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                    [
+                        'range' => ['start' => ['line' => 0, 'character' => 0], 'end' => ['line' => 0, 'character' => 5]],
+                    ],
+                ],
+            ]);
+
+            $res = end($clientInbox);
+            expect($res['id'])->toBe(88)
+                ->and($res['result'])->toHaveCount(1)
+                ->and($res['result'][0]['range']['start']['line'])->toBe(4)
+                ->and($res['result'][0]['command']['arguments'][0])->toBe($realUri)
+                ->and($res['result'][0]['command']['arguments'][1]['line'])->toBe(4)
+                ->and($res['result'][0]['command']['arguments'][2][0]['uri'])->toBe($realUri)
+                ->and($res['result'][0]['command']['arguments'][2][0]['range']['start']['line'])->toBe(8)
+            ;
+        } finally {
+            lspTestRemoveDir($projectDir);
+            lspTestRemoveDir($shadowDir);
+        }
+    });
 });
