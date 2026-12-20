@@ -15,16 +15,6 @@ use TypePHP\Lang\Exception\TranspileError;
  */
 final class TypeParser
 {
-    private const CAST_TOKENS = [
-        \T_INT_CAST => true,
-        \T_STRING_CAST => true,
-        \T_BOOL_CAST => true,
-        \T_DOUBLE_CAST => true,
-        \T_ARRAY_CAST => true,
-        \T_OBJECT_CAST => true,
-        \T_UNSET_CAST => true,
-    ];
-
     private const GENERIC_ABORT_TOKENS = [
         \T_RETURN => true,
         \T_THROW => true,
@@ -47,15 +37,6 @@ final class TypeParser
         \T_PRIVATE => true,
         \T_FUNCTION => true,
         \T_CLOSE_TAG => true,
-    ];
-
-    private const CALLABLE_KEYWORDS = [
-        'callable' => true,
-        'pure-callable' => true,
-        'closure' => true,
-        '\closure' => true,
-        'static-closure' => true,
-        'static-pure-closure' => true,
     ];
 
     private const COLLECTION_SHAPE_BASES = [
@@ -478,7 +459,7 @@ final class TypeParser
             return self::parsePostfixSuffixes($stream, $base, $templates, $aliasNativeTypes, $deferUnknownError, $deferredError);
         }
 
-        if (isset(self::CAST_TOKENS[$tok->id])) {
+        if (isset(TphpSyntax::CAST_TOKENS[$tok->id])) {
             $base = self::parseCastTokenType($stream, $tok, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError);
 
             return self::parsePostfixSuffixes($stream, $base, $templates, $aliasNativeTypes, $deferUnknownError, $deferredError);
@@ -726,11 +707,11 @@ final class TypeParser
         $rawNext = $stream->rawPeek();
 
         if (
-            isset(self::CALLABLE_KEYWORDS[$lowerName])
+            isset(TphpSyntax::CALLABLE_KEYWORDS[$lowerName])
             && $rawNext !== null
             && (
                 $rawNext->text === '('
-                || isset(self::CAST_TOKENS[$rawNext->id])
+                || isset(TphpSyntax::CAST_TOKENS[$rawNext->id])
                 || $rawNext->text === '<'
                 || ($rawNext->id === \T_IS_NOT_EQUAL && $rawNext->text === '<>')
             )
@@ -1068,7 +1049,7 @@ final class TypeParser
             $stream->advance();
             $stream->skipTrivia();
             $next = $stream->current();
-            if ($next === null || ($next->text !== '(' && ! isset(self::CAST_TOKENS[$next->id]))) {
+            if ($next === null || ($next->text !== '(' && ! isset(TphpSyntax::CAST_TOKENS[$next->id]))) {
                 $stream->rollback($cp);
 
                 return null;
@@ -1100,7 +1081,7 @@ final class TypeParser
             $stream->consumeClosingAngle();
             $stream->skipTrivia();
             $next = $stream->current();
-            if ($next === null || ($next->text !== '(' && ! isset(self::CAST_TOKENS[$next->id]))) {
+            if ($next === null || ($next->text !== '(' && ! isset(TphpSyntax::CAST_TOKENS[$next->id]))) {
                 $stream->rollback($cp);
 
                 return null;
@@ -1192,7 +1173,7 @@ final class TypeParser
 
         $stream->skipTrivia();
         $next = $stream->current();
-        if ($next === null || ($next->text !== '(' && ! isset(self::CAST_TOKENS[$next->id]))) {
+        if ($next === null || ($next->text !== '(' && ! isset(TphpSyntax::CAST_TOKENS[$next->id]))) {
             $stream->rollback($cp);
 
             return null;
@@ -1225,7 +1206,7 @@ final class TypeParser
         ?TranspileError &$deferredError = null,
     ): array {
         $openId = $stream->currentId();
-        if ($openId !== null && isset(self::CAST_TOKENS[$openId])) {
+        if ($openId !== null && isset(TphpSyntax::CAST_TOKENS[$openId])) {
             /** @var PhpToken $castTok */
             $castTok = $stream->advance();
             $innerParam = trim(substr($castTok->text, 1, -1));

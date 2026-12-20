@@ -7,6 +7,7 @@ namespace TypePHP\Lang\Internal\Formatter;
 use PhpToken;
 use TypePHP\Lang\Exception\TranspileError;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
+use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
 use TypePHP\Lang\Internal\Transpiler\TypeParser;
 use TypePHP\Lang\Lang;
 
@@ -20,6 +21,7 @@ use TypePHP\Lang\Lang;
  *
  * @phpstan-type FmtToken array{
  *     tok: PhpToken,
+ *     rawIdx: int,
  *     text: string,
  *     newlinesBefore: int,
  *     spaceBefore: bool,
@@ -37,24 +39,6 @@ use TypePHP\Lang\Lang;
  */
 final class Formatter
 {
-    private const CLASSLIKE_TOKENS = [
-        \T_CLASS => true,
-        \T_INTERFACE => true,
-        \T_TRAIT => true,
-        \T_ENUM => true,
-    ];
-
-    private const MODIFIER_TOKENS = [
-        \T_PUBLIC => true,
-        \T_PROTECTED => true,
-        \T_PRIVATE => true,
-        \T_STATIC => true,
-        \T_FINAL => true,
-        \T_ABSTRACT => true,
-        \T_READONLY => true,
-        \T_VAR => true,
-    ];
-
     private const SPACE_BEFORE_PAREN_KEYWORDS = [
         \T_IF => true,
         \T_ELSEIF => true,
@@ -114,106 +98,6 @@ final class Formatter
         \T_LOGICAL_XOR => true,
     ];
 
-    private const CAST_TOKENS = [
-        \T_INT_CAST => true,
-        \T_STRING_CAST => true,
-        \T_BOOL_CAST => true,
-        \T_DOUBLE_CAST => true,
-        \T_ARRAY_CAST => true,
-        \T_OBJECT_CAST => true,
-        \T_UNSET_CAST => true,
-    ];
-
-    private const DISALLOWED_LOCAL_TYPE_STARTERS = [
-        \T_RETURN => true,
-        \T_ECHO => true,
-        \T_PRINT => true,
-        \T_THROW => true,
-        \T_YIELD => true,
-        \T_YIELD_FROM => true,
-        \T_STATIC => true,
-        \T_CASE => true,
-        \T_DEFAULT => true,
-        \T_CLONE => true,
-        \T_NEW => true,
-        \T_GLOBAL => true,
-        \T_INCLUDE => true,
-        \T_INCLUDE_ONCE => true,
-        \T_REQUIRE => true,
-        \T_REQUIRE_ONCE => true,
-        \T_EXIT => true,
-        \T_BREAK => true,
-        \T_CONTINUE => true,
-        \T_GOTO => true,
-        \T_IF => true,
-        \T_ELSE => true,
-        \T_ELSEIF => true,
-        \T_WHILE => true,
-        \T_DO => true,
-        \T_FOR => true,
-        \T_FOREACH => true,
-        \T_SWITCH => true,
-        \T_MATCH => true,
-        \T_TRY => true,
-        \T_CATCH => true,
-        \T_FINALLY => true,
-        \T_NAMESPACE => true,
-        \T_USE => true,
-        \T_CONST => true,
-        \T_FUNCTION => true,
-        \T_FN => true,
-        \T_CLASS => true,
-        \T_INTERFACE => true,
-        \T_TRAIT => true,
-        \T_ENUM => true,
-        \T_ABSTRACT => true,
-        \T_FINAL => true,
-        \T_READONLY => true,
-        \T_PUBLIC => true,
-        \T_PROTECTED => true,
-        \T_PRIVATE => true,
-        \T_VAR => true,
-        \T_DECLARE => true,
-        \T_UNSET => true,
-        \T_ISSET => true,
-        \T_EMPTY => true,
-        \T_EVAL => true,
-        \T_ENDIF => true,
-        \T_ENDFOR => true,
-        \T_ENDFOREACH => true,
-        \T_ENDWHILE => true,
-        \T_ENDSWITCH => true,
-        \T_ENDDECLARE => true,
-        \T_INSTANCEOF => true,
-        \T_EXTENDS => true,
-        \T_IMPLEMENTS => true,
-    ];
-
-    private const HYPHENATED_KEYWORD_TYPE_STARTERS = [
-        \T_CLASS => true,
-        \T_INTERFACE => true,
-        \T_TRAIT => true,
-        \T_ENUM => true,
-        \T_STATIC => true,
-    ];
-
-    private const SHAPE_BASE_WORDS = [
-        'array' => true,
-        'list' => true,
-        'non-empty-array' => true,
-        'non-empty-list' => true,
-        'object' => true,
-    ];
-
-    private const CALLABLE_TYPE_WORDS = [
-        'closure' => true,
-        '\closure' => true,
-        'callable' => true,
-        'pure-callable' => true,
-        'static-closure' => true,
-        'static-pure-closure' => true,
-    ];
-
     private const BLANK_LINE_BEFORE_STATEMENTS = [
         \T_RETURN => true,
         \T_THROW => true,
@@ -221,7 +105,7 @@ final class Formatter
 
     private function __construct(
         private readonly string $indentUnit,
-        private readonly string $source,
+        private readonly TokenStream $lookaheadStream,
     ) {
     }
 
@@ -245,7 +129,7 @@ final class Formatter
         }
 
         $unit = $insertSpaces ? str_repeat(' ', max(1, min(16, $tabSize))) : "\t";
-        $formatter = new self($unit, $source);
+        $formatter = new self($unit, TokenStream::fromTokens($source, $rawTokens, $filePath));
         $items = self::normalizeTokens($rawTokens);
 
         if ($items === []) {
@@ -392,7 +276,6 @@ final class Formatter
         /** @var FmtToken|null $prev2 */
         $prev2 = null;
 
-        $streamForLookahead = TokenStream::fromSource($this->source);
         $hasPipeTokenConst = \defined('T_PIPE');
         $pipeTokenId = $hasPipeTokenConst ? (int) \constant('T_PIPE') : -1;
 
@@ -449,7 +332,7 @@ final class Formatter
                     || $inMutates
                     || $inExtendsOrImplements
                     || ($prev2 !== null && ($prev2['tok']->id === \T_NEW || $prev2['tok']->id === \T_EXTENDS || $prev2['tok']->id === \T_IMPLEMENTS || $prev2['tok']->id === \T_USE))
-                    || ($prev !== null && self::looksLikeGenericCallAngle($prev, $prev2, $items, $i, $count, $streamForLookahead))
+                    || ($prev !== null && self::looksLikeGenericCallAngle($prev, $prev2, $items, $i, $count))
                 ) {
                     $isOpeningGeneric = true;
                 }
@@ -468,7 +351,7 @@ final class Formatter
                 && ! $pendingPropertyHook
                 && ! $pendingImport
                 && $prev !== null
-                && (TokenStream::isNameToken($prev['tok']) || TokenStream::isIdentifierLike($prev['tok']) || isset(self::SHAPE_BASE_WORDS[strtolower($prev['text'])]))
+                && (TokenStream::isNameToken($prev['tok']) || TokenStream::isIdentifierLike($prev['tok']) || isset(TphpSyntax::SHAPE_BASE_WORDS[strtolower($prev['text'])]))
                 && (
                     $insideHeaderSubDelim
                     || ! $inHeaderBeforeBrace
@@ -551,7 +434,6 @@ final class Formatter
                 }
             }
 
-            $popCount = 0;
             if ($isClosingMultiline && $needNewline && $stack !== []) {
                 $topEntry = $stack[\count($stack) - 1];
                 if ($topEntry['indentAdded']) {
@@ -796,7 +678,7 @@ final class Formatter
                     $pendingNamedCallable
                     || $pendingClosureOrFn
                     || $justClosedTemplateDecl
-                    || ($prev !== null && isset(self::CALLABLE_TYPE_WORDS[strtolower($prev['text'])]) && $inTypeSlot)
+                    || ($prev !== null && isset(TphpSyntax::CALLABLE_KEYWORDS[strtolower($prev['text'])]) && $inTypeSlot)
                     || ($prev !== null && strtolower($prev['text']) === 'set' && ($inClasslike || $topKind === 'hook'))
                 ) {
                     $kind = 'callable_paren';
@@ -891,7 +773,7 @@ final class Formatter
             } elseif ($tok->id === \T_DECLARE) {
                 $pendingDeclare = true;
                 $atStatementStart = false;
-            } elseif (isset(self::CLASSLIKE_TOKENS[$tok->id]) && ($prev === null || $prev['tok']->id !== \T_DOUBLE_COLON)) {
+            } elseif (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && ($prev === null || $prev['tok']->id !== \T_DOUBLE_COLON)) {
                 $pendingClassLike = true;
                 $inHeaderBeforeBrace = true;
                 $inPropertyType = false;
@@ -938,7 +820,7 @@ final class Formatter
                 $inPropertyType = false;
                 $inTypedLocal = false;
                 $atStatementStart = false;
-            } elseif (self::isModifierToken($tok) && $inClasslike) {
+            } elseif (TphpSyntax::isModifierToken($tok) && $inClasslike) {
                 $inPropertyType = true;
                 $prevWasNamespaceStmt = false;
                 $atStatementStart = false;
@@ -1231,7 +1113,7 @@ final class Formatter
             return true;
         }
 
-        if (isset(self::CAST_TOKENS[$pId])) {
+        if (isset(TphpSyntax::CAST_TOKENS[$pId])) {
             return true;
         }
 
@@ -1318,11 +1200,10 @@ final class Formatter
             return false;
         }
 
-        $sub = TokenStream::fromSource('<?php ' . substr($this->source, $prevItem['tok']->pos));
-        $sub->advance();
+        $this->lookaheadStream->seek($prevItem['rawIdx']);
 
         try {
-            $parsed = TypeParser::parse($sub, [], [], false, true, true);
+            $parsed = TypeParser::parse($this->lookaheadStream, [], [], false, true, true);
         } catch (TranspileError) {
             return false;
         }
@@ -1345,8 +1226,8 @@ final class Formatter
             && TokenStream::isIdentifierLike($items[$idx + 2]['tok']);
 
         if (
-            isset(self::DISALLOWED_LOCAL_TYPE_STARTERS[$first->id])
-            && ! (isset(self::HYPHENATED_KEYWORD_TYPE_STARTERS[$first->id]) && $isHyphenated)
+            isset(TphpSyntax::DISALLOWED_LOCAL_TYPE_STARTERS[$first->id])
+            && ! (isset(TphpSyntax::HYPHENATED_KEYWORD_TYPE_STARTERS[$first->id]) && $isHyphenated)
         ) {
             return false;
         }
@@ -1355,11 +1236,10 @@ final class Formatter
             return false;
         }
 
-        $sub = TokenStream::fromSource('<?php ' . substr($this->source, $first->pos));
-        $sub->advance();
+        $this->lookaheadStream->seek($items[$idx]['rawIdx']);
 
         try {
-            $parsed = TypeParser::parse($sub, [], [], false, false, true);
+            $parsed = TypeParser::parse($this->lookaheadStream, [], [], false, false, true);
         } catch (TranspileError) {
             return false;
         }
@@ -1368,19 +1248,19 @@ final class Formatter
             return false;
         }
 
-        if (isset(self::CAST_TOKENS[$first->id]) && $parsed->endOffset === 6 + \strlen($first->text)) {
+        if (isset(TphpSyntax::CAST_TOKENS[$first->id]) && $parsed->endOffset === $first->pos + \strlen($first->text)) {
             return false;
         }
 
-        $sub->skipTrivia();
-        $varTok = $sub->current();
+        $this->lookaheadStream->skipTrivia();
+        $varTok = $this->lookaheadStream->current();
         if ($varTok === null || $varTok->id !== \T_VARIABLE || $varTok->text === '$this') {
             return false;
         }
 
-        $sub->advance();
-        $sub->skipTrivia();
-        $afterVar = $sub->currentText();
+        $this->lookaheadStream->advance();
+        $this->lookaheadStream->skipTrivia();
+        $afterVar = $this->lookaheadStream->currentText();
 
         return $afterVar === '=' || $afterVar === ';' || $afterVar === ',';
     }
@@ -1448,10 +1328,7 @@ final class Formatter
         array $items,
         int $idx,
         int $count,
-        TokenStream $unusedStream,
     ): bool {
-        unset($unusedStream);
-
         $isMemberTarget = $prev2 !== null && (
             $prev2['tok']->id === \T_OBJECT_OPERATOR
             || $prev2['tok']->id === \T_NULLSAFE_OBJECT_OPERATOR
@@ -1539,7 +1416,7 @@ final class Formatter
                 $i++;
             }
         }
-        while ($i < $count && self::isModifierToken($items[$i]['tok'])) {
+        while ($i < $count && TphpSyntax::isModifierToken($items[$i]['tok'])) {
             $i++;
         }
         if ($i >= $count) {
@@ -1548,18 +1425,7 @@ final class Formatter
 
         $id = $items[$i]['tok']->id;
 
-        return isset(self::CLASSLIKE_TOKENS[$id]) || $id === \T_FUNCTION;
-    }
-
-    private static function isModifierToken(PhpToken $tok): bool
-    {
-        if (isset(self::MODIFIER_TOKENS[$tok->id])) {
-            return true;
-        }
-
-        return (\defined('T_PUBLIC_SET') && $tok->id === \constant('T_PUBLIC_SET'))
-            || (\defined('T_PROTECTED_SET') && $tok->id === \constant('T_PROTECTED_SET'))
-            || (\defined('T_PRIVATE_SET') && $tok->id === \constant('T_PRIVATE_SET'));
+        return isset(TphpSyntax::CLASSLIKE_TOKENS[$id]) || $id === \T_FUNCTION;
     }
 
     /**
@@ -1661,6 +1527,7 @@ final class Formatter
             if ($tok->id === \T_INLINE_HTML) {
                 $items[] = [
                     'tok' => $tok,
+                    'rawIdx' => $i,
                     'text' => $tok->text,
                     'newlinesBefore' => 0,
                     'spaceBefore' => false,
@@ -1679,6 +1546,7 @@ final class Formatter
             ) {
                 $items[] = [
                     'tok' => $tok,
+                    'rawIdx' => $i,
                     'text' => '|>',
                     'newlinesBefore' => $pendingNewlines,
                     'spaceBefore' => $pendingSpace,
@@ -1700,12 +1568,13 @@ final class Formatter
             } elseif ($tok->id === \T_COMMENT && ! str_starts_with($text, '/*')) {
                 $trailingNewlines = substr_count($text, "\n");
                 $text = rtrim($text, "\r\n");
-            } elseif (isset(self::CAST_TOKENS[$tok->id])) {
+            } elseif (isset(TphpSyntax::CAST_TOKENS[$tok->id])) {
                 $text = '(' . trim(substr($text, 1, -1)) . ')';
             }
 
             $items[] = [
                 'tok' => $tok,
+                'rawIdx' => $i,
                 'text' => $text,
                 'newlinesBefore' => $pendingNewlines,
                 'spaceBefore' => $pendingSpace,

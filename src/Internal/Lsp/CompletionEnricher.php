@@ -12,6 +12,7 @@ use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
 use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
+use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
 
 /**
  * Provides `.tphp`-specific completion ergonomics using manual lexing and `\PhpToken::tokenize()` (zero regexes):
@@ -76,13 +77,6 @@ final class CompletionEnricher
         'mutates',
     ];
 
-    private const CLASSLIKE_TOKENS = [
-        \T_CLASS => true,
-        \T_INTERFACE => true,
-        \T_TRAIT => true,
-        \T_ENUM => true,
-    ];
-
     private const TEMPLATE_OWNER_TOKENS = [
         \T_CLASS => true,
         \T_INTERFACE => true,
@@ -90,17 +84,6 @@ final class CompletionEnricher
         \T_ENUM => true,
         \T_FUNCTION => true,
         \T_FN => true,
-    ];
-
-    private const MODIFIER_TOKENS = [
-        \T_PUBLIC => true,
-        \T_PROTECTED => true,
-        \T_PRIVATE => true,
-        \T_STATIC => true,
-        \T_FINAL => true,
-        \T_ABSTRACT => true,
-        \T_READONLY => true,
-        \T_VAR => true,
     ];
 
     private const LOOKAHEAD_ABORT_KEYWORDS = [
@@ -123,14 +106,6 @@ final class CompletionEnricher
         \T_SWITCH => true,
         \T_TRY => true,
         \T_CLOSE_TAG => true,
-    ];
-
-    private const SHAPE_BASE_WORDS = [
-        'array' => true,
-        'list' => true,
-        'non-empty-array' => true,
-        'non-empty-list' => true,
-        'object' => true,
     ];
 
     /**
@@ -482,7 +457,7 @@ final class CompletionEnricher
                 continue;
             }
 
-            if (isset(self::CLASSLIKE_TOKENS[$tok->id]) && $prev?->id !== \T_DOUBLE_COLON) {
+            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && $prev?->id !== \T_DOUBLE_COLON) {
                 $pendingClassLike = true;
                 $pendingClassTemplateOwner = true;
                 $pendingMethodHeader = false;
@@ -799,7 +774,7 @@ final class CompletionEnricher
             }
 
             if (isset(self::TEMPLATE_OWNER_TOKENS[$tok->id])) {
-                if (isset(self::CLASSLIKE_TOKENS[$tok->id]) && ! self::isPrecededByDoubleColon($tokens, $i)) {
+                if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && ! self::isPrecededByDoubleColon($tokens, $i)) {
                     $pendingClassLike = true;
                     $pendingCallableHeader = false;
                 } elseif ($tok->id === \T_FUNCTION || $tok->id === \T_FN) {
@@ -1388,7 +1363,7 @@ final class CompletionEnricher
                     $prevSig !== null
                     && $prevSig->pos + \strlen($prevSig->text) === $tok->pos
                     && self::isCurrentlyInTypeSlot($delimStack, $inReturnType, $inAliasRhs, $inPropertyType, $inMutates, $inTemplateBound, $sawTypeIntroKeyword)
-                    && (TokenStream::isNameToken($prevSig) || TokenStream::isIdentifierLike($prevSig) || isset(self::SHAPE_BASE_WORDS[strtolower($prevSig->text)]))
+                    && (TokenStream::isNameToken($prevSig) || TokenStream::isIdentifierLike($prevSig) || isset(TphpSyntax::SHAPE_BASE_WORDS[strtolower($prevSig->text)]))
                 ) {
                     $isShape = true;
                 }
@@ -1558,7 +1533,7 @@ final class CompletionEnricher
                 continue;
             }
 
-            if (isset(self::CLASSLIKE_TOKENS[$tok->id]) && $prevSig?->id !== \T_DOUBLE_COLON) {
+            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && $prevSig?->id !== \T_DOUBLE_COLON) {
                 $pendingClassLike = true;
                 $inClassLikeHeader = true;
                 $inPropertyType = false;
@@ -1587,7 +1562,7 @@ final class CompletionEnricher
             }
 
             if (
-                self::isModifierToken($tok)
+                TphpSyntax::isModifierToken($tok)
                 && $prevSig?->id !== \T_OBJECT_OPERATOR
                 && $prevSig?->id !== \T_NULLSAFE_OBJECT_OPERATOR
                 && $prevSig?->id !== \T_DOUBLE_COLON
@@ -2093,7 +2068,7 @@ final class CompletionEnricher
                 if (
                     $t->text === ';'
                     || $t->id === \T_FUNCTION
-                    || isset(self::CLASSLIKE_TOKENS[$t->id])
+                    || isset(TphpSyntax::CLASSLIKE_TOKENS[$t->id])
                     || TokenStream::isCloseBrace($t)
                 ) {
                     return;
@@ -2313,17 +2288,6 @@ final class CompletionEnricher
         }
 
         return false;
-    }
-
-    private static function isModifierToken(PhpToken $tok): bool
-    {
-        if (isset(self::MODIFIER_TOKENS[$tok->id])) {
-            return true;
-        }
-
-        return (\defined('T_PUBLIC_SET') && $tok->id === \constant('T_PUBLIC_SET'))
-            || (\defined('T_PROTECTED_SET') && $tok->id === \constant('T_PROTECTED_SET'))
-            || (\defined('T_PRIVATE_SET') && $tok->id === \constant('T_PRIVATE_SET'));
     }
 
     /**
@@ -2554,7 +2518,7 @@ final class CompletionEnricher
                 if ($next !== null && TokenStream::isNameToken($tokens[$next])) {
                     $base = ltrim($tokens[$next]->text, '\\');
                     $after = self::nextSignificantIndex($tokens, $next + 1, $count);
-                    $alias = self::shortName($base);
+                    $alias = TphpSyntax::shortName($base);
                     if ($after !== null && $tokens[$after]->id === \T_AS) {
                         $asTok = self::nextSignificantIndex($tokens, $after + 1, $count);
                         if ($asTok !== null && TokenStream::isIdentifierLike($tokens[$asTok])) {
@@ -2886,7 +2850,7 @@ final class CompletionEnricher
                     continue;
                 }
             }
-            if (isset(self::CLASSLIKE_TOKENS[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
+            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
                 $doc = $stream->findPrecedingDocblock($stream->index());
                 $stream->advance();
                 $stream->skipTrivia();
@@ -2956,7 +2920,7 @@ final class CompletionEnricher
                     continue;
                 }
             }
-            if (isset(self::CLASSLIKE_TOKENS[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
+            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
                 $stream->advance();
                 $stream->skipTrivia();
                 $nameTok = $stream->current();
@@ -3069,7 +3033,7 @@ final class CompletionEnricher
                     continue;
                 }
             }
-            if (isset(self::CLASSLIKE_TOKENS[$tok->id])) {
+            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id])) {
                 while (! $stream->eof() && ! TokenStream::isOpenBrace($stream->current() ?? $tok)) {
                     $stream->advance();
                 }
@@ -3182,48 +3146,170 @@ final class CompletionEnricher
     {
         /** @var list<string> $names */
         $names = [];
-        $lines = explode("\n", str_replace("\r\n", "\n", $docText));
 
-        foreach ($lines as $line) {
-            $trimmed = ltrim($line, " \t/*");
-            if (str_ends_with(rtrim($trimmed), '*/')) {
-                $trimmed = rtrim(substr(rtrim($trimmed), 0, -2));
-            }
-            if (! str_starts_with($trimmed, '@')) {
+        foreach (TphpSyntax::extractNormalizedDocTags($docText) as $entry) {
+            if ($entry['tag'] !== '@type') {
                 continue;
             }
 
-            foreach (explode(' @', $trimmed) as $idx => $part) {
-                $chunk = $idx === 0 ? $part : ('@' . $part);
-                $spacePos = strcspn($chunk, " \t");
-                $tagName = strtolower(substr($chunk, 0, $spacePos));
-                if (str_starts_with($tagName, '@phpstan-')) {
-                    $tagName = '@' . substr($tagName, 9);
-                } elseif (str_starts_with($tagName, '@psalm-')) {
-                    $tagName = '@' . substr($tagName, 7);
-                }
-                if ($tagName !== '@type') {
-                    continue;
-                }
-                $rest = ltrim(substr($chunk, $spacePos));
-                $end = 0;
-                $len = \strlen($rest);
-                while ($end < $len && (ctype_alnum($rest[$end]) || $rest[$end] === '_' || \ord($rest[$end]) >= 128)) {
-                    $end++;
-                }
-                if ($end > 0) {
-                    $names[] = substr($rest, 0, $end);
-                }
+            $rest = $entry['body'];
+            $end = 0;
+            $len = \strlen($rest);
+            while ($end < $len && (ctype_alnum($rest[$end]) || $rest[$end] === '_' || \ord($rest[$end]) >= 128)) {
+                $end++;
+            }
+            if ($end > 0) {
+                $names[] = substr($rest, 0, $end);
             }
         }
 
         return $names;
     }
 
-    private static function shortName(string $fqcn): string
+    /**
+     * Strips auto-inserted `$param` argument placeholders from callable/constructor LSP snippets
+     * (e.g. `add(${1:\$element})$0` -> `add($0)`) so accepting completion places the cursor
+     * cleanly inside empty parentheses without inserting variable names.
+     */
+    public static function stripCallableSnippetArgs(string $snippet): string
     {
-        $pos = strrpos($fqcn, '\\');
+        $openPos = strpos($snippet, '(');
+        if ($openPos === false || $openPos === 0) {
+            return $snippet;
+        }
 
-        return $pos !== false ? substr($fqcn, $pos + 1) : $fqcn;
+        $prefix = substr($snippet, 0, $openPos);
+        if (str_contains($prefix, ' ') || str_contains($prefix, "\t") || str_contains($prefix, "\n")) {
+            return $snippet;
+        }
+
+        $closePos = self::findMatchingSnippetParen($snippet, $openPos);
+        if ($closePos === null) {
+            return $snippet;
+        }
+
+        $afterClose = trim(substr($snippet, $closePos + 1));
+        if ($afterClose !== '' && $afterClose !== '$0' && $afterClose !== '${0}') {
+            return $snippet;
+        }
+
+        $inside = trim(substr($snippet, $openPos + 1, $closePos - $openPos - 1));
+        if ($inside === '' || $inside === '$0' || $inside === '$1' || $inside === '${0}' || $inside === '${1}') {
+            return $snippet;
+        }
+
+        if (! str_contains($inside, '${')) {
+            return $snippet;
+        }
+
+        if (! self::isOnlySnippetPlaceholders($inside)) {
+            return $snippet;
+        }
+
+        return $prefix . '($0)';
+    }
+
+    private static function findMatchingSnippetParen(string $text, int $openIdx): ?int
+    {
+        $len = \strlen($text);
+        $parenDepth = 0;
+        $braceDepth = 0;
+
+        for ($i = $openIdx; $i < $len; $i++) {
+            $ch = $text[$i];
+            if ($ch === '\\' && $i + 1 < $len) {
+                $i++;
+
+                continue;
+            }
+            if ($ch === '{') {
+                $braceDepth++;
+            } elseif ($ch === '}' && $braceDepth > 0) {
+                $braceDepth--;
+            } elseif ($braceDepth === 0) {
+                if ($ch === '(') {
+                    $parenDepth++;
+                } elseif ($ch === ')') {
+                    $parenDepth--;
+                    if ($parenDepth === 0) {
+                        return $i;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static function isOnlySnippetPlaceholders(string $inside): bool
+    {
+        $len = \strlen($inside);
+        $i = 0;
+        $count = 0;
+
+        while ($i < $len) {
+            while ($i < $len && ($inside[$i] === ' ' || $inside[$i] === "\t")) {
+                $i++;
+            }
+            if ($i >= $len) {
+                break;
+            }
+
+            if ($inside[$i] !== '$') {
+                return false;
+            }
+
+            $i++;
+            if ($i < $len && $inside[$i] === '{') {
+                $i++;
+                $digitStart = $i;
+                while ($i < $len && ctype_digit($inside[$i])) {
+                    $i++;
+                }
+                if ($i === $digitStart) {
+                    return false;
+                }
+
+                $braceDepth = 1;
+                while ($i < $len && $braceDepth > 0) {
+                    if ($inside[$i] === '\\' && $i + 1 < $len) {
+                        $i += 2;
+
+                        continue;
+                    }
+                    if ($inside[$i] === '{') {
+                        $braceDepth++;
+                    } elseif ($inside[$i] === '}') {
+                        $braceDepth--;
+                    }
+                    $i++;
+                }
+                if ($braceDepth !== 0) {
+                    return false;
+                }
+                $count++;
+            } else {
+                $digitStart = $i;
+                while ($i < $len && ctype_digit($inside[$i])) {
+                    $i++;
+                }
+                if ($i === $digitStart) {
+                    return false;
+                }
+                $count++;
+            }
+
+            while ($i < $len && ($inside[$i] === ' ' || $inside[$i] === "\t")) {
+                $i++;
+            }
+            if ($i < $len) {
+                if ($inside[$i] !== ',') {
+                    return false;
+                }
+                $i++;
+            }
+        }
+
+        return $count > 0;
     }
 }

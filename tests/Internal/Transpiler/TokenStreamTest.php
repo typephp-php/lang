@@ -145,4 +145,27 @@ PHP;
             ->and($e->getLine())->toBe(12)
         ;
     });
+
+    test('fromTokens wraps pre-tokenized tokens and seek repositions cleanly while resetting split T_SR state', function () {
+        $source = '<?php Box<List<int>> $x;';
+        /** @var list<PhpToken> $raw */
+        $raw = PhpToken::tokenize($source);
+        $stream = TokenStream::fromTokens($source, $raw, 'seek.tphp');
+
+        while (! $stream->eof() && ! $stream->isClosingAngle()) {
+            $stream->advance();
+        }
+        expect($stream->consumeClosingAngle()?->text)->toBe('>');
+
+        $stream->seek(1);
+        expect($stream->current()?->text)->toBe('Box')
+            ->and($stream->index())->toBe(1)
+        ;
+
+        $stream->seek(-10);
+        expect($stream->index())->toBe(0);
+
+        $stream->seek(999999);
+        expect($stream->eof())->toBeTrue();
+    });
 });

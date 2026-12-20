@@ -1459,4 +1459,71 @@ TPHP;
             lspTestRemoveDir($shadowDir);
         }
     });
+
+    test('CompletionEnricher and ProxyServer strip auto-inserted $param placeholders from method, function, and constructor completion snippets', function () {
+        expect(CompletionEnricher::stripCallableSnippetArgs('add(${1:\$element})$0'))->toBe('add($0)')
+            ->and(CompletionEnricher::stripCallableSnippetArgs('map(${1:\$fn}, ${2:\$items})$0'))->toBe('map($0)')
+            ->and(CompletionEnricher::stripCallableSnippetArgs('Box(${1:\$item})'))->toBe('Box($0)')
+            ->and(CompletionEnricher::stripCallableSnippetArgs('get()$0'))->toBe('get()$0')
+            ->and(CompletionEnricher::stripCallableSnippetArgs('trim(...)'))->toBe('trim(...)')
+            ->and(CompletionEnricher::stripCallableSnippetArgs("foreach (\${1:\$xs} as \${2:\$x}) {\n\t\$0\n}"))->toBe("foreach (\${1:\$xs} as \${2:\$x}) {\n\t\$0\n}")
+        ;
+
+        /** @var list<array<string, mixed>> $clientInbox */
+        $clientInbox = [];
+        $proxy = new ProxyServer(
+            sendToClient: static function (array $msg) use (&$clientInbox): void {
+                $clientInbox[] = $msg;
+            },
+            sendToUpstream: static function (array $msg): void {
+            },
+        );
+
+        $proxy->handleClientMessage([
+            'jsonrpc' => '2.0',
+            'id' => 77,
+            'method' => 'textDocument/completion',
+            'params' => [
+                'textDocument' => ['uri' => 'file:///tmp/Index.tphp'],
+                'position' => ['line' => 0, 'character' => 0],
+            ],
+        ]);
+
+        $proxy->handleUpstreamMessage([
+            'jsonrpc' => '2.0',
+            'id' => 77,
+            'result' => [
+                'isIncomplete' => false,
+                'items' => [
+                    [
+                        'label' => 'add',
+                        'kind' => 2,
+                        'insertTextFormat' => 2,
+                        'insertText' => 'add(${1:\$element})$0',
+                    ],
+                    [
+                        'label' => 'Box',
+                        'kind' => 7,
+                        'insertTextFormat' => 2,
+                        'textEdit' => [
+                            'range' => ['start' => ['line' => 0, 'character' => 0], 'end' => ['line' => 0, 'character' => 3]],
+                            'newText' => 'Box(${1:\$item})$0',
+                        ],
+                    ],
+                    [
+                        'label' => 'get',
+                        'kind' => 2,
+                        'insertTextFormat' => 2,
+                        'insertText' => 'get()$0',
+                    ],
+                ],
+            ],
+        ]);
+
+        $res = end($clientInbox);
+        expect($res['result']['items'][0]['insertText'])->toBe('add($0)')
+            ->and($res['result']['items'][1]['textEdit']['newText'])->toBe('Box($0)')
+            ->and($res['result']['items'][2]['insertText'])->toBe('get()$0')
+        ;
+    });
 });

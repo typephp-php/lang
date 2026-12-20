@@ -48,6 +48,16 @@ final class TokenStream
         return new self($source, $sourceFile, $tokens);
     }
 
+    /**
+     * Wraps an already-tokenized `PhpToken` list without re-running PHP's lexer.
+     *
+     * @param list<PhpToken> $tokens
+     */
+    public static function fromTokens(string $source, array $tokens, string $sourceFile = ''): self
+    {
+        return new self($source, $sourceFile, $tokens);
+    }
+
     public function source(): string
     {
         return $this->source;
@@ -92,6 +102,15 @@ final class TokenStream
     public function rollback(array $checkpoint): void
     {
         [$this->index, $this->srHalf] = $checkpoint;
+    }
+
+    /**
+     * Repositions the cursor directly to a raw token index in O(1).
+     */
+    public function seek(int $index): void
+    {
+        $this->index = max(0, min($index, $this->count));
+        $this->srHalf = false;
     }
 
     public function current(): ?PhpToken

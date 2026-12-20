@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace TypePHP\Lang\Internal\Transpiler;
 
 use Composer\Autoload\ClassLoader;
-use PhpToken;
 use ReflectionClass;
 use ReflectionNamedType;
 use TypePHP\Lang\Exception\TranspileError;
@@ -28,24 +27,6 @@ use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
  */
 final class HierarchySymbolScanner
 {
-    private const CLASSLIKE_IDS = [
-        \T_CLASS => true,
-        \T_INTERFACE => true,
-        \T_TRAIT => true,
-        \T_ENUM => true,
-    ];
-
-    private const MODIFIER_IDS = [
-        \T_PUBLIC => true,
-        \T_PROTECTED => true,
-        \T_PRIVATE => true,
-        \T_STATIC => true,
-        \T_FINAL => true,
-        \T_ABSTRACT => true,
-        \T_READONLY => true,
-        \T_VAR => true,
-    ];
-
     /**
      * @var array<string, array{mtime: int, classes: FileClassMap}>
      */
@@ -287,118 +268,7 @@ final class HierarchySymbolScanner
      */
     public static function consumeFileUseImports(TokenStream $stream, array &$useImports): void
     {
-        $nextSig = $stream->peekSignificant(1);
-        if ($nextSig !== null && $nextSig->text === '(') {
-            $stream->advance();
-
-            return;
-        }
-
-        $stream->advance();
-        $stream->skipTrivia();
-
-        $first = $stream->current();
-        if ($first !== null && ($first->id === \T_FUNCTION || $first->id === \T_CONST)) {
-            while (! $stream->eof() && $stream->currentText() !== ';') {
-                $stream->advance();
-            }
-
-            return;
-        }
-
-        $buffer = '';
-        $isGroup = false;
-
-        while (! $stream->eof()) {
-            $t = $stream->current();
-            if ($t === null || $t->text === ';') {
-                if ($t !== null) {
-                    $stream->advance();
-                }
-
-                break;
-            }
-
-            if ($t->text === '{') {
-                $isGroup = true;
-                $prefix = rtrim(trim($buffer), '\\');
-                $stream->advance();
-
-                $groupBuf = '';
-                while (true) {
-                    $g = $stream->current();
-                    if ($g === null || $g->text === '}') {
-                        break;
-                    }
-                    $stream->advance();
-                    if (! TokenStream::isTrivia($g)) {
-                        $groupBuf .= $g->text . ($g->id === \T_AS ? ' ' : '');
-                    } elseif ($g->id === \T_WHITESPACE) {
-                        $groupBuf .= ' ';
-                    }
-                }
-                if ($stream->currentText() === '}') {
-                    $stream->advance();
-                }
-
-                foreach (explode(',', $groupBuf) as $entry) {
-                    self::registerSingleUseEntry($prefix !== '' ? ($prefix . '\\' . ltrim(trim($entry))) : trim($entry), $useImports);
-                }
-
-                while (true) {
-                    $endTok = $stream->current();
-                    if ($endTok === null || $endTok->text === ';') {
-                        if ($endTok !== null) {
-                            $stream->advance();
-                        }
-
-                        break;
-                    }
-                    $stream->advance();
-                }
-
-                break;
-            }
-
-            if (! TokenStream::isTrivia($t)) {
-                $buffer .= $t->text;
-            } elseif ($t->id === \T_WHITESPACE) {
-                $buffer .= ' ';
-            }
-
-            $stream->advance();
-        }
-
-        if (! $isGroup && trim($buffer) !== '') {
-            foreach (explode(',', $buffer) as $entry) {
-                self::registerSingleUseEntry(trim($entry), $useImports);
-            }
-        }
-    }
-
-    /**
-     * @param array<string, string> $useImports
-     */
-    private static function registerSingleUseEntry(string $entry, array &$useImports): void
-    {
-        if ($entry === '' || preg_match('/^(?:function|const)\s+/i', $entry) === 1) {
-            return;
-        }
-
-        if (preg_match('/^([a-zA-Z0-9_\\\\]+)(?:\s+as\s+([a-zA-Z0-9_]+))?$/i', $entry, $m) === 1) {
-            $fqcn = ltrim(trim($m[1]), '\\');
-            $alias = $m[2] ?? self::shortName($fqcn);
-            if ($alias !== '') {
-                $useImports[$alias] = $fqcn;
-            }
-        }
-    }
-
-    private static function shortName(string $fqcn): string
-    {
-        $pos = strrpos($fqcn, '\\');
-
-        return $pos !== false ? substr($fqcn, $pos + 1) : $fqcn;
+        TphpSyntax::consumeFileUseImports($stream, $useImports);
     }
 
     /**
@@ -599,7 +469,7 @@ final class HierarchySymbolScanner
                 continue;
             }
 
-            if (isset(self::CLASSLIKE_IDS[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
+            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
                 $prevIdx = $stream->index() - 1;
                 $isClassConst = false;
                 while ($prevIdx >= 0) {
@@ -671,7 +541,7 @@ final class HierarchySymbolScanner
                                         }
                                     }
                                 } catch (TranspileError) {
-                                    self::skipAngles($stream);
+                                    TphpSyntax::skipAngles($stream);
                                 }
                             }
 
@@ -770,7 +640,7 @@ final class HierarchySymbolScanner
                         $parents[] = self::resolveName($tTok->text, $namespace, $useImports);
                         $stream->advance();
                         if ($stream->rawPeek()?->text === '<') {
-                            self::skipAngles($stream);
+                            TphpSyntax::skipAngles($stream);
                         }
                         $stream->skipTrivia();
                         if ($stream->currentText() === ',') {
@@ -793,10 +663,10 @@ final class HierarchySymbolScanner
                 continue;
             }
 
-            if ($depth === 1 && self::isClassMemberModifier($tok) && $stream->rawPeek(1)?->text !== '-') {
+            if ($depth === 1 && TphpSyntax::isModifierToken($tok) && $stream->rawPeek(1)?->text !== '-') {
                 while (true) {
                     $mTok = $stream->current();
-                    if ($mTok === null || ! self::isClassMemberModifier($mTok) || $stream->rawPeek(1)?->text === '-') {
+                    if ($mTok === null || ! TphpSyntax::isModifierToken($mTok) || $stream->rawPeek(1)?->text === '-') {
                         break;
                     }
                     $stream->advance();
@@ -833,7 +703,7 @@ final class HierarchySymbolScanner
                     continue;
                 }
 
-                if (! isset(self::CLASSLIKE_IDS[$afterMods->id])) {
+                if (! isset(TphpSyntax::CLASSLIKE_TOKENS[$afterMods->id])) {
                     $beforeIdx = $stream->index();
                     self::parsePropertySignatureIntoMap($stream, $classTemplates, $invariantProps);
                     if ($stream->index() === $beforeIdx) {
@@ -1035,17 +905,6 @@ final class HierarchySymbolScanner
         return $hasSet;
     }
 
-    private static function isClassMemberModifier(PhpToken $tok): bool
-    {
-        if (isset(self::MODIFIER_IDS[$tok->id])) {
-            return true;
-        }
-
-        return (\defined('T_PUBLIC_SET') && $tok->id === \constant('T_PUBLIC_SET'))
-            || (\defined('T_PROTECTED_SET') && $tok->id === \constant('T_PROTECTED_SET'))
-            || (\defined('T_PRIVATE_SET') && $tok->id === \constant('T_PRIVATE_SET'));
-    }
-
     /**
      * @param array<string, true> $templates
      *
@@ -1068,7 +927,7 @@ final class HierarchySymbolScanner
 
             while (true) {
                 $curr = $stream->current();
-                if ($curr !== null && self::isClassMemberModifier($curr) && $stream->rawPeek(1)?->text !== '-') {
+                if ($curr !== null && TphpSyntax::isModifierToken($curr) && $stream->rawPeek(1)?->text !== '-') {
                     $stream->advance();
                     $stream->skipTrivia();
                     if ($stream->currentText() === '(') {
@@ -1215,30 +1074,6 @@ final class HierarchySymbolScanner
             }
 
             $stream->advance();
-        }
-    }
-
-    private static function skipAngles(TokenStream $stream): void
-    {
-        if ($stream->currentText() !== '<') {
-            return;
-        }
-        $stream->advance();
-        $depth = 1;
-        while (! $stream->eof() && $depth > 0) {
-            $t = $stream->current();
-            if ($t === null) {
-                return;
-            }
-            if ($t->text === '<') {
-                $depth++;
-                $stream->advance();
-            } elseif ($stream->isClosingAngle()) {
-                $stream->consumeClosingAngle();
-                $depth--;
-            } else {
-                $stream->advance();
-            }
         }
     }
 }

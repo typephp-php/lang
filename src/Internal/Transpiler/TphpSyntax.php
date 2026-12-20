@@ -1,0 +1,464 @@
+<?php
+
+declare(strict_types=1);
+
+namespace TypePHP\Lang\Internal\Transpiler;
+
+use PhpToken;
+
+/**
+ * Single source of truth for `.tphp` token-classification sets and zero-allocation
+ * `TokenStream` lookahead primitives shared across Transpiler, Formatter, and LSP tools.
+ *
+ * @internal
+ */
+final class TphpSyntax
+{
+    public const CLASSLIKE_TOKENS = [
+        \T_CLASS => true,
+        \T_INTERFACE => true,
+        \T_TRAIT => true,
+        \T_ENUM => true,
+    ];
+
+    public const MODIFIER_TOKENS = [
+        \T_PUBLIC => true,
+        \T_PROTECTED => true,
+        \T_PRIVATE => true,
+        \T_STATIC => true,
+        \T_FINAL => true,
+        \T_ABSTRACT => true,
+        \T_READONLY => true,
+        \T_VAR => true,
+    ];
+
+    public const DISALLOWED_LOCAL_TYPE_STARTERS = [
+        \T_RETURN => true,
+        \T_ECHO => true,
+        \T_PRINT => true,
+        \T_THROW => true,
+        \T_YIELD => true,
+        \T_YIELD_FROM => true,
+        \T_STATIC => true,
+        \T_CASE => true,
+        \T_DEFAULT => true,
+        \T_CLONE => true,
+        \T_NEW => true,
+        \T_GLOBAL => true,
+        \T_INCLUDE => true,
+        \T_INCLUDE_ONCE => true,
+        \T_REQUIRE => true,
+        \T_REQUIRE_ONCE => true,
+        \T_EXIT => true,
+        \T_BREAK => true,
+        \T_CONTINUE => true,
+        \T_GOTO => true,
+        \T_IF => true,
+        \T_ELSE => true,
+        \T_ELSEIF => true,
+        \T_WHILE => true,
+        \T_DO => true,
+        \T_FOR => true,
+        \T_FOREACH => true,
+        \T_SWITCH => true,
+        \T_MATCH => true,
+        \T_TRY => true,
+        \T_CATCH => true,
+        \T_FINALLY => true,
+        \T_NAMESPACE => true,
+        \T_USE => true,
+        \T_CONST => true,
+        \T_FUNCTION => true,
+        \T_FN => true,
+        \T_CLASS => true,
+        \T_INTERFACE => true,
+        \T_TRAIT => true,
+        \T_ENUM => true,
+        \T_ABSTRACT => true,
+        \T_FINAL => true,
+        \T_READONLY => true,
+        \T_PUBLIC => true,
+        \T_PROTECTED => true,
+        \T_PRIVATE => true,
+        \T_VAR => true,
+        \T_DECLARE => true,
+        \T_UNSET => true,
+        \T_ISSET => true,
+        \T_EMPTY => true,
+        \T_EVAL => true,
+        \T_ENDIF => true,
+        \T_ENDFOR => true,
+        \T_ENDFOREACH => true,
+        \T_ENDWHILE => true,
+        \T_ENDSWITCH => true,
+        \T_ENDDECLARE => true,
+        \T_INSTANCEOF => true,
+        \T_EXTENDS => true,
+        \T_IMPLEMENTS => true,
+    ];
+
+    public const HYPHENATED_KEYWORD_TYPE_STARTERS = [
+        \T_CLASS => true,
+        \T_INTERFACE => true,
+        \T_TRAIT => true,
+        \T_ENUM => true,
+        \T_STATIC => true,
+    ];
+
+    public const CAST_TOKENS = [
+        \T_INT_CAST => true,
+        \T_STRING_CAST => true,
+        \T_BOOL_CAST => true,
+        \T_DOUBLE_CAST => true,
+        \T_ARRAY_CAST => true,
+        \T_OBJECT_CAST => true,
+        \T_UNSET_CAST => true,
+    ];
+
+    public const SHAPE_BASE_WORDS = [
+        'array' => true,
+        'list' => true,
+        'non-empty-array' => true,
+        'non-empty-list' => true,
+        'object' => true,
+    ];
+
+    public const CALLABLE_KEYWORDS = [
+        'callable' => true,
+        'pure-callable' => true,
+        'closure' => true,
+        '\closure' => true,
+        'static-closure' => true,
+        'static-pure-closure' => true,
+    ];
+
+    public static function isModifierToken(PhpToken $tok): bool
+    {
+        if (isset(self::MODIFIER_TOKENS[$tok->id])) {
+            return true;
+        }
+
+        return (\defined('T_PUBLIC_SET') && $tok->id === \constant('T_PUBLIC_SET'))
+            || (\defined('T_PROTECTED_SET') && $tok->id === \constant('T_PROTECTED_SET'))
+            || (\defined('T_PRIVATE_SET') && $tok->id === \constant('T_PRIVATE_SET'));
+    }
+
+    public static function isGenericOpenToken(?PhpToken $tok): bool
+    {
+        return $tok !== null
+            && ($tok->text === '<' || ($tok->id === \T_IS_NOT_EQUAL && $tok->text === '<>'));
+    }
+
+    public static function startsHyphenatedType(TokenStream $stream): bool
+    {
+        return $stream->rawPeek(1)?->text === '-'
+            && TokenStream::isIdentifierLike($stream->rawPeek(2));
+    }
+
+    public static function isTypeAliasDeclarationStart(TokenStream $stream): bool
+    {
+        $second = $stream->peekSignificant(1);
+        if ($second === null || ! TokenStream::isIdentifierLike($second)) {
+            return false;
+        }
+
+        $third = $stream->peekSignificant(2);
+
+        return $third !== null && ($third->text === '=' || self::isGenericOpenToken($third));
+    }
+
+    public static function isImportTypeStart(TokenStream $stream): bool
+    {
+        $second = $stream->peekSignificant(1);
+        if ($second === null || strtolower($second->text) !== 'type') {
+            return false;
+        }
+
+        $third = $stream->peekSignificant(2);
+
+        return $third !== null && (TokenStream::isIdentifierLike($third) || $third->text === '{');
+    }
+
+    public static function isAnonymousClassAfterNew(TokenStream $stream): bool
+    {
+        if ($stream->currentId() !== \T_NEW) {
+            return false;
+        }
+
+        $cp = $stream->checkpoint();
+
+        try {
+            $stream->advance();
+            $stream->skipAttributeGroups();
+            $stream->skipTrivia();
+
+            if ($stream->currentId() === \T_READONLY) {
+                $stream->advance();
+                $stream->skipTrivia();
+            }
+
+            return $stream->currentId() === \T_CLASS;
+        } finally {
+            $stream->rollback($cp);
+        }
+    }
+
+    public static function previousSignificantIndex(TokenStream $stream, int $beforeIndex): ?int
+    {
+        for ($i = $beforeIndex - 1; $i >= 0; $i--) {
+            $tok = $stream->tokenAt($i);
+            if ($tok !== null && ! TokenStream::isTrivia($tok)) {
+                return $i;
+            }
+        }
+
+        return null;
+    }
+
+    public static function previousSignificantToken(TokenStream $stream, int $beforeIndex): ?PhpToken
+    {
+        $idx = self::previousSignificantIndex($stream, $beforeIndex);
+
+        return $idx !== null ? $stream->tokenAt($idx) : null;
+    }
+
+    public static function skipAngles(TokenStream $stream): void
+    {
+        if ($stream->currentText() !== '<') {
+            return;
+        }
+
+        $stream->advance();
+        $depth = 1;
+
+        while (! $stream->eof() && $depth > 0) {
+            $t = $stream->current();
+            if ($t === null) {
+                return;
+            }
+            if ($t->text === '<') {
+                $depth++;
+                $stream->advance();
+            } elseif ($stream->isClosingAngle()) {
+                $stream->consumeClosingAngle();
+                $depth--;
+            } else {
+                $stream->advance();
+            }
+        }
+    }
+
+    public static function shortName(string $fqcn): string
+    {
+        $pos = strrpos($fqcn, '\\');
+
+        return $pos !== false ? substr($fqcn, $pos + 1) : $fqcn;
+    }
+
+    /**
+     * Parses a namespace-level `use` statement (classes, functions, groups, `as` aliases)
+     * using pure tokens with zero regexes.
+     *
+     * @param array<string, string> $classImports
+     * @param array<string, string> $functionImports
+     */
+    public static function consumeFileUseImports(
+        TokenStream $stream,
+        array &$classImports,
+        array &$functionImports = [],
+    ): void {
+        $nextSig = $stream->peekSignificant(1);
+        if ($nextSig !== null && $nextSig->text === '(') {
+            $stream->advance();
+
+            return;
+        }
+
+        $stream->advance();
+        $stream->skipTrivia();
+
+        $defaultKind = 'class';
+        $first = $stream->current();
+        if ($first !== null && $first->id === \T_FUNCTION) {
+            $defaultKind = 'function';
+            $stream->advance();
+            $stream->skipTrivia();
+        } elseif ($first !== null && $first->id === \T_CONST) {
+            while (! $stream->eof() && $stream->currentText() !== ';') {
+                $stream->advance();
+            }
+            if ($stream->currentText() === ';') {
+                $stream->advance();
+            }
+
+            return;
+        }
+
+        while (! $stream->eof()) {
+            $stream->skipTrivia();
+            $tok = $stream->current();
+            if ($tok === null || $tok->text === ';') {
+                if ($tok !== null) {
+                    $stream->advance();
+                }
+
+                break;
+            }
+
+            if (! TokenStream::isNameToken($tok) && $tok->id !== \T_NS_SEPARATOR) {
+                $stream->advance();
+
+                continue;
+            }
+
+            $baseName = '';
+            while (
+                ($curr = $stream->current()) !== null
+                && (TokenStream::isNameToken($curr) || $curr->id === \T_NS_SEPARATOR)
+            ) {
+                $baseName .= $curr->text;
+                $stream->advance();
+            }
+            $baseName = ltrim($baseName, '\\');
+            $stream->skipTrivia();
+
+            if ($stream->currentText() === '{') {
+                $prefix = rtrim($baseName, '\\');
+                $stream->advance();
+
+                while (! $stream->eof()) {
+                    $stream->skipTrivia();
+                    if ($stream->currentText() === '}') {
+                        $stream->advance();
+
+                        break;
+                    }
+
+                    $entryKind = $defaultKind;
+                    $gTok = $stream->current();
+                    if ($gTok !== null && $gTok->id === \T_FUNCTION) {
+                        $entryKind = 'function';
+                        $stream->advance();
+                        $stream->skipTrivia();
+                        $gTok = $stream->current();
+                    } elseif ($gTok !== null && $gTok->id === \T_CONST) {
+                        $entryKind = 'const';
+                        $stream->advance();
+                        $stream->skipTrivia();
+                        $gTok = $stream->current();
+                    }
+
+                    if ($gTok !== null && TokenStream::isNameToken($gTok)) {
+                        $fqcn = $prefix !== ''
+                            ? ($prefix . '\\' . ltrim($gTok->text, '\\'))
+                            : ltrim($gTok->text, '\\');
+                        $stream->advance();
+                        $stream->skipTrivia();
+
+                        $alias = self::shortName($fqcn);
+                        if ($stream->currentId() === \T_AS) {
+                            $stream->advance();
+                            $stream->skipTrivia();
+                            $asTok = $stream->current();
+                            if ($asTok !== null && TokenStream::isIdentifierLike($asTok)) {
+                                $alias = $asTok->text;
+                                $stream->advance();
+                                $stream->skipTrivia();
+                            }
+                        }
+
+                        if ($entryKind === 'function' && $alias !== '') {
+                            $functionImports[strtolower($alias)] = $fqcn;
+                        } elseif ($entryKind === 'class' && $alias !== '') {
+                            $classImports[$alias] = $fqcn;
+                        }
+                    } else {
+                        $stream->advance();
+                    }
+
+                    if ($stream->currentText() === ',') {
+                        $stream->advance();
+                    }
+                }
+
+                while (! $stream->eof() && $stream->currentText() !== ';') {
+                    $stream->advance();
+                }
+                if ($stream->currentText() === ';') {
+                    $stream->advance();
+                }
+
+                break;
+            }
+
+            $fqcn = rtrim($baseName, '\\');
+            $alias = self::shortName($fqcn);
+            if ($stream->currentId() === \T_AS) {
+                $stream->advance();
+                $stream->skipTrivia();
+                $asTok = $stream->current();
+                if ($asTok !== null && TokenStream::isIdentifierLike($asTok)) {
+                    $alias = $asTok->text;
+                    $stream->advance();
+                    $stream->skipTrivia();
+                }
+            }
+
+            if ($defaultKind === 'function' && $alias !== '') {
+                $functionImports[strtolower($alias)] = $fqcn;
+            } elseif ($defaultKind === 'class' && $alias !== '') {
+                $classImports[$alias] = $fqcn;
+            }
+
+            if ($stream->currentText() === ',') {
+                $stream->advance();
+
+                continue;
+            }
+        }
+    }
+
+    /**
+     * Extracts normalized PHPDoc `@tag` chunks (stripping `@phpstan-` / `@psalm-` prefixes)
+     * without regexes.
+     *
+     * @return list<array{tag: string, body: string}>
+     */
+    public static function extractNormalizedDocTags(string $docText): array
+    {
+        if (! str_contains($docText, '@')) {
+            return [];
+        }
+
+        /** @var list<array{tag: string, body: string}> $tags */
+        $tags = [];
+        $lines = explode("\n", str_replace("\r\n", "\n", $docText));
+
+        foreach ($lines as $line) {
+            $trimmed = ltrim($line, " \t/*");
+            if (str_ends_with(rtrim($trimmed), '*/')) {
+                $trimmed = rtrim(substr(rtrim($trimmed), 0, -2));
+            }
+            if (! str_starts_with($trimmed, '@')) {
+                continue;
+            }
+
+            foreach (explode(' @', $trimmed) as $idx => $part) {
+                $chunk = $idx === 0 ? $part : ('@' . $part);
+                $spacePos = strcspn($chunk, " \t");
+                $tagName = strtolower(substr($chunk, 0, $spacePos));
+                $body = ltrim(substr($chunk, $spacePos));
+
+                if (str_starts_with($tagName, '@phpstan-')) {
+                    $tagName = '@' . substr($tagName, 9);
+                } elseif (str_starts_with($tagName, '@psalm-')) {
+                    $tagName = '@' . substr($tagName, 7);
+                }
+
+                $tags[] = ['tag' => $tagName, 'body' => $body];
+            }
+        }
+
+        return $tags;
+    }
+}

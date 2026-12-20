@@ -9,6 +9,7 @@ use PhpToken;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
+use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
 
 /**
  * \PhpToken scanner indexing .tphp class/interface/trait/enum declarations to file paths
@@ -18,13 +19,6 @@ use SplFileInfo;
  */
 final class ClassMapScanner
 {
-    private const CLASSLIKE_IDS = [
-        \T_CLASS => true,
-        \T_INTERFACE => true,
-        \T_TRAIT => true,
-        \T_ENUM => true,
-    ];
-
     private const DISALLOWED_PREV_TOKENS = [
         \T_DOUBLE_COLON => true,
         \T_OBJECT_OPERATOR => true,
@@ -248,7 +242,7 @@ final class ClassMapScanner
                 continue;
             }
 
-            if (! isset(self::CLASSLIKE_IDS[$tok->id])) {
+            if (! isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id])) {
                 continue;
             }
 

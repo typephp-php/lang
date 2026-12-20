@@ -367,8 +367,18 @@ final class ProxyServer
             return;
         }
 
+        if ($pending['method'] === 'completionItem/resolve') {
+            $itemArr = self::asArray($msg['result'] ?? null);
+            if ($itemArr !== null) {
+                $msg['result'] = self::sanitizeCompletionSnippetItem($itemArr);
+            }
+            ($this->sendToClient)($msg);
+
+            return;
+        }
+
         if ($pending['method'] === 'textDocument/hover') {
-            $msg['result'] = $this->transformHoverResult($msg['result'] ?? null, $pending['sourceMap']);
+            $msg['result'] = $this->transformHoverResult($msg['result'] ?? null, $pending);
             ($this->sendToClient)($msg);
 
             return;
@@ -581,6 +591,7 @@ final class ProxyServer
 
         $this->workspace->syncTopLevelComposerEntries();
         GenericArityChecker::reset();
+        HoverEnricher::reset();
 
         if ($vendorMetadataChanged && ! $hasLockChange) {
             $lockPath = $projectRoot . '/composer.lock';
@@ -1607,6 +1618,7 @@ final class ProxyServer
                 }
             }
 
+            $item = self::sanitizeCompletionSnippetItem($item);
             $transformed[] = $item;
         }
 
@@ -1651,6 +1663,37 @@ final class ProxyServer
     }
 
     /**
+     * @param array<string, mixed> $item
+     *
+     * @return array<string, mixed>
+     */
+    private static function sanitizeCompletionSnippetItem(array $item): array
+    {
+        $insertFormat = self::asInt($item['insertTextFormat'] ?? null);
+        if ($insertFormat !== 2) {
+            return $item;
+        }
+
+        $kind = self::asInt($item['kind'] ?? null);
+        if ($kind !== null && ! \in_array($kind, [2, 3, 4, 7], true)) {
+            return $item;
+        }
+
+        $rawInsert = self::asString($item['insertText'] ?? null);
+        if ($rawInsert !== null) {
+            $item['insertText'] = CompletionEnricher::stripCallableSnippetArgs($rawInsert);
+        }
+
+        $te = self::asArray($item['textEdit'] ?? null);
+        if ($te !== null && \is_string($te['newText'] ?? null)) {
+            $te['newText'] = CompletionEnricher::stripCallableSnippetArgs($te['newText']);
+            $item['textEdit'] = $te;
+        }
+
+        return $item;
+    }
+
+    /**
      * @param array<string, mixed> $textEdit
      * @param PendingRequest $pending
      *
@@ -1685,18 +1728,37 @@ final class ProxyServer
         return $textEdit;
     }
 
-    private function transformHoverResult(mixed $result, ?SourceMap $map): mixed
+    /**
+     * @param PendingRequest $pending
+     */
+    private function transformHoverResult(mixed $result, array $pending): mixed
     {
         $resArr = self::asArray($result);
-        if ($resArr === null || $map === null) {
+        if ($resArr === null) {
             return $result;
         }
 
-        if (isset($resArr['range'])) {
+        $map = $pending['sourceMap'];
+        if ($map !== null && isset($resArr['range'])) {
             $mapped = self::mapRangeToSource(self::asArray($resArr['range']), $map);
             if ($mapped !== null) {
                 $resArr['range'] = $mapped;
             }
+        }
+
+        if (\array_key_exists('contents', $resArr)) {
+            $realUri = $pending['realUri'];
+            $realPath = ($realUri !== null && isset($this->documents[$realUri]))
+                ? $this->documents[$realUri]['realPath']
+                : '';
+
+            $resArr['contents'] = HoverEnricher::enrich(
+                $resArr['contents'],
+                $pending['source'] ?? '',
+                $realPath,
+                $this->projectRoot(),
+                $this->collectOpenBuffers(),
+            );
         }
 
         return $resArr;
@@ -2048,6 +2110,7 @@ final class ProxyServer
                     $this->workspace->syncTopLevelComposerEntries();
                     $this->snapshotComposerWatchState();
                     GenericArityChecker::reset();
+                    HoverEnricher::reset();
                 }
 
                 $params['changes'] = $rewrittenChanges;

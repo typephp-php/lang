@@ -13,6 +13,8 @@ use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
 use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
+use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
+use TypePHP\Lang\Internal\Transpiler\TypeExpression;
 use TypePHP\Lang\Internal\Transpiler\TypeParser;
 
 /**
@@ -39,119 +41,17 @@ use TypePHP\Lang\Internal\Transpiler\TypeParser;
  *     classes: array<string, ClassSymbolMeta>,
  *     functions: array<string, FuncSymbolMeta>
  * }
+ * @phpstan-type ScopeAliases array<string, array{min: int, max: int}|null>
  *
  * @internal
  */
-final class GenericArityChecker
+final class GenericArityChecker extends TphpWalker
 {
-    private const CLASSLIKE_TOKENS = [
+    private const CLASSLIKE_KIND_MAP = [
         \T_CLASS => 'class',
         \T_INTERFACE => 'interface',
         \T_TRAIT => 'trait',
         \T_ENUM => 'enum',
-    ];
-
-    private const MODIFIER_TOKENS = [
-        \T_PUBLIC => true,
-        \T_PROTECTED => true,
-        \T_PRIVATE => true,
-        \T_STATIC => true,
-        \T_FINAL => true,
-        \T_ABSTRACT => true,
-        \T_READONLY => true,
-        \T_VAR => true,
-    ];
-
-    private const DISALLOWED_LOCAL_TYPE_STARTERS = [
-        \T_RETURN => true,
-        \T_ECHO => true,
-        \T_PRINT => true,
-        \T_THROW => true,
-        \T_YIELD => true,
-        \T_YIELD_FROM => true,
-        \T_STATIC => true,
-        \T_CASE => true,
-        \T_DEFAULT => true,
-        \T_CLONE => true,
-        \T_NEW => true,
-        \T_GLOBAL => true,
-        \T_INCLUDE => true,
-        \T_INCLUDE_ONCE => true,
-        \T_REQUIRE => true,
-        \T_REQUIRE_ONCE => true,
-        \T_EXIT => true,
-        \T_BREAK => true,
-        \T_CONTINUE => true,
-        \T_GOTO => true,
-        \T_IF => true,
-        \T_ELSE => true,
-        \T_ELSEIF => true,
-        \T_WHILE => true,
-        \T_DO => true,
-        \T_FOR => true,
-        \T_FOREACH => true,
-        \T_SWITCH => true,
-        \T_MATCH => true,
-        \T_TRY => true,
-        \T_CATCH => true,
-        \T_FINALLY => true,
-        \T_NAMESPACE => true,
-        \T_USE => true,
-        \T_CONST => true,
-        \T_FUNCTION => true,
-        \T_FN => true,
-        \T_CLASS => true,
-        \T_INTERFACE => true,
-        \T_TRAIT => true,
-        \T_ENUM => true,
-        \T_ABSTRACT => true,
-        \T_FINAL => true,
-        \T_READONLY => true,
-        \T_PUBLIC => true,
-        \T_PROTECTED => true,
-        \T_PRIVATE => true,
-        \T_VAR => true,
-        \T_DECLARE => true,
-        \T_UNSET => true,
-        \T_ISSET => true,
-        \T_EMPTY => true,
-        \T_EVAL => true,
-        \T_ENDIF => true,
-        \T_ENDFOR => true,
-        \T_ENDFOREACH => true,
-        \T_ENDWHILE => true,
-        \T_ENDSWITCH => true,
-        \T_ENDDECLARE => true,
-        \T_INSTANCEOF => true,
-        \T_EXTENDS => true,
-        \T_IMPLEMENTS => true,
-    ];
-
-    private const HYPHENATED_KEYWORD_TYPE_STARTERS = [
-        \T_CLASS => true,
-        \T_INTERFACE => true,
-        \T_TRAIT => true,
-        \T_ENUM => true,
-        \T_STATIC => true,
-    ];
-
-    private const CAST_TOKENS = [
-        \T_INT_CAST => true,
-        \T_STRING_CAST => true,
-        \T_BOOL_CAST => true,
-        \T_DOUBLE_CAST => true,
-        \T_ARRAY_CAST => true,
-        \T_OBJECT_CAST => true,
-        \T_UNSET_CAST => true,
-    ];
-
-    private const CALLABLE_KEYWORDS = [
-        'callable' => true,
-        'pure-callable' => true,
-        'closure' => true,
-        '\closure' => true,
-        'static-closure' => true,
-        'static-pure-closure' => true,
     ];
 
     private const BUILTIN_TYPE_CONSTRUCTORS = [
@@ -240,13 +140,6 @@ final class GenericArityChecker
     private static array $composerCache = [];
 
     /**
-     * @var list<int>
-     */
-    private readonly array $lineStarts;
-
-    private readonly TokenStream $stream;
-
-    /**
      * @var FileSymbols
      */
     private readonly array $sameFileSymbols;
@@ -265,11 +158,6 @@ final class GenericArityChecker
      */
     private array $openBufferSymbols = [];
 
-    /**
-     * @var list<array<string, mixed>>
-     */
-    private array $diagnostics = [];
-
     private string $namespace = '';
 
     /**
@@ -282,39 +170,36 @@ final class GenericArityChecker
      */
     private array $functionImports = [];
 
-    /**
-     * @var 'file'|'classlike'|'callable'|'hook'
-     */
-    private string $scopeKind = 'file';
-
     private ?string $currentClassFqcn = null;
 
     private ?string $currentClassExtends = null;
 
     /**
-     * @var array<string, true>
-     */
-    private array $templates = [];
-
-    /**
-     * @var array<string, array{min: int, max: int}|null>
+     * @var ScopeAliases
      */
     private array $scopeAliases = [];
 
     /**
-     * @var array<string, string>
+     * @var list<array{classFqcn: ?string, classExtends: ?string, aliases: ScopeAliases, dummy: array<string, string>}>
      */
-    private array $dummyAliasNatives = [];
+    private array $classStateStack = [];
+
+    /**
+     * @var list<array{aliases: ScopeAliases, dummy: array<string, string>}>
+     */
+    private array $callableStateStack = [];
 
     /**
      * @param array<string, string> $openBuffers
      */
     private function __construct(
-        private readonly string $source,
+        string $source,
         string $filePath,
         ?string $projectRoot,
         array $openBuffers,
     ) {
+        parent::__construct($source, $filePath);
+
         $this->normalizedFilePath = $filePath !== '' ? UriMapper::normalizePath($filePath) : '';
         $this->normalizedProjectRoot = $projectRoot !== null && $projectRoot !== ''
             ? UriMapper::normalizePath($projectRoot)
@@ -327,8 +212,6 @@ final class GenericArityChecker
         }
         $this->openBuffers = $normBuffers;
 
-        $this->lineStarts = self::computeLineStarts($source);
-        $this->stream = TokenStream::fromSource($source, $filePath);
         $this->sameFileSymbols = self::scanSymbolsFromStream($this->stream);
     }
 
@@ -362,1888 +245,196 @@ final class GenericArityChecker
         return $checker->diagnostics;
     }
 
-    private function scanBlock(bool $stopAtCloseBrace): void
+    protected function onNamespaceDeclaration(string $namespace): void
     {
-        $stream = $this->stream;
-        $atStatementStart = true;
-        $expectingCaseColon = false;
-        $expectingControlParen = false;
-        $controlParenDepth = 0;
-
-        while (! $stream->eof()) {
-            $stream->skipTrivia();
-            $tok = $stream->current();
-            if ($tok === null) {
-                break;
-            }
-
-            if ($stopAtCloseBrace && TokenStream::isCloseBrace($tok)) {
-                $stream->advance();
-
-                return;
-            }
-
-            if ($tok->id === \T_ATTRIBUTE) {
-                $stream->skipAttributeGroups();
-
-                continue;
-            }
-
-            if ($this->scopeKind === 'file' && $tok->id === \T_NAMESPACE) {
-                $parsedNs = HierarchySymbolScanner::tryConsumeNamespaceDeclaration($stream);
-                if ($parsedNs !== null) {
-                    $this->namespace = $parsedNs;
-                    $this->classImports = [];
-                    $this->functionImports = [];
-                    $this->scopeAliases = [];
-                    $this->dummyAliasNatives = [];
-                    $atStatementStart = true;
-
-                    $stream->skipTrivia();
-                    $afterNs = $stream->current();
-                    if ($afterNs !== null && TokenStream::isOpenBrace($afterNs)) {
-                        $stream->advance();
-                        $this->scanBlock(stopAtCloseBrace: true);
-                        $this->scopeAliases = [];
-                        $this->dummyAliasNatives = [];
-                    }
-
-                    continue;
-                }
-            }
-
-            if ($this->scopeKind === 'file' && $tok->id === \T_USE) {
-                self::consumeFileUseImports($stream, $this->classImports, $this->functionImports);
-                $atStatementStart = true;
-
-                continue;
-            }
-
-            if (TokenStream::isOpenBrace($tok)) {
-                $expectingCaseColon = false;
-                $stream->advance();
-                $this->scanBlock(stopAtCloseBrace: true);
-                $atStatementStart = true;
-
-                continue;
-            }
-
-            if ($tok->text === ';' || $tok->id === \T_OPEN_TAG || $tok->id === \T_CLOSE_TAG) {
-                $expectingCaseColon = false;
-                $stream->advance();
-                $atStatementStart = true;
-
-                continue;
-            }
-
-            if ($tok->id === \T_CASE || $tok->id === \T_DEFAULT) {
-                $expectingCaseColon = true;
-                $stream->advance();
-                $atStatementStart = false;
-
-                continue;
-            }
-
-            if ($tok->text === ':' && $expectingCaseColon) {
-                $expectingCaseColon = false;
-                $stream->advance();
-                $atStatementStart = true;
-
-                continue;
-            }
-
-            if ($atStatementStart && ($tok->id === \T_ELSE || $tok->id === \T_DO)) {
-                $stream->advance();
-                $stream->skipTrivia();
-                if ($tok->id === \T_ELSE && $stream->currentText() === ':') {
-                    $stream->advance();
-                }
-                $atStatementStart = true;
-
-                continue;
-            }
-
-            if ($atStatementStart && ($tok->id === \T_IF || $tok->id === \T_ELSEIF || $tok->id === \T_WHILE || $tok->id === \T_FOR || $tok->id === \T_FOREACH)) {
-                $expectingControlParen = true;
-                $stream->advance();
-                $atStatementStart = false;
-
-                continue;
-            }
-
-            if ($expectingControlParen) {
-                $expectingControlParen = false;
-                if ($tok->text === '(') {
-                    $controlParenDepth = 1;
-                    $stream->advance();
-                    $atStatementStart = false;
-
-                    continue;
-                }
-            } elseif ($controlParenDepth > 0) {
-                if ($tok->text === '(') {
-                    $controlParenDepth++;
-                    $stream->advance();
-                    $atStatementStart = false;
-
-                    continue;
-                }
-                if ($tok->text === ')') {
-                    $controlParenDepth--;
-                    $stream->advance();
-                    if ($controlParenDepth === 0) {
-                        $stream->skipTrivia();
-                        if ($stream->currentText() === ':') {
-                            $stream->advance();
-                        }
-                        $atStatementStart = true;
-                    } else {
-                        $atStatementStart = false;
-                    }
-
-                    continue;
-                }
-            }
-
-            if ($atStatementStart && $tok->id === \T_STRING) {
-                $lower = strtolower($tok->text);
-                if ($lower === 'type' && $this->isTypeAliasDeclarationStart()) {
-                    $this->processTypeAlias();
-                    $atStatementStart = true;
-
-                    continue;
-                }
-
-                if ($lower === 'import' && $this->isImportTypeStart()) {
-                    $this->processImportType();
-                    $atStatementStart = true;
-
-                    continue;
-                }
-            }
-
-            if ($atStatementStart && $this->scopeKind === 'classlike' && $tok->id === \T_USE) {
-                $this->processTraitUse();
-                $atStatementStart = true;
-
-                continue;
-            }
-
-            if ($tok->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
-                $this->processAnonymousClass();
-                $atStatementStart = false;
-
-                continue;
-            }
-
-            if ($tok->text === '<' && $this->tryProcessShorthandGenericArrow()) {
-                $atStatementStart = false;
-
-                continue;
-            }
-
-            if (
-                $tok->id === \T_STATIC
-                && ! $this->startsHyphenatedType()
-                && $stream->peekSignificant(1)?->text === '<'
-            ) {
-                $cp = $stream->checkpoint();
-                $stream->advance();
-                $stream->skipTrivia();
-                if ($this->tryProcessShorthandGenericArrow()) {
-                    $atStatementStart = false;
-
-                    continue;
-                }
-                $stream->rollback($cp);
-            }
-
-            if (
-                ! $this->startsHyphenatedType()
-                && (self::isModifierToken($tok) || isset(self::CLASSLIKE_TOKENS[$tok->id]) || $tok->id === \T_FUNCTION || $tok->id === \T_FN || $tok->id === \T_CONST)
-            ) {
-                if ($this->tryProcessDeclaration()) {
-                    $atStatementStart = true;
-
-                    continue;
-                }
-            }
-
-            if ($atStatementStart && $this->scopeKind !== 'classlike' && $this->tryProcessTypedLocal()) {
-                $atStatementStart = false;
-
-                continue;
-            }
-
-            if ($this->tryProcessExpressionToken()) {
-                $atStatementStart = false;
-
-                continue;
-            }
-
-            $stream->advance();
-            $atStatementStart = false;
-        }
+        $this->namespace = $namespace;
+        $this->classImports = [];
+        $this->functionImports = [];
+        $this->scopeAliases = [];
+        $this->dummyAliasNatives = [];
     }
 
-    private function scanArrowBody(): void
+    protected function onBracedNamespaceExit(): void
     {
-        $stream = $this->stream;
-        $stream->skipTrivia();
-        if ($stream->currentId() !== \T_DOUBLE_ARROW) {
-            return;
-        }
-        $stream->advance();
-
-        $parenDepth = 0;
-        $bracketDepth = 0;
-
-        while (! $stream->eof()) {
-            $stream->skipTrivia();
-            $tok = $stream->current();
-            if ($tok === null) {
-                return;
-            }
-
-            if (
-                $parenDepth === 0
-                && $bracketDepth === 0
-                && (
-                    $tok->text === ';'
-                    || $tok->text === ','
-                    || $tok->text === ')'
-                    || $tok->text === ']'
-                    || TokenStream::isCloseBrace($tok)
-                    || $tok->id === \T_CLOSE_TAG
-                )
-            ) {
-                return;
-            }
-
-            if ($tok->id === \T_ATTRIBUTE) {
-                $stream->skipAttributeGroups();
-
-                continue;
-            }
-
-            if ($tok->text === '(') {
-                $parenDepth++;
-                $stream->advance();
-
-                continue;
-            }
-
-            if ($tok->text === ')') {
-                $parenDepth--;
-                $stream->advance();
-
-                continue;
-            }
-
-            if ($tok->text === '[') {
-                $bracketDepth++;
-                $stream->advance();
-
-                continue;
-            }
-
-            if ($tok->text === ']') {
-                $bracketDepth--;
-                $stream->advance();
-
-                continue;
-            }
-
-            if (TokenStream::isOpenBrace($tok)) {
-                $stream->advance();
-                $prevScope = $this->scopeKind;
-                $this->scopeKind = 'callable';
-
-                try {
-                    $this->scanBlock(stopAtCloseBrace: true);
-                } finally {
-                    $this->scopeKind = $prevScope;
-                }
-
-                continue;
-            }
-
-            if ($tok->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
-                $this->processAnonymousClass();
-
-                continue;
-            }
-
-            if ($tok->text === '<' && $this->tryProcessShorthandGenericArrow()) {
-                continue;
-            }
-
-            if (
-                $tok->id === \T_STATIC
-                && ! $this->startsHyphenatedType()
-                && $stream->peekSignificant(1)?->text === '<'
-            ) {
-                $cp = $stream->checkpoint();
-                $stream->advance();
-                $stream->skipTrivia();
-                if ($this->tryProcessShorthandGenericArrow()) {
-                    continue;
-                }
-                $stream->rollback($cp);
-            }
-
-            if (($tok->id === \T_FUNCTION || $tok->id === \T_FN || $tok->id === \T_STATIC) && ! $this->startsHyphenatedType()) {
-                $prevScope = $this->scopeKind;
-                $this->scopeKind = 'callable';
-
-                try {
-                    if ($this->tryProcessDeclaration()) {
-                        continue;
-                    }
-                } finally {
-                    $this->scopeKind = $prevScope;
-                }
-            }
-
-            if ($this->tryProcessExpressionToken()) {
-                continue;
-            }
-
-            $stream->advance();
-        }
+        $this->scopeAliases = [];
+        $this->dummyAliasNatives = [];
     }
 
-    private function tryProcessDeclaration(): bool
+    protected function onFileUse(): bool
     {
-        $stream = $this->stream;
-        $startCp = $stream->checkpoint();
-        $firstTokenIdx = $stream->index();
-        $firstTok = $stream->current();
-        if ($firstTok === null) {
-            return false;
-        }
+        TphpSyntax::consumeFileUseImports($this->stream, $this->classImports, $this->functionImports);
 
-        $prevSig = $this->previousSignificantToken($firstTokenIdx);
-        if ($prevSig !== null && $prevSig->id === \T_DOUBLE_COLON) {
-            return false;
-        }
-
-        $isStatic = false;
-        $hasModifiers = false;
-
-        while (true) {
-            $curr = $stream->current();
-            if ($curr === null) {
-                break;
-            }
-
-            if (self::isModifierToken($curr) && ! $this->startsHyphenatedType()) {
-                $hasModifiers = true;
-                if ($curr->id === \T_STATIC) {
-                    $isStatic = true;
-                }
-                $stream->advance();
-                $stream->skipTrivia();
-
-                if ($stream->currentText() === '(') {
-                    $stream->skipBalanced('(', ')');
-                    $stream->skipTrivia();
-                }
-
-                continue;
-            }
-
-            break;
-        }
-
-        $targetTok = $stream->current();
-        if ($targetTok === null) {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        if (isset(self::CLASSLIKE_TOKENS[$targetTok->id]) && ! $this->startsHyphenatedType()) {
-            $this->processClassLike();
-
-            return true;
-        }
-
-        if ($targetTok->id === \T_FUNCTION) {
-            $nextSig = $stream->peekSignificant(1);
-            $afterAmp = ($nextSig !== null && $nextSig->text === '&') ? $stream->peekSignificant(2) : $nextSig;
-            $isClosure = $afterAmp !== null && ($afterAmp->text === '(' || $afterAmp->text === '<');
-
-            if ($isClosure) {
-                $this->processClosure();
-            } else {
-                $this->processFunctionOrMethod($isStatic);
-            }
-
-            return true;
-        }
-
-        if ($targetTok->id === \T_FN) {
-            $this->processArrowFunction();
-
-            return true;
-        }
-
-        if ($targetTok->id === \T_CONST) {
-            $this->processConst();
-
-            return true;
-        }
-
-        if ($hasModifiers && $this->scopeKind === 'classlike') {
-            if ($targetTok->id === \T_VARIABLE) {
-                $this->processUntypedProperty();
-
-                return true;
-            }
-            if ($isStatic && $targetTok->id === \T_DOUBLE_COLON) {
-                $stream->rollback($startCp);
-
-                return false;
-            }
-            if ($this->tryProcessTypedProperty()) {
-                return true;
-            }
-        }
-
-        $stream->rollback($startCp);
-
-        return false;
+        return true;
     }
 
-    private function processClassLike(): void
+    protected function onEnterClassLike(string $name, ?PhpToken $precedingDoc): void
     {
-        $stream = $this->stream;
-        $stream->advance();
-        $stream->skipTrivia();
-
-        $nameTok = $stream->current();
-        if ($nameTok === null || ! TokenStream::isIdentifierLike($nameTok)) {
-            return;
-        }
-
-        $classFqcn = $this->namespace !== '' ? $this->namespace . '\\' . $nameTok->text : $nameTok->text;
-        $stream->advance();
-
-        $prevScopeKind = $this->scopeKind;
-        $prevClassFqcn = $this->currentClassFqcn;
-        $prevClassExtends = $this->currentClassExtends;
-        $prevTemplates = $this->templates;
-        $prevAliases = $this->scopeAliases;
-        $prevDummy = $this->dummyAliasNatives;
-
-        $this->scopeKind = 'classlike';
-        $this->currentClassFqcn = $classFqcn;
+        $this->classStateStack[] = [
+            'classFqcn' => $this->currentClassFqcn,
+            'classExtends' => $this->currentClassExtends,
+            'aliases' => $this->scopeAliases,
+            'dummy' => $this->dummyAliasNatives,
+        ];
+        $this->currentClassFqcn = $this->namespace !== '' ? $this->namespace . '\\' . $name : $name;
         $this->currentClassExtends = null;
+    }
 
-        try {
-            if ($stream->rawPeek()?->text === '<') {
-                $this->consumeTemplateDeclarationHeader();
-            }
-
-            $stream->skipTrivia();
-            if ($stream->currentText() === ':') {
-                $stream->advance();
-                $stream->skipTrivia();
-                if ($stream->current() !== null) {
-                    $stream->advance();
-                }
-            }
-
-            while (! $stream->eof()) {
-                $stream->skipTrivia();
-                $curr = $stream->current();
-                if ($curr === null || TokenStream::isOpenBrace($curr)) {
-                    break;
-                }
-
-                if ($curr->id === \T_EXTENDS || $curr->id === \T_IMPLEMENTS) {
-                    $isExtends = $curr->id === \T_EXTENDS;
-                    $stream->advance();
-
-                    while (! $stream->eof()) {
-                        $stream->skipTrivia();
-                        $parentTok = $stream->current();
-                        if ($parentTok === null || ! TokenStream::isNameToken($parentTok)) {
-                            break;
-                        }
-
-                        $parentFqcn = $this->resolveClassName($parentTok->text);
-                        if ($isExtends && $this->currentClassExtends === null) {
-                            $this->currentClassExtends = $parentFqcn;
-                        }
-                        $stream->advance();
-
-                        if ($stream->rawPeek()?->text === '<') {
-                            $this->consumeAndCheckGenericArgs(
-                                rawTargetName: $parentTok->text,
-                                kind: 'classlike',
-                                allowVariance: false,
-                            );
-                        }
-
-                        $stream->skipTrivia();
-                        if ($stream->currentText() === ',') {
-                            $stream->advance();
-
-                            continue;
-                        }
-
-                        break;
-                    }
-
-                    continue;
-                }
-
-                break;
-            }
-
-            $stream->skipTrivia();
-            $openBrace = $stream->current();
-            if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
-                $bodyCp = $stream->checkpoint();
-                $prescanned = $this->prescanScopeAliases($this->scopeAliases);
-                $this->scopeAliases = $prescanned;
-                $this->dummyAliasNatives = self::toDummyMap($prescanned);
-                $stream->rollback($bodyCp);
-
-                $stream->advance();
-                $this->scanBlock(stopAtCloseBrace: true);
-            }
-        } finally {
-            $this->scopeKind = $prevScopeKind;
-            $this->currentClassFqcn = $prevClassFqcn;
-            $this->currentClassExtends = $prevClassExtends;
-            $this->templates = $prevTemplates;
-            $this->scopeAliases = $prevAliases;
-            $this->dummyAliasNatives = $prevDummy;
+    protected function onClassLikeParent(bool $isExtends, string $rawParentName): void
+    {
+        if ($isExtends && $this->currentClassExtends === null) {
+            $this->currentClassExtends = $this->resolveClassName($rawParentName);
         }
     }
 
-    private function isAnonymousClassAfterNew(): bool
+    protected function onBeforeClassLikeBody(): void
     {
-        $stream = $this->stream;
-        if ($stream->currentId() !== \T_NEW) {
-            return false;
-        }
+        $bodyCp = $this->stream->checkpoint();
+        $prescanned = $this->prescanScopeAliases($this->scopeAliases);
+        $this->scopeAliases = $prescanned;
+        $this->dummyAliasNatives = self::toDummyMap($prescanned);
+        $this->stream->rollback($bodyCp);
+    }
 
-        $cp = $stream->checkpoint();
-
-        try {
-            $stream->advance();
-            $stream->skipAttributeGroups();
-            $stream->skipTrivia();
-
-            if ($stream->currentId() === \T_READONLY) {
-                $stream->advance();
-                $stream->skipTrivia();
-            }
-
-            return $stream->currentId() === \T_CLASS;
-        } finally {
-            $stream->rollback($cp);
+    protected function onExitClassLike(): void
+    {
+        $saved = array_pop($this->classStateStack);
+        if ($saved !== null) {
+            $this->currentClassFqcn = $saved['classFqcn'];
+            $this->currentClassExtends = $saved['classExtends'];
+            $this->scopeAliases = $saved['aliases'];
+            $this->dummyAliasNatives = $saved['dummy'];
         }
     }
 
-    private function processAnonymousClass(): void
+    protected function onEnterAnonymousClass(): void
     {
-        $stream = $this->stream;
-        $stream->advance();
-        $stream->skipAttributeGroups();
-        $stream->skipTrivia();
-
-        if ($stream->currentId() === \T_READONLY) {
-            $stream->advance();
-            $stream->skipTrivia();
-        }
-        if ($stream->currentId() !== \T_CLASS) {
-            return;
-        }
-        $stream->advance();
-        $stream->skipTrivia();
-
-        if ($stream->currentText() === '(') {
-            $this->scanParenExpressionArgs();
-        }
-
-        $prevScopeKind = $this->scopeKind;
-        $prevClassFqcn = $this->currentClassFqcn;
-        $prevClassExtends = $this->currentClassExtends;
-        $prevAliases = $this->scopeAliases;
-        $prevDummy = $this->dummyAliasNatives;
-
-        $this->scopeKind = 'classlike';
+        $this->classStateStack[] = [
+            'classFqcn' => $this->currentClassFqcn,
+            'classExtends' => $this->currentClassExtends,
+            'aliases' => $this->scopeAliases,
+            'dummy' => $this->dummyAliasNatives,
+        ];
         $this->currentClassFqcn = null;
         $this->currentClassExtends = null;
+    }
 
-        try {
-            while (! $stream->eof()) {
-                $stream->skipTrivia();
-                $curr = $stream->current();
-                if ($curr === null || TokenStream::isOpenBrace($curr)) {
-                    break;
-                }
+    protected function onBeforeAnonymousClassBody(): void
+    {
+        $this->onBeforeClassLikeBody();
+    }
 
-                if ($curr->id === \T_EXTENDS || $curr->id === \T_IMPLEMENTS) {
-                    $stream->advance();
-                    while (! $stream->eof()) {
-                        $stream->skipTrivia();
-                        $parentTok = $stream->current();
-                        if ($parentTok === null || ! TokenStream::isNameToken($parentTok)) {
-                            break;
-                        }
-                        $stream->advance();
-                        if ($stream->rawPeek()?->text === '<') {
-                            $this->consumeAndCheckGenericArgs($parentTok->text, 'classlike', allowVariance: false);
-                        }
-                        $stream->skipTrivia();
-                        if ($stream->currentText() === ',') {
-                            $stream->advance();
+    protected function onExitAnonymousClass(): void
+    {
+        $this->onExitClassLike();
+    }
 
-                            continue;
-                        }
+    protected function onEnterCallable(bool $isStatic, ?PhpToken $precedingDoc): void
+    {
+        $this->callableStateStack[] = [
+            'aliases' => $this->scopeAliases,
+            'dummy' => $this->dummyAliasNatives,
+        ];
+    }
 
-                        break;
-                    }
+    protected function onBeforeCallableSignature(): void
+    {
+        $prescanned = $this->prescanCallableBodyAliases($this->scopeAliases);
+        $this->scopeAliases = $prescanned;
+        $this->dummyAliasNatives = self::toDummyMap($prescanned);
+    }
 
-                    continue;
-                }
-
-                break;
-            }
-
-            $stream->skipTrivia();
-            $openBrace = $stream->current();
-            if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
-                $bodyCp = $stream->checkpoint();
-                $prescanned = $this->prescanScopeAliases($this->scopeAliases);
-                $this->scopeAliases = $prescanned;
-                $this->dummyAliasNatives = self::toDummyMap($prescanned);
-                $stream->rollback($bodyCp);
-
-                $stream->advance();
-                $this->scanBlock(stopAtCloseBrace: true);
-            }
-        } finally {
-            $this->scopeKind = $prevScopeKind;
-            $this->currentClassFqcn = $prevClassFqcn;
-            $this->currentClassExtends = $prevClassExtends;
-            $this->scopeAliases = $prevAliases;
-            $this->dummyAliasNatives = $prevDummy;
+    protected function onExitCallable(): void
+    {
+        $saved = array_pop($this->callableStateStack);
+        if ($saved !== null) {
+            $this->scopeAliases = $saved['aliases'];
+            $this->dummyAliasNatives = $saved['dummy'];
         }
     }
 
-    private function processTraitUse(): void
+    protected function onTemplateEntriesCommitted(string $ownerKind, array $entries): void
     {
-        $stream = $this->stream;
-        $stream->advance();
-
-        while (! $stream->eof()) {
-            $stream->skipTrivia();
-            $traitTok = $stream->current();
-            if ($traitTok === null || ! TokenStream::isNameToken($traitTok)) {
-                break;
+        foreach ($entries as $entry) {
+            if ($entry['bound'] !== null) {
+                $this->onTypeExpression($entry['bound']);
             }
-            $stream->advance();
-
-            if ($stream->rawPeek()?->text === '<') {
-                $this->consumeAndCheckGenericArgs($traitTok->text, 'classlike', allowVariance: false);
+            if ($entry['default'] !== null) {
+                $this->onTypeExpression($entry['default']);
             }
-
-            $stream->skipTrivia();
-            if ($stream->currentText() === ',') {
-                $stream->advance();
-
-                continue;
-            }
-
-            break;
-        }
-
-        $stream->skipTrivia();
-        $afterUse = $stream->current();
-        if ($afterUse !== null && TokenStream::isOpenBrace($afterUse)) {
-            $stream->skipBalanced('{', '}');
-        } elseif ($stream->currentText() === ';') {
-            $stream->advance();
         }
     }
 
-    private function processFunctionOrMethod(bool $isStatic): void
+    protected function onEnterTypeAlias(string $aliasName, array $entries): void
     {
-        $stream = $this->stream;
-        $stream->advance();
-        $stream->skipTrivia();
-
-        if ($stream->currentText() === '&') {
-            $stream->advance();
-            $stream->skipTrivia();
+        $min = 0;
+        $max = \count($entries);
+        foreach ($entries as $entry) {
+            if ($entry['bound'] !== null) {
+                $this->onTypeExpression($entry['bound']);
+            }
+            if ($entry['default'] !== null) {
+                $this->onTypeExpression($entry['default']);
+            } else {
+                $min++;
+            }
         }
 
-        $nameTok = $stream->current();
-        if ($nameTok === null || ! TokenStream::isIdentifierLike($nameTok)) {
-            return;
-        }
-        $stream->advance();
+        $this->scopeAliases[$aliasName] = ['min' => $min, 'max' => $max];
+        $this->dummyAliasNatives[$aliasName] = 'mixed';
+    }
 
-        $prevScopeKind = $this->scopeKind;
-        $prevTemplates = $this->templates;
-        $prevAliases = $this->scopeAliases;
-        $prevDummy = $this->dummyAliasNatives;
-
-        $this->scopeKind = 'callable';
-
-        try {
-            if ($stream->rawPeek()?->text === '<') {
-                $this->consumeTemplateDeclarationHeader();
-            }
-
-            $prescanned = $this->prescanCallableBodyAliases($this->scopeAliases);
-            $this->scopeAliases = $prescanned;
-            $this->dummyAliasNatives = self::toDummyMap($prescanned);
-
-            $stream->skipTrivia();
-            if ($stream->currentText() === '(') {
-                $this->processParameterList();
-            }
-
-            $stream->skipTrivia();
-            if ($stream->currentText() === ':') {
-                $this->processReturnType();
-            }
-
-            $stream->skipTrivia();
-            $mutatesTok = $stream->current();
-            if ($mutatesTok !== null && TokenStream::isIdentifierLike($mutatesTok) && strtolower($mutatesTok->text) === 'mutates') {
-                $this->processMutatesClause($this->currentClassFqcn !== null && ! $isStatic);
-            }
-
-            $stream->skipTrivia();
-            $afterSig = $stream->current();
-            if ($afterSig !== null && TokenStream::isOpenBrace($afterSig)) {
-                $stream->advance();
-                $this->scanBlock(stopAtCloseBrace: true);
-            } elseif ($afterSig !== null && $afterSig->text === ';') {
-                $stream->advance();
-            }
-        } finally {
-            $this->scopeKind = $prevScopeKind;
-            $this->templates = $prevTemplates;
-            $this->scopeAliases = $prevAliases;
-            $this->dummyAliasNatives = $prevDummy;
+    protected function onImportTypeNames(array $localNames): void
+    {
+        foreach ($localNames as $name) {
+            $this->scopeAliases[$name] = null;
+            $this->dummyAliasNatives[$name] = 'mixed';
         }
     }
 
-    private function processClosure(): void
+    protected function onTypeExpression(TypeExpression $expr): void
     {
-        $stream = $this->stream;
-        $stream->advance();
-        $stream->skipTrivia();
-
-        if ($stream->currentText() === '&') {
-            $stream->advance();
-            $stream->skipTrivia();
-        }
-
-        $prevScopeKind = $this->scopeKind;
-        $prevTemplates = $this->templates;
-        $prevAliases = $this->scopeAliases;
-        $prevDummy = $this->dummyAliasNatives;
-
-        $this->scopeKind = 'callable';
-
-        try {
-            if ($stream->currentText() === '<') {
-                $this->consumeTemplateDeclarationHeader();
-            }
-
-            $prescanned = $this->prescanCallableBodyAliases($this->scopeAliases);
-            $this->scopeAliases = $prescanned;
-            $this->dummyAliasNatives = self::toDummyMap($prescanned);
-
-            $stream->skipTrivia();
-            if ($stream->currentText() === '(') {
-                $this->processParameterList();
-            }
-
-            $stream->skipTrivia();
-            if ($stream->currentId() === \T_USE) {
-                $stream->advance();
-                $stream->skipTrivia();
-                $stream->skipBalanced('(', ')');
-            }
-
-            $stream->skipTrivia();
-            if ($stream->currentText() === ':') {
-                $this->processReturnType();
-            }
-
-            $stream->skipTrivia();
-            $openBrace = $stream->current();
-            if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
-                $stream->advance();
-                $this->scanBlock(stopAtCloseBrace: true);
-            }
-        } finally {
-            $this->scopeKind = $prevScopeKind;
-            $this->templates = $prevTemplates;
-            $this->scopeAliases = $prevAliases;
-            $this->dummyAliasNatives = $prevDummy;
-        }
-    }
-
-    private function processArrowFunction(): void
-    {
-        $stream = $this->stream;
-        $stream->advance();
-        $stream->skipTrivia();
-
-        if ($stream->currentText() === '&') {
-            $stream->advance();
-            $stream->skipTrivia();
-        }
-
-        $prevTemplates = $this->templates;
-
-        try {
-            if ($stream->currentText() === '<') {
-                $this->consumeTemplateDeclarationHeader();
-            }
-
-            $stream->skipTrivia();
-            if ($stream->currentText() === '(') {
-                $this->processParameterList();
-            }
-
-            $stream->skipTrivia();
-            if ($stream->currentText() === ':') {
-                $this->processReturnType();
-            }
-
-            $this->scanArrowBody();
-        } finally {
-            $this->templates = $prevTemplates;
-        }
-    }
-
-    private function tryProcessShorthandGenericArrow(): bool
-    {
-        $stream = $this->stream;
-        $cp = $stream->checkpoint();
-        $prevTemplates = $this->templates;
-
-        if ($stream->currentText() !== '<') {
-            return false;
-        }
-
-        if (! $this->consumeTemplateDeclarationHeader()) {
-            $this->templates = $prevTemplates;
-            $stream->rollback($cp);
-
-            return false;
-        }
-
-        $stream->skipTrivia();
-        if ($stream->currentText() !== '(') {
-            $this->templates = $prevTemplates;
-            $stream->rollback($cp);
-
-            return false;
-        }
-
-        $paramCp = $stream->checkpoint();
-        if (! $stream->skipBalanced('(', ')')) {
-            $this->templates = $prevTemplates;
-            $stream->rollback($cp);
-
-            return false;
-        }
-
-        $stream->skipTrivia();
-        if ($stream->currentText() === ':') {
-            $stream->advance();
-            $stream->skipTrivia();
-
-            try {
-                $retTest = TypeParser::parse($stream, $this->templates, $this->dummyAliasNatives, false, true, true);
-            } catch (TranspileError) {
-                $retTest = null;
-            }
-            if ($retTest === null) {
-                $this->templates = $prevTemplates;
-                $stream->rollback($cp);
-
-                return false;
-            }
-            $stream->skipTrivia();
-        }
-
-        if ($stream->currentId() !== \T_DOUBLE_ARROW) {
-            $this->templates = $prevTemplates;
-            $stream->rollback($cp);
-
-            return false;
-        }
-
-        try {
-            $stream->rollback($paramCp);
-            $this->processParameterList();
-            $stream->skipTrivia();
-            if ($stream->currentText() === ':') {
-                $this->processReturnType();
-            }
-            $this->scanArrowBody();
-
-            return true;
-        } finally {
-            $this->templates = $prevTemplates;
-        }
-    }
-
-    private function processParameterList(): void
-    {
-        $stream = $this->stream;
-        $stream->advance();
-        $stream->skipTrivia();
-
-        if ($stream->currentText() === ')') {
-            $stream->advance();
-
-            return;
-        }
-
-        while (! $stream->eof()) {
-            $stream->skipAttributeGroups();
-            $stream->skipTrivia();
-
-            if ($stream->currentText() === ')') {
-                break;
-            }
-
-            $isPromoted = false;
-            while (true) {
-                $curr = $stream->current();
-                if ($curr !== null && self::isModifierToken($curr)) {
-                    $isPromoted = true;
-                    $stream->advance();
-                    $stream->skipTrivia();
-                    if ($stream->currentText() === '(') {
-                        $stream->skipBalanced('(', ')');
-                        $stream->skipTrivia();
-                    }
-
-                    continue;
-                }
-
-                break;
-            }
-
-            $outTok = $stream->current();
-            if ($outTok !== null && TokenStream::isIdentifierLike($outTok) && strtolower($outTok->text) === 'out') {
-                $afterOut = $stream->peekSignificant(1);
-                if ($afterOut !== null && $afterOut->id !== \T_VARIABLE && $afterOut->text !== '=') {
-                    $stream->advance();
-                    $stream->skipTrivia();
-                }
-            }
-
-            $curr = $stream->current();
-            if ($curr !== null && $curr->id !== \T_VARIABLE && $curr->text !== '&' && $curr->id !== \T_ELLIPSIS) {
-                $this->parseAndInspectType($isPromoted, false);
-                $stream->skipTrivia();
-            }
-
-            if ($stream->currentText() === '&') {
-                $stream->advance();
-                $stream->skipTrivia();
-            }
-
-            if ($stream->currentId() === \T_ELLIPSIS) {
-                $stream->advance();
-                $stream->skipTrivia();
-            }
-
-            if ($stream->currentId() === \T_VARIABLE) {
-                $stream->advance();
-            }
-
-            $this->skipToParamEnd($isPromoted);
-
-            if ($stream->currentText() === ',') {
-                $stream->advance();
-                $stream->skipTrivia();
-                if ($stream->currentText() === ')') {
-                    break;
-                }
-
-                continue;
-            }
-
-            break;
-        }
-
-        if ($stream->currentText() === ')') {
-            $stream->advance();
-        }
-    }
-
-    private function processReturnType(): void
-    {
-        $stream = $this->stream;
-        $stream->advance();
-        $stream->skipTrivia();
-
-        $this->parseAndInspectType(false, true);
-    }
-
-    private function processMutatesClause(bool $hasClassSelf): void
-    {
-        $stream = $this->stream;
-        $stream->advance();
-        $stream->skipTrivia();
-
-        if ($stream->currentText() === '<') {
-            $genStart = $stream->currentOffset();
-
-            try {
-                $gen = TypeParser::parseGenericArgumentList(
-                    $stream,
-                    $this->templates,
-                    $this->dummyAliasNatives,
-                    allowVariance: false,
-                    deferUnknownError: true,
-                );
-            } catch (TranspileError) {
-                return;
-            }
-
-            if ($hasClassSelf && $this->currentClassFqcn !== null) {
-                $this->checkResolvedClassArity(
-                    $this->currentClassFqcn,
-                    self::shortName($this->currentClassFqcn),
-                    \count($gen['phpDocArgs']),
-                    $genStart,
-                    $gen['endOffset'],
-                );
-            }
-
-            $this->inspectNestedArgsFromOffset($genStart, $gen['endOffset'], $this->templates, $this->scopeAliases);
-
-            return;
-        }
-
-        $this->parseAndInspectType(false, true);
-    }
-
-    private function tryProcessTypedProperty(): bool
-    {
-        $stream = $this->stream;
-        $propType = $this->parseAndInspectType(true, false);
-        if ($propType === null) {
-            return false;
-        }
-
-        $stream->skipTrivia();
-        $firstVar = $stream->current();
-        if ($firstVar === null || $firstVar->id !== \T_VARIABLE) {
-            return false;
-        }
-
-        $seenEquals = false;
-        $parenDepth = 0;
-        $bracketDepth = 0;
-
-        while (! $stream->eof()) {
-            $t = $stream->current();
-            if ($t === null) {
-                break;
-            }
-            if ($t->text === ';' && $parenDepth === 0 && $bracketDepth === 0) {
-                $stream->advance();
-
-                break;
-            }
-            if ($t->text === '=' && ! $seenEquals && $parenDepth === 0 && $bracketDepth === 0) {
-                $seenEquals = true;
-                $stream->advance();
-
-                continue;
-            }
-            if ($parenDepth === 0 && $bracketDepth === 0 && $t->text === ',' && $stream->peekSignificant(1)?->id === \T_VARIABLE) {
-                $seenEquals = false;
-                $stream->advance();
-                $stream->skipTrivia();
-                if ($stream->currentId() === \T_VARIABLE) {
-                    $stream->advance();
-                }
-
-                continue;
-            }
-            if ($t->id === \ord('{') && ! $seenEquals && $parenDepth === 0 && $bracketDepth === 0) {
-                $this->processPropertyHooks();
-
-                break;
-            }
-            if ($seenEquals) {
-                if ($t->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
-                    $this->processAnonymousClass();
-
-                    continue;
-                }
-                if ($t->id === \T_FUNCTION || $t->id === \T_FN || ($t->id === \T_STATIC && ! $this->startsHyphenatedType())) {
-                    $prevScope = $this->scopeKind;
-                    $this->scopeKind = 'callable';
-
-                    try {
-                        if ($this->tryProcessDeclaration()) {
-                            continue;
-                        }
-                    } finally {
-                        $this->scopeKind = $prevScope;
-                    }
-                }
-                if ($this->tryProcessExpressionToken()) {
-                    continue;
-                }
-                if ($t->id === \ord('{')) {
-                    $this->processPropertyHooks();
-
-                    break;
-                }
-                if (TokenStream::isOpenBrace($t)) {
-                    $stream->advance();
-                    $prevScope = $this->scopeKind;
-                    $this->scopeKind = 'callable';
-
-                    try {
-                        $this->scanBlock(stopAtCloseBrace: true);
-                    } finally {
-                        $this->scopeKind = $prevScope;
-                    }
-
-                    continue;
-                }
-            }
-
-            if ($t->text === '(') {
-                $parenDepth++;
-            } elseif ($t->text === ')' && $parenDepth > 0) {
-                $parenDepth--;
-            } elseif ($t->text === '[') {
-                $bracketDepth++;
-            } elseif ($t->text === ']' && $bracketDepth > 0) {
-                $bracketDepth--;
-            }
-
-            $stream->advance();
-        }
-
-        return true;
-    }
-
-    private function processUntypedProperty(): void
-    {
-        $stream = $this->stream;
-        $firstVar = $stream->current();
-        if ($firstVar === null || $firstVar->id !== \T_VARIABLE) {
-            return;
-        }
-
-        $stream->advance();
-        $seenEquals = false;
-        $parenDepth = 0;
-        $bracketDepth = 0;
-
-        while (! $stream->eof()) {
-            $t = $stream->current();
-            if ($t === null) {
-                break;
-            }
-            if ($t->text === ';' && $parenDepth === 0 && $bracketDepth === 0) {
-                $stream->advance();
-
-                break;
-            }
-            if ($t->text === '=' && ! $seenEquals && $parenDepth === 0 && $bracketDepth === 0) {
-                $seenEquals = true;
-                $stream->advance();
-
-                continue;
-            }
-            if ($parenDepth === 0 && $bracketDepth === 0 && $t->text === ',' && $stream->peekSignificant(1)?->id === \T_VARIABLE) {
-                $seenEquals = false;
-                $stream->advance();
-                $stream->skipTrivia();
-                if ($stream->currentId() === \T_VARIABLE) {
-                    $stream->advance();
-                }
-
-                continue;
-            }
-            if ($t->id === \ord('{') && ! $seenEquals && $parenDepth === 0 && $bracketDepth === 0) {
-                $this->processPropertyHooks();
-
-                break;
-            }
-            if ($seenEquals) {
-                if ($t->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
-                    $this->processAnonymousClass();
-
-                    continue;
-                }
-                if ($t->id === \T_FUNCTION || $t->id === \T_FN || ($t->id === \T_STATIC && ! $this->startsHyphenatedType())) {
-                    $prevScope = $this->scopeKind;
-                    $this->scopeKind = 'callable';
-
-                    try {
-                        if ($this->tryProcessDeclaration()) {
-                            continue;
-                        }
-                    } finally {
-                        $this->scopeKind = $prevScope;
-                    }
-                }
-                if ($this->tryProcessExpressionToken()) {
-                    continue;
-                }
-                if ($t->id === \ord('{') && $parenDepth === 0 && $bracketDepth === 0) {
-                    $this->processPropertyHooks();
-
-                    break;
-                }
-                if (TokenStream::isOpenBrace($t)) {
-                    $stream->advance();
-                    $prevScope = $this->scopeKind;
-                    $this->scopeKind = 'callable';
-
-                    try {
-                        $this->scanBlock(stopAtCloseBrace: true);
-                    } finally {
-                        $this->scopeKind = $prevScope;
-                    }
-
-                    continue;
-                }
-            }
-
-            if ($t->text === '(') {
-                $parenDepth++;
-            } elseif ($t->text === ')' && $parenDepth > 0) {
-                $parenDepth--;
-            } elseif ($t->text === '[') {
-                $bracketDepth++;
-            } elseif ($t->text === ']' && $bracketDepth > 0) {
-                $bracketDepth--;
-            }
-
-            $stream->advance();
-        }
-    }
-
-    private function processPropertyHooks(): void
-    {
-        $stream = $this->stream;
-        $stream->advance();
-
-        $prevScope = $this->scopeKind;
-        $this->scopeKind = 'hook';
-
-        try {
-            while (! $stream->eof()) {
-                $stream->skipTrivia();
-                $tok = $stream->current();
-                if ($tok === null) {
-                    return;
-                }
-
-                if (TokenStream::isCloseBrace($tok)) {
-                    $stream->advance();
-
-                    return;
-                }
-
-                if ($tok->id === \T_ATTRIBUTE) {
-                    $stream->skipAttributeGroups();
-
-                    continue;
-                }
-
-                if ($tok->id === \T_FINAL || $tok->text === '&') {
-                    $stream->advance();
-
-                    continue;
-                }
-
-                if (TokenStream::isIdentifierLike($tok) && \in_array(strtolower($tok->text), ['get', 'set'], true)) {
-                    $stream->advance();
-                    $stream->skipTrivia();
-
-                    if ($stream->currentText() === '(') {
-                        $this->processParameterList();
-                        $stream->skipTrivia();
-                    }
-
-                    $bodyStart = $stream->current();
-                    if ($bodyStart === null) {
-                        return;
-                    }
-
-                    if ($bodyStart->id === \T_DOUBLE_ARROW) {
-                        $this->scanArrowBody();
-                        $stream->skipTrivia();
-                        if ($stream->currentText() === ';') {
-                            $stream->advance();
-                        }
-
-                        continue;
-                    }
-
-                    if (TokenStream::isOpenBrace($bodyStart)) {
-                        $stream->advance();
-                        $this->scanBlock(stopAtCloseBrace: true);
-
-                        continue;
-                    }
-
-                    if ($bodyStart->text === ';') {
-                        $stream->advance();
-
-                        continue;
-                    }
-                }
-
-                $stream->advance();
-            }
-        } finally {
-            $this->scopeKind = $prevScope;
-        }
-    }
-
-    private function processConst(): void
-    {
-        $stream = $this->stream;
-        $stream->advance();
-        $stream->skipTrivia();
-
-        $cp = $stream->checkpoint();
-        $afterConst = $stream->current();
-        $secondSig = $stream->peekSignificant(1);
-
-        if ($afterConst !== null && TokenStream::isIdentifierLike($afterConst) && $secondSig !== null && $secondSig->text === '=') {
-            while (! $stream->eof() && $stream->currentText() !== ';') {
-                $stream->advance();
-            }
-
-            return;
-        }
-
-        $constType = $this->parseAndInspectType(false, false);
-        $stream->skipTrivia();
-        $nameTok = $stream->current();
-
-        if ($constType === null || $nameTok === null || ! TokenStream::isIdentifierLike($nameTok)) {
-            $stream->rollback($cp);
-        }
-
-        while (! $stream->eof()) {
-            $t = $stream->current();
-            if ($t === null || $t->text === ';') {
-                if ($t !== null) {
-                    $stream->advance();
-                }
-
-                break;
-            }
-            if ($t->text === '[') {
-                $stream->skipBalanced('[', ']');
-
-                continue;
-            }
-            if ($t->text === '(') {
-                $stream->skipBalanced('(', ')');
-
-                continue;
-            }
-            $stream->advance();
-        }
-    }
-
-    private function processTypeAlias(): void
-    {
-        $stream = $this->stream;
-        $stream->advance();
-        $stream->skipTrivia();
-
-        $nameTok = $stream->current();
-        if ($nameTok === null || ! TokenStream::isIdentifierLike($nameTok)) {
-            return;
-        }
-        $aliasName = $nameTok->text;
-        $stream->advance();
-        $stream->skipTrivia();
-
-        $prevTemplates = $this->templates;
-        $minArgs = 0;
-        $maxArgs = 0;
-
-        try {
-            if ($stream->currentText() === '<') {
-                $counts = $this->parseAliasTemplateHeader();
-                $minArgs = $counts['min'];
-                $maxArgs = $counts['max'];
-                $stream->skipTrivia();
-            }
-
-            if ($stream->currentText() !== '=') {
-                return;
-            }
-            $stream->advance();
-            $stream->skipTrivia();
-
-            $this->scopeAliases[$aliasName] = ['min' => $minArgs, 'max' => $maxArgs];
-            $this->dummyAliasNatives[$aliasName] = 'mixed';
-
-            $this->parseAndInspectType(false, false);
-
-            while (! $stream->eof() && $stream->currentText() !== ';') {
-                $stream->advance();
-            }
-            if ($stream->currentText() === ';') {
-                $stream->advance();
-            }
-        } finally {
-            $this->templates = $prevTemplates;
-        }
-    }
-
-    private function processImportType(): void
-    {
-        $stream = $this->stream;
-        $stream->advance();
-        $stream->skipTrivia();
-        $stream->advance();
-        $stream->skipTrivia();
-
-        if ($stream->currentText() === '{') {
-            $stream->advance();
-            while (! $stream->eof() && $stream->currentText() !== '}') {
-                $t = $stream->current();
-                if ($t !== null && TokenStream::isIdentifierLike($t)) {
-                    $localName = $t->text;
-                    $stream->advance();
-                    $stream->skipTrivia();
-                    if ($stream->currentId() === \T_AS) {
-                        $stream->advance();
-                        $stream->skipTrivia();
-                        $as = $stream->current();
-                        if ($as !== null && TokenStream::isIdentifierLike($as)) {
-                            $localName = $as->text;
-                            $stream->advance();
-                        }
-                    }
-                    $this->scopeAliases[$localName] = null;
-                    $this->dummyAliasNatives[$localName] = 'mixed';
-
-                    continue;
-                }
-                $stream->advance();
-            }
-        } else {
-            $t = $stream->current();
-            if ($t !== null && TokenStream::isIdentifierLike($t)) {
-                $localName = $t->text;
-                $stream->advance();
-                $stream->skipTrivia();
-                if ($stream->currentId() === \T_AS) {
-                    $stream->advance();
-                    $stream->skipTrivia();
-                    $as = $stream->current();
-                    if ($as !== null && TokenStream::isIdentifierLike($as)) {
-                        $localName = $as->text;
-                        $stream->advance();
-                    }
-                }
-                $this->scopeAliases[$localName] = null;
-                $this->dummyAliasNatives[$localName] = 'mixed';
-            }
-        }
-
-        while (! $stream->eof() && $stream->currentText() !== ';') {
-            $stream->advance();
-        }
-        if ($stream->currentText() === ';') {
-            $stream->advance();
-        }
-    }
-
-    private function tryProcessTypedLocal(): bool
-    {
-        $stream = $this->stream;
-        $firstTok = $stream->current();
-        if ($firstTok === null || $firstTok->id === \T_VARIABLE) {
-            return false;
-        }
-
-        if (
-            isset(self::DISALLOWED_LOCAL_TYPE_STARTERS[$firstTok->id])
-            && ! (isset(self::HYPHENATED_KEYWORD_TYPE_STARTERS[$firstTok->id]) && $this->startsHyphenatedType())
-        ) {
-            return false;
-        }
-
-        if (
-            $firstTok->id === \T_STRING
-            && $stream->rawPeek(1)?->text === '('
-            && strtolower($firstTok->text) !== 'closure'
-        ) {
-            return false;
-        }
-
-        $startCp = $stream->checkpoint();
-
-        try {
-            $localType = TypeParser::parse($stream, $this->templates, $this->dummyAliasNatives, false, false, true);
-        } catch (TranspileError) {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        if ($localType === null) {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        if (
-            isset(self::CAST_TOKENS[$firstTok->id])
-            && $localType->endOffset === $firstTok->pos + \strlen($firstTok->text)
-        ) {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        $stream->skipTrivia();
-        $varTok = $stream->current();
-        if ($varTok === null || $varTok->id !== \T_VARIABLE || $varTok->text === '$this') {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        $stream->advance();
-        $stream->skipTrivia();
-
-        $nextText = $stream->currentText();
-        if ($nextText === ';') {
-            $this->inspectTypeSpanFromOffsets($localType->startOffset, $localType->endOffset);
-
-            return true;
-        }
-
-        if ($nextText === ',') {
-            $afterVarsCp = $stream->checkpoint();
-            while ($stream->currentText() === ',') {
-                $stream->advance();
-                $stream->skipTrivia();
-                $extraVar = $stream->current();
-                if ($extraVar === null || $extraVar->id !== \T_VARIABLE || $extraVar->text === '$this') {
-                    $stream->rollback($startCp);
-
-                    return false;
-                }
-                $stream->advance();
-                $stream->skipTrivia();
-            }
-
-            if ($stream->currentText() !== ';') {
-                $stream->rollback($startCp);
-
-                return false;
-            }
-
-            $stream->rollback($afterVarsCp);
-            $this->inspectTypeSpanFromOffsets($localType->startOffset, $localType->endOffset);
-
-            return true;
-        }
-
-        if ($nextText !== '=') {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        $stream->advance();
-        $afterEqCp = $stream->checkpoint();
-        $this->inspectTypeSpanFromOffsets($localType->startOffset, $localType->endOffset);
-        $stream->rollback($afterEqCp);
-
-        return true;
-    }
-
-    private function tryProcessExpressionToken(): bool
-    {
-        $tok = $this->stream->current();
-        if ($tok === null) {
-            return false;
-        }
-
-        if ($tok->id === \T_NEW) {
-            return $this->tryProcessGenericNew();
-        }
-
-        if (
-            $tok->id === \T_OBJECT_OPERATOR
-            || $tok->id === \T_NULLSAFE_OBJECT_OPERATOR
-            || $tok->id === \T_DOUBLE_COLON
-        ) {
-            return $this->tryProcessMemberCallGeneric();
-        }
-
-        if (TokenStream::isNameToken($tok) || $tok->id === \T_VARIABLE) {
-            return $this->tryProcessDirectCallGeneric();
-        }
-
-        return false;
-    }
-
-    private function tryProcessGenericNew(): bool
-    {
-        $stream = $this->stream;
-        $startCp = $stream->checkpoint();
-
-        $stream->advance();
-        $stream->skipTrivia();
-
-        $classTok = $stream->current();
-        if ($classTok === null || (! TokenStream::isNameToken($classTok) && $classTok->id !== \T_STATIC)) {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        if ($stream->rawPeek(1)?->text !== '<') {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        $stream->advance();
-        $genStart = $stream->currentOffset();
-
-        try {
-            $gen = TypeParser::parseGenericArgumentList(
-                $stream,
-                $this->templates,
-                $this->dummyAliasNatives,
-                allowVariance: false,
-                deferUnknownError: true,
-            );
-        } catch (TranspileError) {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        $afterGenCp = $stream->checkpoint();
-
-        if ($classTok->id !== \T_STATIC) {
-            $this->checkClasslikeArity($classTok->text, \count($gen['phpDocArgs']), $genStart, $gen['endOffset']);
-        }
-
-        $this->inspectNestedArgsFromOffset($genStart, $gen['endOffset'], $this->templates, $this->scopeAliases);
-        $stream->rollback($afterGenCp);
-
-        return true;
-    }
-
-    private function tryProcessMemberCallGeneric(): bool
-    {
-        $stream = $this->stream;
-        $opTok = $stream->current();
-        if ($opTok === null) {
-            return false;
-        }
-
-        $opIdx = $stream->index();
-        $startCp = $stream->checkpoint();
-
-        $stream->advance();
-        $stream->skipTrivia();
-
-        if ($stream->currentText() === '<') {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        $methodTok = $stream->current();
-        if ($methodTok === null || ! TokenStream::isIdentifierLike($methodTok)) {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        if ($stream->rawPeek(1)?->text !== '<') {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        $stream->advance();
-        $genStart = $stream->currentOffset();
-
-        try {
-            $gen = TypeParser::parseGenericArgumentList(
-                $stream,
-                $this->templates,
-                $this->dummyAliasNatives,
-                allowVariance: false,
-                deferUnknownError: true,
-            );
-        } catch (TranspileError) {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        $afterGenCp = $stream->checkpoint();
-        $stream->skipTrivia();
-        if ($stream->currentText() !== '(') {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        if ($opTok->id === \T_DOUBLE_COLON) {
-            $classTok = $this->previousSignificantToken($opIdx);
-            if ($classTok !== null && TokenStream::isNameToken($classTok)) {
-                $this->checkStaticMethodArity(
-                    $classTok->text,
-                    $methodTok->text,
-                    \count($gen['phpDocArgs']),
-                    $genStart,
-                    $gen['endOffset'],
-                );
-            }
-        }
-
-        $this->inspectNestedArgsFromOffset($genStart, $gen['endOffset'], $this->templates, $this->scopeAliases);
-        $stream->rollback($afterGenCp);
-
-        return true;
-    }
-
-    private function tryProcessDirectCallGeneric(): bool
-    {
-        $stream = $this->stream;
-        $tok = $stream->current();
-        if ($tok === null) {
-            return false;
-        }
-
-        if ($tok->id === \T_STRING && \in_array(strtolower($tok->text), ['true', 'false', 'null'], true)) {
-            return false;
-        }
-
-        if ($stream->rawPeek(1)?->text !== '<') {
-            return false;
-        }
-
-        $callIdx = $stream->index();
-        $prevSig = $this->previousSignificantToken($callIdx);
-        if (
-            $prevSig !== null
-            && (
-                $prevSig->id === \T_OBJECT_OPERATOR
-                || $prevSig->id === \T_NULLSAFE_OBJECT_OPERATOR
-                || $prevSig->id === \T_DOUBLE_COLON
-                || $prevSig->id === \T_NEW
-                || $prevSig->id === \T_FUNCTION
-                || isset(self::CLASSLIKE_TOKENS[$prevSig->id])
-            )
-        ) {
-            return false;
-        }
-
-        $startCp = $stream->checkpoint();
-        $stream->advance();
-        $genStart = $stream->currentOffset();
-
-        try {
-            $gen = TypeParser::parseGenericArgumentList(
-                $stream,
-                $this->templates,
-                $this->dummyAliasNatives,
-                allowVariance: false,
-                deferUnknownError: true,
-            );
-        } catch (TranspileError) {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        $afterGenCp = $stream->checkpoint();
-        $stream->skipTrivia();
-        if ($stream->currentText() !== '(') {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        if (TokenStream::isNameToken($tok)) {
-            $this->checkFunctionArity(
-                $tok->text,
-                \count($gen['phpDocArgs']),
-                $genStart,
-                $gen['endOffset'],
-            );
-        }
-
-        $this->inspectNestedArgsFromOffset($genStart, $gen['endOffset'], $this->templates, $this->scopeAliases);
-        $stream->rollback($afterGenCp);
-
-        return true;
-    }
-
-    /**
-     * Parses a `.tphp` type expression and checks every generic `Name<...>` inside it.
-     */
-    private function parseAndInspectType(bool $isProperty, bool $isReturn): ?\TypePHP\Lang\Internal\Transpiler\TypeExpression
-    {
-        $stream = $this->stream;
-        $cp = $stream->checkpoint();
-
-        try {
-            $expr = TypeParser::parse($stream, $this->templates, $this->dummyAliasNatives, $isProperty, $isReturn, true);
-        } catch (TranspileError) {
-            $stream->rollback($cp);
-
-            return null;
-        }
-
-        if ($expr === null) {
-            return null;
-        }
-
-        $afterCp = $stream->checkpoint();
         $this->inspectTypeSpanFromOffsets($expr->startOffset, $expr->endOffset);
-        $stream->rollback($afterCp);
+    }
 
-        return $expr;
+    protected function onGenericArgs(
+        string $context,
+        ?string $rawTarget,
+        ?string $memberName,
+        array $phpDocArgs,
+        int $genStart,
+        int $genEnd,
+    ): void {
+        $argCount = \count($phpDocArgs);
+
+        if (($context === 'classlike' || $context === 'trait_use' || $context === 'new') && $rawTarget !== null) {
+            $this->checkClasslikeArity($rawTarget, $argCount, $genStart, $genEnd);
+        } elseif ($context === 'static_call' && $rawTarget !== null && $memberName !== null) {
+            $this->checkStaticMethodArity($rawTarget, $memberName, $argCount, $genStart, $genEnd);
+        } elseif ($context === 'direct_call' && $rawTarget !== null) {
+            $this->checkFunctionArity($rawTarget, $argCount, $genStart, $genEnd);
+        }
+
+        $this->inspectNestedArgsFromOffset($genStart, $genEnd, $this->templates, $this->scopeAliases);
+    }
+
+    protected function onMutatesGenericArgs(bool $isStatic, array $phpDocArgs, int $genStart, int $genEnd): void
+    {
+        if (! $isStatic && $this->currentClassFqcn !== null) {
+            $this->checkResolvedClassArity(
+                $this->currentClassFqcn,
+                TphpSyntax::shortName($this->currentClassFqcn),
+                \count($phpDocArgs),
+                $genStart,
+                $genEnd,
+            );
+        }
+
+        $this->inspectNestedArgsFromOffset($genStart, $genEnd, $this->templates, $this->scopeAliases);
     }
 
     /**
      * @param array<string, true> $templates
-     * @param array<string, array{min: int, max: int}|null> $aliases
+     * @param ScopeAliases $aliases
      */
     private function inspectNestedArgsFromOffset(
         int $genStartOffset,
@@ -2260,7 +451,7 @@ final class GenericArityChecker
 
     /**
      * @param array<string, true>|null $templatesOverride
-     * @param array<string, array{min: int, max: int}|null>|null $aliasesOverride
+     * @param ScopeAliases|null $aliasesOverride
      */
     private function inspectTypeSpanFromOffsets(
         int $startOffset,
@@ -2286,7 +477,7 @@ final class GenericArityChecker
 
     /**
      * @param array<string, true> $templates
-     * @param array<string, array{min: int, max: int}|null> $aliases
+     * @param ScopeAliases $aliases
      * @param array<string, string> $dummyMap
      */
     private function inspectSubStream(
@@ -2351,7 +542,7 @@ final class GenericArityChecker
                         continue;
                     }
 
-                    if (isset(self::CALLABLE_KEYWORDS[strtolower($name)])) {
+                    if (isset(TphpSyntax::CALLABLE_KEYWORDS[strtolower($name)])) {
                         $afterGenCp = $sub->checkpoint();
                         $sub->skipTrivia();
                         $isCallableTpl = $sub->currentText() === '(';
@@ -2401,7 +592,7 @@ final class GenericArityChecker
 
     /**
      * @param array<string, true> $templates
-     * @param array<string, array{min: int, max: int}|null> $aliases
+     * @param ScopeAliases $aliases
      */
     private function checkTypePositionUsage(
         string $name,
@@ -2446,8 +637,7 @@ final class GenericArityChecker
         int $genStartOffset,
         int $genEndOffset,
     ): void {
-        $lowerRaw = strtolower($rawName);
-        if (isset(self::BUILTIN_TYPE_CONSTRUCTORS[$lowerRaw])) {
+        if (isset(self::BUILTIN_TYPE_CONSTRUCTORS[strtolower($rawName)])) {
             return;
         }
 
@@ -2576,8 +766,8 @@ final class GenericArityChecker
             return;
         }
 
-        $startPos = self::offsetToUtf16Position($this->source, $this->lineStarts, $genStartOffset);
-        $endPos = self::offsetToUtf16Position($this->source, $this->lineStarts, $genEndOffset);
+        $startPos = $this->offsetToUtf16Position($genStartOffset);
+        $endPos = $this->offsetToUtf16Position($genEndOffset);
 
         $this->diagnostics[] = [
             'range' => [
@@ -3095,19 +1285,19 @@ final class GenericArityChecker
                 }
 
                 if ($tok->id === \T_USE) {
-                    self::consumeFileUseImports($stream, $classImports, $functionImports);
+                    TphpSyntax::consumeFileUseImports($stream, $classImports, $functionImports);
 
                     continue;
                 }
 
-                if (isset(self::CLASSLIKE_TOKENS[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
-                    if (self::isPrecededByDoubleColon($stream, $stream->index())) {
+                if (isset(self::CLASSLIKE_KIND_MAP[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
+                    if (TphpSyntax::previousSignificantToken($stream, $stream->index())?->id === \T_DOUBLE_COLON) {
                         $stream->advance();
 
                         continue;
                     }
 
-                    $kind = self::CLASSLIKE_TOKENS[$tok->id];
+                    $kind = self::CLASSLIKE_KIND_MAP[$tok->id];
                     $doc = $stream->findPrecedingDocblock($stream->index());
                     $stream->advance();
                     $stream->skipTrivia();
@@ -3157,7 +1347,7 @@ final class GenericArityChecker
                                 $stream->advance();
 
                                 if ($stream->rawPeek()?->text === '<') {
-                                    self::skipAngles($stream);
+                                    TphpSyntax::skipAngles($stream);
                                 }
 
                                 $stream->skipTrivia();
@@ -3304,7 +1494,7 @@ final class GenericArityChecker
                         $parents[] = HierarchySymbolScanner::resolveName($tTok->text, $namespace, $classImports);
                         $stream->advance();
                         if ($stream->rawPeek()?->text === '<') {
-                            self::skipAngles($stream);
+                            TphpSyntax::skipAngles($stream);
                         }
                         $stream->skipTrivia();
                         if ($stream->currentText() === ',') {
@@ -3327,11 +1517,11 @@ final class GenericArityChecker
                 continue;
             }
 
-            if ($depth === 1 && self::isModifierToken($tok) && $stream->rawPeek(1)?->text !== '-') {
+            if ($depth === 1 && TphpSyntax::isModifierToken($tok) && $stream->rawPeek(1)?->text !== '-') {
                 $memberIdx = $stream->index();
                 while (true) {
                     $mTok = $stream->current();
-                    if ($mTok === null || ! self::isModifierToken($mTok) || $stream->rawPeek(1)?->text === '-') {
+                    if ($mTok === null || ! TphpSyntax::isModifierToken($mTok) || $stream->rawPeek(1)?->text === '-') {
                         break;
                     }
                     $stream->advance();
@@ -3549,52 +1739,31 @@ final class GenericArityChecker
     {
         /** @var array<string, bool> $found */
         $found = [];
-        $lines = explode("\n", str_replace("\r\n", "\n", $docText));
 
-        foreach ($lines as $line) {
-            $trimmed = ltrim($line, " \t/*");
-            if (str_ends_with(rtrim($trimmed), '*/')) {
-                $trimmed = rtrim(substr(rtrim($trimmed), 0, -2));
-            }
-            if (! str_starts_with($trimmed, '@')) {
+        foreach (TphpSyntax::extractNormalizedDocTags($docText) as $entry) {
+            $tagName = $entry['tag'];
+            if (
+                $tagName !== '@template'
+                && $tagName !== '@template-covariant'
+                && $tagName !== '@template-contravariant'
+            ) {
                 continue;
             }
 
-            $parts = explode(' @', $trimmed);
-            foreach ($parts as $idx => $part) {
-                $chunk = $idx === 0 ? $part : ('@' . $part);
-                $spacePos = strcspn($chunk, " \t");
-                $tagName = strtolower(substr($chunk, 0, $spacePos));
-                $rest = ltrim(substr($chunk, $spacePos));
-
-                if (str_starts_with($tagName, '@phpstan-')) {
-                    $tagName = '@' . substr($tagName, 9);
-                } elseif (str_starts_with($tagName, '@psalm-')) {
-                    $tagName = '@' . substr($tagName, 7);
-                }
-
-                if (
-                    $tagName !== '@template'
-                    && $tagName !== '@template-covariant'
-                    && $tagName !== '@template-contravariant'
-                ) {
-                    continue;
-                }
-
-                $nameEnd = 0;
-                $restLen = \strlen($rest);
-                while ($nameEnd < $restLen && (ctype_alnum($rest[$nameEnd]) || $rest[$nameEnd] === '_' || \ord($rest[$nameEnd]) >= 128)) {
-                    $nameEnd++;
-                }
-                if ($nameEnd === 0) {
-                    continue;
-                }
-
-                $tName = substr($rest, 0, $nameEnd);
-                $afterName = substr($rest, $nameEnd);
-                $hasDefault = self::hasTopLevelEquals($afterName);
-                $found[$tName] = $hasDefault || ($found[$tName] ?? false);
+            $rest = $entry['body'];
+            $nameEnd = 0;
+            $restLen = \strlen($rest);
+            while ($nameEnd < $restLen && (ctype_alnum($rest[$nameEnd]) || $rest[$nameEnd] === '_' || \ord($rest[$nameEnd]) >= 128)) {
+                $nameEnd++;
             }
+            if ($nameEnd === 0) {
+                continue;
+            }
+
+            $tName = substr($rest, 0, $nameEnd);
+            $afterName = substr($rest, $nameEnd);
+            $hasDefault = self::hasTopLevelEquals($afterName);
+            $found[$tName] = $hasDefault || ($found[$tName] ?? false);
         }
 
         return $found;
@@ -3609,37 +1778,15 @@ final class GenericArityChecker
     {
         /** @var array<string, true> $methods */
         $methods = [];
-        $lines = explode("\n", str_replace("\r\n", "\n", $docText));
 
-        foreach ($lines as $line) {
-            $trimmed = ltrim($line, " \t/*");
-            if (str_ends_with(rtrim($trimmed), '*/')) {
-                $trimmed = rtrim(substr(rtrim($trimmed), 0, -2));
-            }
-            if (! str_starts_with($trimmed, '@')) {
+        foreach (TphpSyntax::extractNormalizedDocTags($docText) as $entry) {
+            if ($entry['tag'] !== '@method') {
                 continue;
             }
 
-            $parts = explode(' @', $trimmed);
-            foreach ($parts as $idx => $part) {
-                $chunk = $idx === 0 ? $part : ('@' . $part);
-                $spacePos = strcspn($chunk, " \t");
-                $tagName = strtolower(substr($chunk, 0, $spacePos));
-                if (str_starts_with($tagName, '@phpstan-')) {
-                    $tagName = '@' . substr($tagName, 9);
-                } elseif (str_starts_with($tagName, '@psalm-')) {
-                    $tagName = '@' . substr($tagName, 7);
-                }
-
-                if ($tagName !== '@method') {
-                    continue;
-                }
-
-                $body = ltrim(substr($chunk, $spacePos));
-                $methodName = self::extractMethodNameFromTagBody($body);
-                if ($methodName !== null) {
-                    $methods[strtolower($methodName)] = true;
-                }
+            $methodName = self::extractMethodNameFromTagBody($entry['body']);
+            if ($methodName !== null) {
+                $methods[strtolower($methodName)] = true;
             }
         }
 
@@ -3975,289 +2122,6 @@ final class GenericArityChecker
     }
 
     /**
-     * Parses namespace `use` imports (classes, functions, groups, `as` aliases) with zero regexes.
-     *
-     * @param array<string, string> $classImports
-     * @param array<string, string> $functionImports
-     */
-    private static function consumeFileUseImports(
-        TokenStream $stream,
-        array &$classImports,
-        array &$functionImports,
-    ): void {
-        $nextSig = $stream->peekSignificant(1);
-        if ($nextSig !== null && $nextSig->text === '(') {
-            $stream->advance();
-
-            return;
-        }
-
-        $stream->advance();
-        $stream->skipTrivia();
-
-        $defaultKind = 'class';
-        $first = $stream->current();
-        if ($first !== null && $first->id === \T_FUNCTION) {
-            $defaultKind = 'function';
-            $stream->advance();
-            $stream->skipTrivia();
-        } elseif ($first !== null && $first->id === \T_CONST) {
-            while (! $stream->eof() && $stream->currentText() !== ';') {
-                $stream->advance();
-            }
-
-            return;
-        }
-
-        while (! $stream->eof()) {
-            $stream->skipTrivia();
-            $tok = $stream->current();
-            if ($tok === null || $tok->text === ';') {
-                if ($tok !== null) {
-                    $stream->advance();
-                }
-
-                break;
-            }
-
-            if (! TokenStream::isNameToken($tok)) {
-                $stream->advance();
-
-                continue;
-            }
-
-            $baseName = ltrim($tok->text, '\\');
-            $stream->advance();
-            $stream->skipTrivia();
-
-            if ($stream->currentText() === '{') {
-                $prefix = rtrim($baseName, '\\');
-                $stream->advance();
-
-                while (! $stream->eof()) {
-                    $stream->skipTrivia();
-                    if ($stream->currentText() === '}') {
-                        $stream->advance();
-
-                        break;
-                    }
-
-                    $entryKind = $defaultKind;
-                    $gTok = $stream->current();
-                    if ($gTok !== null && $gTok->id === \T_FUNCTION) {
-                        $entryKind = 'function';
-                        $stream->advance();
-                        $stream->skipTrivia();
-                        $gTok = $stream->current();
-                    } elseif ($gTok !== null && $gTok->id === \T_CONST) {
-                        $entryKind = 'const';
-                        $stream->advance();
-                        $stream->skipTrivia();
-                        $gTok = $stream->current();
-                    }
-
-                    if ($gTok !== null && TokenStream::isNameToken($gTok)) {
-                        $fqcn = $prefix !== '' ? ($prefix . '\\' . ltrim($gTok->text, '\\')) : ltrim($gTok->text, '\\');
-                        $stream->advance();
-                        $stream->skipTrivia();
-
-                        $alias = self::shortName($fqcn);
-                        if ($stream->currentId() === \T_AS) {
-                            $stream->advance();
-                            $stream->skipTrivia();
-                            $asTok = $stream->current();
-                            if ($asTok !== null && TokenStream::isIdentifierLike($asTok)) {
-                                $alias = $asTok->text;
-                                $stream->advance();
-                                $stream->skipTrivia();
-                            }
-                        }
-
-                        if ($entryKind === 'function' && $alias !== '') {
-                            $functionImports[strtolower($alias)] = $fqcn;
-                        } elseif ($entryKind === 'class' && $alias !== '') {
-                            $classImports[$alias] = $fqcn;
-                        }
-                    } else {
-                        $stream->advance();
-                    }
-
-                    if ($stream->currentText() === ',') {
-                        $stream->advance();
-                    }
-                }
-
-                while (! $stream->eof() && $stream->currentText() !== ';') {
-                    $stream->advance();
-                }
-                if ($stream->currentText() === ';') {
-                    $stream->advance();
-                }
-
-                break;
-            }
-
-            $alias = self::shortName($baseName);
-            if ($stream->currentId() === \T_AS) {
-                $stream->advance();
-                $stream->skipTrivia();
-                $asTok = $stream->current();
-                if ($asTok !== null && TokenStream::isIdentifierLike($asTok)) {
-                    $alias = $asTok->text;
-                    $stream->advance();
-                    $stream->skipTrivia();
-                }
-            }
-
-            if ($defaultKind === 'function' && $alias !== '') {
-                $functionImports[strtolower($alias)] = $baseName;
-            } elseif ($defaultKind === 'class' && $alias !== '') {
-                $classImports[$alias] = $baseName;
-            }
-
-            if ($stream->currentText() === ',') {
-                $stream->advance();
-
-                continue;
-            }
-        }
-    }
-
-    private function consumeTemplateDeclarationHeader(): bool
-    {
-        $stream = $this->stream;
-        if ($stream->currentText() !== '<') {
-            return false;
-        }
-
-        $stream->advance();
-        $stream->skipTrivia();
-        if ($stream->isClosingAngle()) {
-            return false;
-        }
-
-        while (true) {
-            $stream->skipTrivia();
-            $tok = $stream->current();
-            if ($tok === null) {
-                return false;
-            }
-
-            $lower = strtolower($tok->text);
-            if ($lower === 'covariant' || $lower === 'contravariant') {
-                $stream->advance();
-                $stream->skipTrivia();
-                $tok = $stream->current();
-            }
-
-            if ($tok === null || ! TokenStream::isIdentifierLike($tok)) {
-                return false;
-            }
-
-            $this->templates[$tok->text] = true;
-            $stream->advance();
-            $stream->skipTrivia();
-
-            if ($stream->currentText() !== null && strtolower($stream->currentText()) === 'of') {
-                $stream->advance();
-                $stream->skipTrivia();
-                $this->parseAndInspectType(false, false);
-                $stream->skipTrivia();
-            }
-
-            if ($stream->currentText() === '=') {
-                $stream->advance();
-                $stream->skipTrivia();
-                $this->parseAndInspectType(false, false);
-                $stream->skipTrivia();
-            }
-
-            if ($stream->currentText() === ',') {
-                $stream->advance();
-                $stream->skipTrivia();
-                if ($stream->isClosingAngle()) {
-                    break;
-                }
-
-                continue;
-            }
-
-            if ($stream->isClosingAngle()) {
-                break;
-            }
-
-            return false;
-        }
-
-        return $stream->consumeClosingAngle() !== null;
-    }
-
-    /**
-     * @return array{min: int, max: int}
-     */
-    private function parseAliasTemplateHeader(): array
-    {
-        $stream = $this->stream;
-        if ($stream->currentText() !== '<') {
-            return ['min' => 0, 'max' => 0];
-        }
-
-        $stream->advance();
-        $min = 0;
-        $max = 0;
-
-        while (! $stream->eof()) {
-            $stream->skipTrivia();
-            if ($stream->isClosingAngle()) {
-                break;
-            }
-            $tok = $stream->current();
-            if ($tok === null || ! TokenStream::isIdentifierLike($tok)) {
-                break;
-            }
-
-            $this->templates[$tok->text] = true;
-            $max++;
-            $hasDefault = false;
-            $stream->advance();
-            $stream->skipTrivia();
-
-            if ($stream->currentText() !== null && strtolower($stream->currentText()) === 'of') {
-                $stream->advance();
-                $stream->skipTrivia();
-                $this->parseAndInspectType(false, false);
-                $stream->skipTrivia();
-            }
-
-            if ($stream->currentText() === '=') {
-                $hasDefault = true;
-                $stream->advance();
-                $stream->skipTrivia();
-                $this->parseAndInspectType(false, false);
-                $stream->skipTrivia();
-            }
-
-            if (! $hasDefault) {
-                $min++;
-            }
-
-            if ($stream->currentText() === ',') {
-                $stream->advance();
-
-                continue;
-            }
-
-            break;
-        }
-
-        if ($stream->isClosingAngle()) {
-            $stream->consumeClosingAngle();
-        }
-
-        return ['min' => $min, 'max' => $max];
-    }
-
-    /**
      * @param array<string, true> $templates
      */
     private function collectHeaderTemplateNamesInto(TokenStream $stream, array &$templates): void
@@ -4310,41 +2174,10 @@ final class GenericArityChecker
         }
     }
 
-    private function consumeAndCheckGenericArgs(
-        string $rawTargetName,
-        string $kind,
-        bool $allowVariance,
-    ): void {
-        $stream = $this->stream;
-        if ($stream->currentText() !== '<') {
-            return;
-        }
-
-        $genStart = $stream->currentOffset();
-
-        try {
-            $gen = TypeParser::parseGenericArgumentList(
-                $stream,
-                $this->templates,
-                $this->dummyAliasNatives,
-                allowVariance: $allowVariance,
-                deferUnknownError: true,
-            );
-        } catch (TranspileError) {
-            return;
-        }
-
-        if ($kind === 'classlike') {
-            $this->checkClasslikeArity($rawTargetName, \count($gen['phpDocArgs']), $genStart, $gen['endOffset']);
-        }
-
-        $this->inspectNestedArgsFromOffset($genStart, $gen['endOffset'], $this->templates, $this->scopeAliases);
-    }
-
     /**
-     * @param array<string, array{min: int, max: int}|null> $baseAliases
+     * @param ScopeAliases $baseAliases
      *
-     * @return array<string, array{min: int, max: int}|null>
+     * @return ScopeAliases
      */
     private function prescanCallableBodyAliases(array $baseAliases): array
     {
@@ -4404,9 +2237,9 @@ final class GenericArityChecker
     }
 
     /**
-     * @param array<string, array{min: int, max: int}|null> $baseAliases
+     * @param ScopeAliases $baseAliases
      *
-     * @return array<string, array{min: int, max: int}|null>
+     * @return ScopeAliases
      */
     private function prescanScopeAliases(array $baseAliases): array
     {
@@ -4446,7 +2279,7 @@ final class GenericArityChecker
 
             if ($depth === 1 && $atStmtStart && $tok->id === \T_STRING) {
                 $lower = strtolower($tok->text);
-                if ($lower === 'type' && $this->isTypeAliasDeclarationStart()) {
+                if ($lower === 'type' && TphpSyntax::isTypeAliasDeclarationStart($stream)) {
                     $stream->advance();
                     $stream->skipTrivia();
                     $nameTok = $stream->current();
@@ -4469,7 +2302,7 @@ final class GenericArityChecker
                     continue;
                 }
 
-                if ($lower === 'import' && $this->isImportTypeStart()) {
+                if ($lower === 'import' && TphpSyntax::isImportTypeStart($stream)) {
                     $stream->advance();
                     $stream->skipTrivia();
                     $stream->advance();
@@ -4562,198 +2395,8 @@ final class GenericArityChecker
         }
     }
 
-    private function scanParenExpressionArgs(): void
-    {
-        $stream = $this->stream;
-        if ($stream->currentText() !== '(') {
-            return;
-        }
-
-        $stream->advance();
-        $depth = 1;
-
-        while (! $stream->eof() && $depth > 0) {
-            $stream->skipTrivia();
-            $t = $stream->current();
-            if ($t === null) {
-                return;
-            }
-            if ($t->text === '(') {
-                $depth++;
-                $stream->advance();
-
-                continue;
-            }
-            if ($t->text === ')') {
-                $depth--;
-                $stream->advance();
-
-                continue;
-            }
-            if ($t->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
-                $this->processAnonymousClass();
-
-                continue;
-            }
-            if (($t->id === \T_FUNCTION || $t->id === \T_FN || $t->id === \T_STATIC) && ! $this->startsHyphenatedType()) {
-                $prevScope = $this->scopeKind;
-                $this->scopeKind = 'callable';
-
-                try {
-                    if ($this->tryProcessDeclaration()) {
-                        continue;
-                    }
-                } finally {
-                    $this->scopeKind = $prevScope;
-                }
-            }
-            if ($this->tryProcessExpressionToken()) {
-                continue;
-            }
-            $stream->advance();
-        }
-    }
-
-    private function skipToParamEnd(bool $isPromoted = false): void
-    {
-        $stream = $this->stream;
-        $paren = 0;
-        $bracket = 0;
-        $brace = 0;
-
-        while (! $stream->eof()) {
-            $t = $stream->current();
-            if ($t === null) {
-                return;
-            }
-
-            if ($t->id === \T_NEW && $this->isAnonymousClassAfterNew()) {
-                $this->processAnonymousClass();
-
-                continue;
-            }
-
-            if (
-                $t->id === \T_FUNCTION
-                || $t->id === \T_FN
-                || ($t->id === \T_STATIC && ! $this->startsHyphenatedType())
-            ) {
-                $prevScope = $this->scopeKind;
-                $this->scopeKind = 'callable';
-
-                try {
-                    if ($this->tryProcessDeclaration()) {
-                        continue;
-                    }
-                } finally {
-                    $this->scopeKind = $prevScope;
-                }
-            }
-
-            if ($isPromoted && $paren === 0 && $bracket === 0 && $brace === 0 && $t->id === \ord('{')) {
-                $this->processPropertyHooks();
-
-                continue;
-            }
-
-            if ($t->text === '(') {
-                $paren++;
-            } elseif ($t->text === ')') {
-                if ($paren === 0 && $bracket === 0 && $brace === 0) {
-                    return;
-                }
-                if ($paren > 0) {
-                    $paren--;
-                }
-            } elseif ($t->text === '[') {
-                $bracket++;
-            } elseif ($t->text === ']') {
-                if ($bracket > 0) {
-                    $bracket--;
-                }
-            } elseif (TokenStream::isOpenBrace($t)) {
-                $brace++;
-            } elseif (TokenStream::isCloseBrace($t)) {
-                if ($brace > 0) {
-                    $brace--;
-                }
-            } elseif ($t->text === ',' && $paren === 0 && $bracket === 0 && $brace === 0) {
-                return;
-            } elseif ($this->tryProcessExpressionToken()) {
-                continue;
-            }
-
-            $stream->advance();
-        }
-    }
-
-    private function startsHyphenatedType(): bool
-    {
-        return $this->stream->rawPeek(1)?->text === '-'
-            && TokenStream::isIdentifierLike($this->stream->rawPeek(2));
-    }
-
-    private function isTypeAliasDeclarationStart(): bool
-    {
-        $second = $this->stream->peekSignificant(1);
-        if ($second === null || ! TokenStream::isIdentifierLike($second)) {
-            return false;
-        }
-        $third = $this->stream->peekSignificant(2);
-
-        return $third !== null && ($third->text === '=' || $third->text === '<');
-    }
-
-    private function isImportTypeStart(): bool
-    {
-        $second = $this->stream->peekSignificant(1);
-        if ($second === null || strtolower($second->text) !== 'type') {
-            return false;
-        }
-        $third = $this->stream->peekSignificant(2);
-
-        return $third !== null && (TokenStream::isIdentifierLike($third) || $third->text === '{');
-    }
-
-    private function previousSignificantToken(int $beforeIndex): ?PhpToken
-    {
-        for ($i = $beforeIndex - 1; $i >= 0; $i--) {
-            $tok = $this->stream->tokenAt($i);
-            if ($tok !== null && ! TokenStream::isTrivia($tok)) {
-                return $tok;
-            }
-        }
-
-        return null;
-    }
-
-    private static function isPrecededByDoubleColon(TokenStream $stream, int $beforeIndex): bool
-    {
-        for ($i = $beforeIndex - 1; $i >= 0; $i--) {
-            $tok = $stream->tokenAt($i);
-            if ($tok === null || TokenStream::isTrivia($tok)) {
-                continue;
-            }
-
-            return $tok->id === \T_DOUBLE_COLON;
-        }
-
-        return false;
-    }
-
-    private static function isModifierToken(PhpToken $tok): bool
-    {
-        if (isset(self::MODIFIER_TOKENS[$tok->id])) {
-            return true;
-        }
-
-        return (\defined('T_PUBLIC_SET') && $tok->id === \constant('T_PUBLIC_SET'))
-            || (\defined('T_PROTECTED_SET') && $tok->id === \constant('T_PROTECTED_SET'))
-            || (\defined('T_PRIVATE_SET') && $tok->id === \constant('T_PRIVATE_SET'));
-    }
-
     /**
-     * @param array<string, array{min: int, max: int}|null> $aliases
+     * @param ScopeAliases $aliases
      *
      * @return array<string, string>
      */
@@ -4766,100 +2409,5 @@ final class GenericArityChecker
         }
 
         return $map;
-    }
-
-    private static function shortName(string $fqcn): string
-    {
-        $pos = strrpos($fqcn, '\\');
-
-        return $pos !== false ? substr($fqcn, $pos + 1) : $fqcn;
-    }
-
-    private static function skipAngles(TokenStream $stream): void
-    {
-        if ($stream->currentText() !== '<') {
-            return;
-        }
-        $stream->advance();
-        $depth = 1;
-        while (! $stream->eof() && $depth > 0) {
-            $t = $stream->current();
-            if ($t === null) {
-                return;
-            }
-            if ($t->text === '<') {
-                $depth++;
-                $stream->advance();
-            } elseif ($stream->isClosingAngle()) {
-                $stream->consumeClosingAngle();
-                $depth--;
-            } else {
-                $stream->advance();
-            }
-        }
-    }
-
-    /**
-     * @return list<int>
-     */
-    private static function computeLineStarts(string $text): array
-    {
-        /** @var list<int> $starts */
-        $starts = [0];
-        $offset = 0;
-
-        while (($nlPos = strpos($text, "\n", $offset)) !== false) {
-            $starts[] = $nlPos + 1;
-            $offset = $nlPos + 1;
-        }
-
-        return $starts;
-    }
-
-    /**
-     * @param list<int> $lineStarts
-     *
-     * @return array{line: int, column: int}
-     */
-    private static function offsetToUtf16Position(string $text, array $lineStarts, int $offset): array
-    {
-        $clamped = max(0, min($offset, \strlen($text)));
-        $low = 0;
-        $high = \count($lineStarts) - 1;
-
-        while ($low < $high) {
-            $mid = intdiv($low + $high + 1, 2);
-            if ($lineStarts[$mid] <= $clamped) {
-                $low = $mid;
-            } else {
-                $high = $mid - 1;
-            }
-        }
-
-        $lineStart = $lineStarts[$low];
-        $pos = $lineStart;
-        $units = 0;
-
-        while ($pos < $clamped) {
-            $byte = \ord($text[$pos]);
-            if ($byte < 0x80) {
-                $pos += 1;
-                $units += 1;
-            } elseif (($byte & 0xE0) === 0xC0) {
-                $pos += 2;
-                $units += 1;
-            } elseif (($byte & 0xF0) === 0xE0) {
-                $pos += 3;
-                $units += 1;
-            } elseif (($byte & 0xF8) === 0xF0) {
-                $pos += 4;
-                $units += 2;
-            } else {
-                $pos += 1;
-                $units += 1;
-            }
-        }
-
-        return ['line' => $low, 'column' => $units];
     }
 }

@@ -136,4 +136,23 @@ TPHP;
         $clean = "<?php\n\n\$a = 1;\n";
         expect(Formatter::formatToEdits($clean, 'src/Clean.tphp'))->toBe([]);
     });
+
+    test('formats large files with many statement-start candidates and return shapes in linear time', function () {
+        $lines = ["<?php\n\nclass LargeBench\n{"];
+        for ($i = 0; $i < 400; $i++) {
+            $lines[] = "    public function m{$i}():array{id:positive-int}{positive-int \$v{$i}={$i};\$x=\$v{$i}+1;return ['id'=>\$x];}";
+        }
+        $lines[] = "}\n";
+        $bigSource = implode("\n", $lines);
+
+        $start = microtime(true);
+        $formatted = Formatter::format($bigSource, 'src/LargeBench.tphp');
+        $elapsed = microtime(true) - $start;
+
+        expect($formatted)->toContain('public function m0(): array{id: positive-int}')
+            ->and($formatted)->toContain('positive-int $v399 = 399;')
+            ->and($elapsed)->toBeLessThan(2.0)
+            ->and(Formatter::format($formatted, 'src/LargeBench.tphp'))->toBe($formatted)
+        ;
+    });
 });
