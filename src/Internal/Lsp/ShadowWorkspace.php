@@ -147,7 +147,7 @@ final class ShadowWorkspace
             if (file_exists($src)) {
                 self::ensureSymlinkOrCopy($src, $dst);
             } elseif (is_link($dst) || is_file($dst)) {
-                @unlink($dst);
+                self::removeLinkOrFile($dst);
             }
         }
     }
@@ -246,7 +246,7 @@ final class ShadowWorkspace
             if ($target !== false && UriMapper::normalizePath($target) === UriMapper::normalizePath($src)) {
                 return;
             }
-            @unlink($dst);
+            self::removeLinkOrFile($dst);
         } elseif (file_exists($dst)) {
             if (is_file($src) && is_file($dst)) {
                 clearstatcache(true, $src);
@@ -268,5 +268,16 @@ final class ShadowWorkspace
         if (is_file($src)) {
             @copy($src, $dst);
         }
+    }
+
+    private static function removeLinkOrFile(string $path): void
+    {
+        if (\DIRECTORY_SEPARATOR === '\\' && is_dir($path)) {
+            @rmdir($path);
+
+            return;
+        }
+
+        @unlink($path);
     }
 }

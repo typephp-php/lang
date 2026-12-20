@@ -35,10 +35,11 @@ function lspTestRemoveDir(string $dir): void
         if (! ($item instanceof SplFileInfo)) {
             continue;
         }
-        if ($item->isLink() || ! $item->isDir()) {
-            @unlink($item->getPathname());
-        } else {
+        $useRmdir = $item->isDir() && (\DIRECTORY_SEPARATOR === '\\' || ! $item->isLink());
+        if ($useRmdir) {
             @rmdir($item->getPathname());
+        } else {
+            @unlink($item->getPathname());
         }
     }
 
@@ -86,14 +87,28 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 ->and($mapper->toRealUri($shadowPhpUri))->toBe($phpUri)
             ;
 
-            $wslMapper = new UriMapper($tmpDir, $shadowDir, 'file://wsl.localhost/Ubuntu');
-            $wslUri = 'file://wsl.localhost/Ubuntu' . $tphpFile;
+            $wslProject = '/home/dev/project';
+            $wslTphpPath = $wslProject . '/src/Box.tphp';
+            $wslMapper = new UriMapper($wslProject, $shadowDir, 'file://wsl.localhost/Ubuntu');
+            $wslUri = 'file://wsl.localhost/Ubuntu' . $wslTphpPath;
             $wslShadow = $wslMapper->toShadowUri($wslUri);
 
-            expect(UriMapper::uriToPath($wslUri))->toBe($tphpFile)
+            expect(UriMapper::uriToPath($wslUri))->toBe($wslTphpPath)
                 ->and($wslShadow)->toBe(UriMapper::pathToUri($shadowDir . '/src/Box.php'))
-                ->and($wslMapper->toRealUri($wslShadow))->toBe($wslUri)
+                ->and($wslMapper->toRealUri(UriMapper::pathToUri($shadowDir . '/src/Animal.php')))
+                ->toBe('file://wsl.localhost/Ubuntu' . $wslProject . '/src/Animal.php')
             ;
+
+            if (\DIRECTORY_SEPARATOR !== '\\') {
+                $liveWslMapper = new UriMapper($tmpDir, $shadowDir, 'file://wsl.localhost/Ubuntu');
+                $liveWslUri = 'file://wsl.localhost/Ubuntu' . $tphpFile;
+                $liveWslShadow = $liveWslMapper->toShadowUri($liveWslUri);
+
+                expect(UriMapper::uriToPath($liveWslUri))->toBe($tphpFile)
+                    ->and($liveWslShadow)->toBe(UriMapper::pathToUri($shadowDir . '/src/Box.php'))
+                    ->and($liveWslMapper->toRealUri($liveWslShadow))->toBe($liveWslUri)
+                ;
+            }
         } finally {
             lspTestRemoveDir($tmpDir);
             lspTestRemoveDir($shadowDir);
