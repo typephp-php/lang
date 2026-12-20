@@ -302,10 +302,47 @@ final class Builder
         if (str_starts_with($withoutExt, $normRoot . '/')) {
             $rel = substr($withoutExt, \strlen($normRoot) + 1);
         } else {
-            $rel = basename($withoutExt);
+            $canonicalRoot = self::canonicalizePath($projectRoot);
+            if ($canonicalRoot !== '/' && str_starts_with($withoutExt, $canonicalRoot . '/')) {
+                $rel = substr($withoutExt, \strlen($canonicalRoot) + 1);
+            } else {
+                $rel = self::mapExternalRelativePath($withoutExt);
+            }
         }
 
         return rtrim($resolvedOutDir, '/') . '/' . $rel . '.php';
+    }
+
+    /**
+     * Maps a source path located outside `$projectRoot` (such as a symlinked Composer path repo)
+     * into a collision-free relative path strictly inside `$resolvedOutDir` while preserving its
+     * full directory structure and neutralizing drive colons and `..` segments.
+     */
+    private static function mapExternalRelativePath(string $withoutExt): string
+    {
+        $normalized = str_replace('\\', '/', $withoutExt);
+
+        if (\strlen($normalized) >= 2 && ctype_alpha($normalized[0]) && $normalized[1] === ':') {
+            $normalized = $normalized[0] . '/' . ltrim(substr($normalized, 2), '/');
+        } else {
+            $normalized = ltrim($normalized, '/');
+        }
+
+        /** @var list<string> $safeSegments */
+        $safeSegments = [];
+        foreach (explode('/', $normalized) as $segment) {
+            if ($segment === '' || $segment === '.') {
+                continue;
+            }
+            if ($segment === '..') {
+                array_pop($safeSegments);
+
+                continue;
+            }
+            $safeSegments[] = $segment;
+        }
+
+        return '_external/' . ($safeSegments !== [] ? implode('/', $safeSegments) : 'file');
     }
 
     /**

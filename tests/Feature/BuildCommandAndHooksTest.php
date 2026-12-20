@@ -528,4 +528,134 @@ PHP);
             removeBuildDirRecursive($tmpDir);
         }
     });
+
+    test('rejects global function strings like trim as after_build hooks while still allowing closures and callable arrays', function () {
+        $tmpDir = createTempBuildDir();
+
+        try {
+            Config::setProjectRoot($tmpDir);
+
+            expect(static fn () => Lang::setConfig([
+                'hooks' => ['after_build' => ['trim']],
+            ]))->toThrow(InvalidArgumentException::class, 'does not exist');
+
+            expect(static fn () => Lang::setConfig([
+                'hooks' => ['after_build' => ['strlen']],
+            ]))->toThrow(InvalidArgumentException::class, 'does not exist');
+
+            $called = [];
+            $handler = new class ($called) {
+                /**
+                 * @param list<string> $called
+                 */
+                public function __construct(public array &$called)
+                {
+                }
+
+                /**
+                 * @param list<string> $files
+                 */
+                public function handle(array $files, ?string $outDir): void
+                {
+                    $this->called[] = 'array:' . ($outDir ?? 'null');
+                }
+            };
+
+            Lang::setConfig([
+                'paths' => ['src/**'],
+                'hooks' => [
+                    'after_build' => [
+                        [$handler, 'handle'],
+                        static function (array $files, ?string $outDir) use (&$called): void {
+                            $called[] = 'closure:' . ($outDir ?? 'null');
+                        },
+                    ],
+                ],
+            ]);
+
+            Builder::build();
+            expect($called)->toBe(['array:null', 'closure:null']);
+        } finally {
+            removeBuildDirRecursive($tmpDir);
+        }
+    });
+
+    test('preserves directory structure under _external/ for out-of-root symlinked extension packages during isolated out_dir builds', function () {
+        $projectDir = createTempBuildDir();
+        $externalDir = createTempBuildDir();
+
+        try {
+            mkdir($projectDir . '/src', 0777, true);
+            mkdir($externalDir . '/src/Models', 0777, true);
+            mkdir($externalDir . '/src/Http', 0777, true);
+
+            file_put_contents($projectDir . '/src/App.tphp', "<?php\nnamespace App;\nclass App {}\n");
+            file_put_contents($externalDir . '/src/Models/User.tphp', "<?php\nnamespace Acme\\Models;\nclass User {}\n");
+            file_put_contents($externalDir . '/src/Http/User.tphp', "<?php\nnamespace Acme\\Http;\nclass User {}\n");
+
+            $extClass = 'TestExternalPathExt_' . bin2hex(random_bytes(4));
+            $extDirVar = var_export($externalDir, true);
+            eval(<<<PHP
+final class {$extClass} implements \\TypePHP\\Extension\\ExtensionInterface
+{
+    public function getConfig(): array
+    {
+        return [
+            'lang' => [
+                'paths' => [{$extDirVar} . '/src/**'],
+            ],
+        ];
+    }
+}
+PHP);
+
+            file_put_contents($projectDir . '/typephp.php', <<<PHP
+<?php
+
+return [
+    'extensions' => ['{$extClass}'],
+    'lang' => [
+        'paths' => ['src/**'],
+        'out_dir' => 'dist',
+    ],
+];
+PHP);
+
+            Config::setProjectRoot($projectDir);
+
+            $result = Builder::build();
+            $expectedApp = $projectDir . '/dist/src/App.php';
+            $expectedModelsUser = Builder::resolveOutputPath($externalDir . '/src/Models/User.tphp', $projectDir . '/dist', $projectDir);
+            $expectedHttpUser = Builder::resolveOutputPath($externalDir . '/src/Http/User.tphp', $projectDir . '/dist', $projectDir);
+
+            expect($result['compiled'])->toBe(3)
+                ->and($expectedModelsUser)->not()->toBe($expectedHttpUser)
+                ->and($expectedModelsUser)->toContain('/dist/_external/')
+                ->and($expectedModelsUser)->toEndWith('/src/Models/User.php')
+                ->and($expectedHttpUser)->toEndWith('/src/Http/User.php')
+                ->and(is_file($expectedApp))->toBeTrue()
+                ->and(is_file($expectedModelsUser))->toBeTrue()
+                ->and(is_file($expectedHttpUser))->toBeTrue()
+                ->and((string) file_get_contents($expectedModelsUser))->toContain('namespace Acme\\Models;')
+                ->and((string) file_get_contents($expectedHttpUser))->toContain('namespace Acme\\Http;')
+            ;
+
+            expect(Builder::resolveOutputPath('D:/packages/acme/src/Models/User.tphp', 'C:/app/dist', 'C:/app'))
+                ->toBe('C:/app/dist/_external/D/packages/acme/src/Models/User.php')
+            ;
+
+            expect(Builder::resolveOutputPath('/a/b/../c/Item.tphp', '/proj/dist', '/proj'))
+                ->toBe('/proj/dist/_external/a/c/Item.php')
+            ;
+
+            $removed = Builder::clean();
+            expect($removed)->toBe(3)
+                ->and(is_file($externalDir . '/src/Models/User.tphp'))->toBeTrue()
+                ->and(is_file($externalDir . '/src/Http/User.tphp'))->toBeTrue()
+            ;
+        } finally {
+            removeBuildDirRecursive($projectDir);
+            removeBuildDirRecursive($externalDir);
+        }
+    });
 });

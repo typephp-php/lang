@@ -308,11 +308,11 @@ final class Config
                 foreach ($rawAfter as $hook) {
                     if ($hook instanceof AfterBuildHook) {
                         $afterBuild[] = $hook;
+                    } elseif (\is_string($hook)) {
+                        $afterBuild[] = self::validateAfterBuildHookClass($hook);
                     } elseif (\is_callable($hook)) {
                         /** @var callable(list<string>, ?string): void $hook */
                         $afterBuild[] = $hook;
-                    } elseif (\is_string($hook)) {
-                        $afterBuild[] = self::validateAfterBuildHookClass($hook);
                     } else {
                         throw new InvalidArgumentException(
                             'Invalid after_build hook: expected a callable, an instance of '
