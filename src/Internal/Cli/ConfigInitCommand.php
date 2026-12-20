@@ -6,14 +6,18 @@ namespace TypePHP\Lang\Internal\Cli;
 
 use PhpToken;
 use TypePHP\Internal\Cli\CliFormatter;
+use TypePHP\Lang\Internal\Build\AutoloadGenerator;
+use TypePHP\Lang\Internal\Build\BuildAuditor;
 use TypePHP\Lang\Internal\Transpiler\PatchSet;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 
 /**
- * `tphp config:init` (alias `tphp init`)
+ * `tphp config:init [--no-bridge] [--init-bridge] [--bridge=path] [--no-composer-update]` (alias `tphp init`)
  *
  * Creates `typephp.php` with TypePHP + `'lang'` configuration, or appends only the
- * `'lang' => [...]` section when `typephp.php` already exists without one.
+ * `'lang' => [...]` section when `typephp.php` already exists without one. When `composer.json`
+ * is present and an isolated `out_dir` is configured, also scaffolds `tphp_autoload.php` and
+ * registers it under `"autoload.files"` unless `--no-bridge` is passed.
  *
  * @internal
  */
@@ -32,59 +36,118 @@ final class ConfigInitCommand
     public function execute(array $args, $outputStream = \STDOUT, $errorStream = \STDERR): int
     {
         $c = [CliFormatter::class, 'color'];
-        $baseDir = $this->targetDir !== null && $this->targetDir !== ''
-            ? rtrim(str_replace('\\', '/', $this->targetDir), '/')
-            : rtrim(str_replace('\\', '/', getcwd() ?: '.'), '/');
+        $noBridge = false;
+        $forceBridge = false;
+        $bridgeOverride = null;
+        $updateComposer = true;
+        $count = \count($args);
+
+        for ($i = 0; $i < $count; $i++) {
+            $arg = $args[$i];
+            if ($arg === 'config:init' || $arg === 'init') {
+                continue;
+            }
+            if ($arg === '--no-bridge') {
+                $noBridge = true;
+
+                continue;
+            }
+            if ($arg === '--init-bridge') {
+                $forceBridge = true;
+
+                continue;
+            }
+            if ($arg === '--no-composer-update') {
+                $updateComposer = false;
+
+                continue;
+            }
+            if (str_starts_with($arg, '--bridge=')) {
+                $val = trim(substr($arg, 9));
+                if ($val === '') {
+                    $this->writeError($errorStream, 'Option --bridge requires a non-empty file path.');
+
+                    return 1;
+                }
+                $bridgeOverride = $val;
+                $forceBridge = true;
+
+                continue;
+            }
+            if ($arg === '--bridge') {
+                $next = $args[$i + 1] ?? null;
+                if ($next === null || trim($next) === '' || str_starts_with($next, '-')) {
+                    $this->writeError($errorStream, 'Option --bridge requires a file path.');
+
+                    return 1;
+                }
+                $bridgeOverride = trim($next);
+                $forceBridge = true;
+                $i++;
+
+                continue;
+            }
+        }
+
+        $rawBase = $this->targetDir !== null && $this->targetDir !== ''
+            ? $this->targetDir
+            : (getcwd() ?: '.');
+        $realBase = realpath($rawBase);
+        $baseDir = rtrim(str_replace('\\', '/', $realBase !== false ? $realBase : $rawBase), '/');
         $targetFile = $baseDir . '/typephp.php';
+        $configStatus = 'created';
 
         if (! is_file($targetFile)) {
             if (@file_put_contents($targetFile, self::getFullTemplate()) === false) {
-                fwrite($errorStream, "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Error', 'bold') . "\n\n");
-                fwrite($errorStream, '  ' . $c('✗', 'red') . ' Could not write ' . $c('"typephp.php"', 'bold') . ".\n\n");
+                $this->writeError($errorStream, 'Could not write ' . $c('"typephp.php"', 'bold') . '.');
 
                 return 1;
             }
 
             fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('Configuration Initializer', 'bold') . "\n\n");
-            fwrite($outputStream, '  ' . $c('✓', 'green') . ' Created ' . $c('"typephp.php"', 'bold') . " with TypePHP and lang configuration.\n\n");
+            fwrite($outputStream, '  ' . $c('✓', 'green') . ' Created ' . $c('"typephp.php"', 'bold') . " with TypePHP and lang configuration.\n");
+        } else {
+            $existing = @file_get_contents($targetFile);
+            if ($existing === false) {
+                $this->writeError($errorStream, 'Could not read existing ' . $c('"typephp.php"', 'bold') . '.');
 
-            return 0;
+                return 1;
+            }
+
+            $result = self::appendLangSection($existing);
+
+            if ($result['status'] === 'already_exists') {
+                $configStatus = 'already_exists';
+                fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('Configuration Initializer', 'bold') . "\n\n");
+                fwrite($outputStream, '  ' . $c('•', 'cyan') . ' Configuration file ' . $c('"typephp.php"', 'bold') . ' already contains a ' . $c("'lang'", 'bold') . " section.\n");
+            } elseif ($result['status'] === 'unsupported') {
+                fwrite($errorStream, "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Error', 'bold') . "\n\n");
+                fwrite($errorStream, '  ' . $c('✗', 'red') . ' Existing ' . $c('"typephp.php"', 'bold') . " does not return a literal array; add this section manually:\n\n");
+                fwrite($errorStream, self::buildLangSnippet('    ', "\n") . "\n\n");
+
+                return 1;
+            } else {
+                if (@file_put_contents($targetFile, $result['content']) === false) {
+                    $this->writeError($errorStream, 'Could not update existing ' . $c('"typephp.php"', 'bold') . '.');
+
+                    return 1;
+                }
+                $configStatus = 'updated';
+                fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('Configuration Initializer', 'bold') . "\n\n");
+                fwrite($outputStream, '  ' . $c('✓', 'green') . ' Appended ' . $c("'lang'", 'bold') . ' configuration section to existing ' . $c('"typephp.php"', 'bold') . ".\n");
+            }
         }
 
-        $existing = @file_get_contents($targetFile);
-        if ($existing === false) {
-            fwrite($errorStream, "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Error', 'bold') . "\n\n");
-            fwrite($errorStream, '  ' . $c('✗', 'red') . ' Could not read existing ' . $c('"typephp.php"', 'bold') . ".\n\n");
+        $shouldSetupBridge = ! $noBridge && (
+            $forceBridge
+            || ($configStatus !== 'already_exists' && is_file($baseDir . '/composer.json'))
+        );
 
-            return 1;
+        if ($shouldSetupBridge) {
+            $this->setupAutoloadBridge($baseDir, $targetFile, $bridgeOverride, $forceBridge, $updateComposer, $outputStream);
         }
 
-        $result = self::appendLangSection($existing);
-
-        if ($result['status'] === 'already_exists') {
-            fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('Configuration Initializer', 'bold') . "\n\n");
-            fwrite($outputStream, '  ' . $c('•', 'cyan') . ' Configuration file ' . $c('"typephp.php"', 'bold') . ' already contains a ' . $c("'lang'", 'bold') . " section.\n\n");
-
-            return 0;
-        }
-
-        if ($result['status'] === 'unsupported') {
-            fwrite($errorStream, "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Error', 'bold') . "\n\n");
-            fwrite($errorStream, '  ' . $c('✗', 'red') . ' Existing ' . $c('"typephp.php"', 'bold') . " does not return a literal array; add this section manually:\n\n");
-            fwrite($errorStream, self::buildLangSnippet('    ', "\n") . "\n\n");
-
-            return 1;
-        }
-
-        if (@file_put_contents($targetFile, $result['content']) === false) {
-            fwrite($errorStream, "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Error', 'bold') . "\n\n");
-            fwrite($errorStream, '  ' . $c('✗', 'red') . ' Could not update existing ' . $c('"typephp.php"', 'bold') . ".\n\n");
-
-            return 1;
-        }
-
-        fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('Configuration Initializer', 'bold') . "\n\n");
-        fwrite($outputStream, '  ' . $c('✓', 'green') . ' Appended ' . $c("'lang'", 'bold') . ' configuration section to existing ' . $c('"typephp.php"', 'bold') . ".\n\n");
+        fwrite($outputStream, "\n");
 
         return 0;
     }
@@ -260,6 +323,102 @@ final class ConfigInitCommand
         return ['status' => 'updated', 'content' => $patches->apply($source)];
     }
 
+    /**
+     * @param resource $outputStream
+     */
+    private function setupAutoloadBridge(
+        string $baseDir,
+        string $configFile,
+        ?string $bridgeOverride,
+        bool $forceBridge,
+        bool $updateComposer,
+        $outputStream,
+    ): void {
+        $c = [CliFormatter::class, 'color'];
+
+        $outDirRaw = 'dist';
+        /** @var list<string> $langFiles */
+        $langFiles = [];
+
+        if (is_file($configFile)) {
+            $loaded = @include $configFile;
+            if (\is_array($loaded) && \is_array($loaded['lang'] ?? null)) {
+                $langSection = $loaded['lang'];
+                if (\array_key_exists('out_dir', $langSection)) {
+                    $rawOut = $langSection['out_dir'];
+                    $outDirRaw = (\is_string($rawOut) && trim($rawOut) !== '') ? trim($rawOut) : null;
+                }
+                if (isset($langSection['files']) && \is_array($langSection['files'])) {
+                    foreach ($langSection['files'] as $item) {
+                        if (\is_string($item) && trim($item) !== '') {
+                            $langFiles[] = str_replace('\\', '/', trim($item));
+                        }
+                    }
+                }
+            }
+        }
+
+        if (! $forceBridge && $outDirRaw === null && $langFiles === []) {
+            return;
+        }
+
+        $resolvedOutDir = null;
+        if ($outDirRaw !== null) {
+            $normOut = rtrim(str_replace('\\', '/', $outDirRaw), '/');
+            $isAbs = str_starts_with($normOut, '/')
+                || (\strlen($normOut) >= 3 && ctype_alpha($normOut[0]) && $normOut[1] === ':' && $normOut[2] === '/');
+            $resolvedOutDir = $isAbs ? $normOut : ($baseDir . '/' . ltrim($normOut, '/'));
+        }
+
+        if (! $forceBridge && $resolvedOutDir !== null && BuildAuditor::hasPsr4ForOutDir($baseDir, $resolvedOutDir)) {
+            return;
+        }
+
+        $bridgePath = self::resolveBridgePath($bridgeOverride, $baseDir);
+        $bridgeResult = AutoloadGenerator::writeBridge($bridgePath, $baseDir, $resolvedOutDir, $langFiles);
+        $bridgeStatus = $bridgeResult['created']
+            ? 'created'
+            : ($bridgeResult['updated'] ? 'updated' : 'unchanged');
+
+        fwrite(
+            $outputStream,
+            '  ' . $c('✓', 'green') . ' Bridge ' . $c('"' . (AutoloadGenerator::relativePath($baseDir, $bridgeResult['path']) ?? $bridgeResult['path']) . '"', 'bold') . " ({$bridgeStatus}).\n",
+        );
+
+        if ($updateComposer) {
+            $reg = AutoloadGenerator::registerBridgeInComposer($baseDir, $bridgeResult['path']);
+            if ($reg['status'] === 'registered') {
+                fwrite(
+                    $outputStream,
+                    '  ' . $c('✓', 'green') . ' Registered ' . $c('"' . $reg['entry'] . '"', 'bold') . ' in composer.json "autoload.files" (run `composer dump-autoload` to activate).' . "\n",
+                );
+            }
+        }
+    }
+
+    /**
+     * @param resource $errorStream
+     */
+    private function writeError($errorStream, string $message): void
+    {
+        $c = [CliFormatter::class, 'color'];
+        fwrite($errorStream, "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Error', 'bold') . "\n\n");
+        fwrite($errorStream, '  ' . $c('✗', 'red') . ' ' . $message . "\n\n");
+    }
+
+    private static function resolveBridgePath(?string $override, string $baseDir): string
+    {
+        if ($override === null || trim($override) === '') {
+            return AutoloadGenerator::defaultBridgePath($baseDir);
+        }
+
+        $norm = str_replace('\\', '/', trim($override));
+        $isAbs = str_starts_with($norm, '/')
+            || (\strlen($norm) >= 3 && ctype_alpha($norm[0]) && $norm[1] === ':' && $norm[2] === '/');
+
+        return $isAbs ? $norm : ($baseDir . '/' . ltrim($norm, '/'));
+    }
+
     private static function buildLangSnippet(string $indent, string $nl): string
     {
         $unit = str_contains($indent, "\t") ? "\t" : ($indent !== '' ? $indent : '    ');
@@ -348,7 +507,7 @@ return [
     'vendor_boundary_only' => true,
     'magic_properties' => [
         'write' => true,
-        'read'  => false,
+        'read' => false,
     ],
     'magic_methods' => true,
     'respect_ignore_tags' => true,
@@ -358,8 +517,10 @@ return [
     'cache' => true,
     'cache_dir' => null,
     'cache_check_mtime' => true,
-    'extensions' => [],
-    'stubs' => [],
+    'extensions' => [
+    ],
+    'stubs' => [
+    ],
     'inline_vars' => [
         'properties' => true,
         'generics' => true,

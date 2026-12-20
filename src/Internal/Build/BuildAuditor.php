@@ -201,13 +201,15 @@ final class BuildAuditor
                 }
             }
 
+            $hasAutoloadTargets = $declaredSymbols !== [] || $langFiles !== [];
+
             if ($resolvedOutDir !== null) {
                 $canonicalOutDir = self::canonicalizePath($resolvedOutDir);
                 $outRel = AutoloadGenerator::relativePath($normRoot, $canonicalOutDir);
                 $outLabel = $outRel ?? $canonicalOutDir;
                 $hasPsr4OutDir = self::hasPsr4MappingForOutDir($autoloadSection, $normRoot, $canonicalOutDir);
 
-                if (! $emitAutoload && ! $hasPsr4OutDir) {
+                if ($hasAutoloadTargets && ! $emitAutoload && ! $hasPsr4OutDir) {
                     $diagnostics[] = [
                         'severity' => 'warning',
                         'code' => 'out_dir_without_autoload',
@@ -216,7 +218,8 @@ final class BuildAuditor
                         'message' => "Isolated out_dir '{$outLabel}' has emit_autoload disabled and no composer.json autoload.psr-4 entry points into it. Enable emit_autoload (with `tphp build --init-bridge`) or configure a PSR-4 fallback path.",
                     ];
                 } elseif (
-                    $emitAutoload
+                    $hasAutoloadTargets
+                    && $emitAutoload
                     && ! $hasPsr4OutDir
                     && ! self::hasOutDirBridgeRegistered($autoloadFiles, $normRoot, $canonicalOutDir)
                 ) {
@@ -350,6 +353,22 @@ final class BuildAuditor
         }
 
         return false;
+    }
+
+    /**
+     * Checks whether `composer.json` `autoload.psr-4` already maps any directory inside `$resolvedOutDir`.
+     */
+    public static function hasPsr4ForOutDir(string $projectRoot, string $resolvedOutDir): bool
+    {
+        $normRoot = self::canonicalizePath($projectRoot);
+        $composer = self::readJsonFile($normRoot . '/composer.json');
+        if ($composer === null) {
+            return false;
+        }
+
+        $autoload = \is_array($composer['autoload'] ?? null) ? $composer['autoload'] : [];
+
+        return self::hasPsr4MappingForOutDir($autoload, $normRoot, self::canonicalizePath($resolvedOutDir));
     }
 
     /**

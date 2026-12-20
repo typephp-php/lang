@@ -12,7 +12,7 @@ use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
 
 /**
- * `tphp build [--out=dir|--side-by-side] [--force] [--emit-autoload|--no-autoload] [--copy-php] [--init-bridge] [--bridge=path] [--strict]`
+ * `tphp build [--out=dir|--side-by-side] [--force] [--emit-autoload|--no-autoload] [--copy-php] [--init-bridge] [--bridge=path] [--no-composer-update] [--strict]`
  *
  * @internal
  */
@@ -33,6 +33,7 @@ final class BuildCommand
         $emitAutoload = null;
         $initBridge = false;
         $bridgeOverride = null;
+        $updateComposer = true;
         $strict = false;
         $count = \count($args);
 
@@ -41,13 +42,13 @@ final class BuildCommand
             if ($arg === 'build') {
                 continue;
             }
-            if ($arg === '--side-by-side') {
-                $sideBySide = true;
+            if ($arg === '--force' || $arg === '-f') {
+                $force = true;
 
                 continue;
             }
-            if ($arg === '--force' || $arg === '-f') {
-                $force = true;
+            if ($arg === '--side-by-side') {
+                $sideBySide = true;
 
                 continue;
             }
@@ -68,6 +69,11 @@ final class BuildCommand
             }
             if ($arg === '--init-bridge') {
                 $initBridge = true;
+
+                continue;
+            }
+            if ($arg === '--no-composer-update') {
+                $updateComposer = false;
 
                 continue;
             }
@@ -132,6 +138,34 @@ final class BuildCommand
             return 1;
         }
 
+        $bridgeResult = null;
+        $composerRegistration = null;
+        $bridgeRegistered = true;
+        $bridgeRel = '';
+
+        if ($initBridge) {
+            $projectRoot = Config::getProjectRoot();
+            $realRoot = realpath($projectRoot);
+            $canonicalRoot = str_replace('\\', '/', $realRoot !== false ? $realRoot : $projectRoot);
+            $resolvedOutDirForBridge = Builder::resolveEffectiveOutDir($outDir, $sideBySide);
+            $bridgePath = self::resolveBridgePath($bridgeOverride, $canonicalRoot);
+            $bridgeResult = AutoloadGenerator::writeBridge(
+                $bridgePath,
+                $canonicalRoot,
+                $resolvedOutDirForBridge,
+                Config::getFiles(),
+            );
+            $bridgeRel = AutoloadGenerator::relativePath($canonicalRoot, $bridgeResult['path']) ?? $bridgeResult['path'];
+
+            if ($updateComposer) {
+                $composerRegistration = AutoloadGenerator::registerBridgeInComposer($canonicalRoot, $bridgeResult['path']);
+                $bridgeRegistered = $composerRegistration['status'] === 'registered'
+                    || $composerRegistration['status'] === 'already_registered';
+            } else {
+                $bridgeRegistered = BuildAuditor::isBridgeRegisteredInComposer($canonicalRoot, $bridgeResult['path']);
+            }
+        }
+
         try {
             $result = Builder::build(
                 outDirOverride: $outDir,
@@ -147,25 +181,6 @@ final class BuildCommand
             );
 
             return 1;
-        }
-
-        $bridgeResult = null;
-        $bridgeRegistered = true;
-        $bridgeRel = '';
-
-        if ($initBridge) {
-            $projectRoot = Config::getProjectRoot();
-            $realRoot = realpath($projectRoot);
-            $canonicalRoot = str_replace('\\', '/', $realRoot !== false ? $realRoot : $projectRoot);
-            $bridgePath = self::resolveBridgePath($bridgeOverride, $canonicalRoot);
-            $bridgeResult = AutoloadGenerator::writeBridge(
-                $bridgePath,
-                $canonicalRoot,
-                $result['out_dir'],
-                Config::getFiles(),
-            );
-            $bridgeRel = AutoloadGenerator::relativePath($canonicalRoot, $bridgeResult['path']) ?? $bridgeResult['path'];
-            $bridgeRegistered = BuildAuditor::isBridgeRegisteredInComposer($canonicalRoot, $bridgeResult['path']);
         }
 
         fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('AOT Build', 'bold') . "\n\n");
@@ -188,7 +203,13 @@ final class BuildCommand
                 ? 'created'
                 : ($bridgeResult['updated'] ? 'updated' : 'unchanged');
             fwrite($outputStream, '    ' . $c('•', 'cyan') . ' Bridge:   ' . $c($bridgeResult['path'], 'bold') . " ({$bridgeStatus})\n");
-            if (! $bridgeRegistered) {
+
+            if ($composerRegistration !== null && $composerRegistration['status'] === 'registered') {
+                fwrite(
+                    $outputStream,
+                    '    ' . $c('✓', 'green') . ' Registered "' . $composerRegistration['entry'] . '" in composer.json "autoload.files" (run `composer dump-autoload` to activate)' . "\n",
+                );
+            } elseif (! $bridgeRegistered) {
                 fwrite(
                     $outputStream,
                     '    ' . $c('!', 'yellow') . ' Register it in composer.json under "autoload.files": ["' . $bridgeRel . "\"]\n",

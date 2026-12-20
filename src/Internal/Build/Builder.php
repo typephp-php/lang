@@ -633,6 +633,17 @@ final class Builder
     }
 
     /**
+     * Resolves the effective absolute output directory (or `null` for side-by-side mode).
+     */
+    public static function resolveEffectiveOutDir(?string $outDirOverride = null, bool $sideBySide = false): ?string
+    {
+        $projectRoot = Config::getProjectRoot();
+        $effectiveOutDir = $sideBySide ? null : ($outDirOverride ?? Config::getOutDir());
+
+        return self::resolveOutDir($effectiveOutDir, $projectRoot);
+    }
+
+    /**
      * Deletes orphaned `/* @tphp-generated *\/` `.php` files (and deleted `copy_php` mirrors
      * matching configured `lang.paths`) inside `$resolvedOutDir` that are no longer part of
      * `$expectedTargets`, then removes empty subdirectories while leaving `$resolvedOutDir`

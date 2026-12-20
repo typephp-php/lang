@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Internal\Build;
 
+use stdClass;
 use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
 
 /**
@@ -305,6 +306,119 @@ final class AutoloadGenerator
     }
 
     /**
+     * Idempotently registers `$bridgePath` inside `$projectRoot/composer.json` under
+     * `"autoload"."files"`, preserving empty `{}` JSON objects, original indentation,
+     * and LF/CRLF line endings.
+     *
+     * @return array{
+     *     status: 'registered'|'already_registered'|'missing_composer'|'invalid_json'|'write_failed',
+     *     composerFile: string,
+     *     entry: string
+     * }
+     */
+    public static function registerBridgeInComposer(string $projectRoot, string $bridgePath): array
+    {
+        $canonicalRoot = self::canonicalizePath($projectRoot);
+        $composerFile = $canonicalRoot . '/composer.json';
+        $canonicalBridge = self::canonicalizePath($bridgePath);
+        $entry = self::relativePath($canonicalRoot, $canonicalBridge) ?? str_replace('\\', '/', $bridgePath);
+
+        if (! is_file($composerFile)) {
+            return [
+                'status' => 'missing_composer',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        $raw = @file_get_contents($composerFile);
+        if (! \is_string($raw) || trim($raw) === '') {
+            return [
+                'status' => 'invalid_json',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        $decoded = json_decode($raw, false);
+        if (! ($decoded instanceof stdClass)) {
+            return [
+                'status' => 'invalid_json',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        $autoload = $decoded->autoload ?? null;
+        if ($autoload === null) {
+            $autoload = new stdClass();
+            $decoded->autoload = $autoload;
+        } elseif (! ($autoload instanceof stdClass)) {
+            return [
+                'status' => 'invalid_json',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        $files = $autoload->files ?? null;
+        if ($files === null) {
+            $files = [];
+        } elseif (! \is_array($files)) {
+            return [
+                'status' => 'invalid_json',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        foreach ($files as $existing) {
+            if (! \is_string($existing) || trim($existing) === '') {
+                continue;
+            }
+            $existingCanonical = self::canonicalizePath(self::resolveProjectFile($existing, $canonicalRoot));
+            if ($existingCanonical === $canonicalBridge) {
+                return [
+                    'status' => 'already_registered',
+                    'composerFile' => $composerFile,
+                    'entry' => $entry,
+                ];
+            }
+        }
+
+        $files[] = $entry;
+        $autoload->files = array_values($files);
+
+        $encoded = json_encode($decoded, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE);
+        if ($encoded === false) {
+            return [
+                'status' => 'write_failed',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        $indent = self::detectJsonIndent($raw);
+        $nl = str_contains($raw, "\r\n") ? "\r\n" : "\n";
+        $trailingNl = str_ends_with($raw, "\n");
+        $formatted = self::applyJsonFormatting($encoded, $indent, $nl, $trailingNl);
+
+        if (@file_put_contents($composerFile, $formatted) === false) {
+            return [
+                'status' => 'write_failed',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        return [
+            'status' => 'registered',
+            'composerFile' => $composerFile,
+            'entry' => $entry,
+        ];
+    }
+
+    /**
      * Computes a POSIX relative path from `$fromDir` to `$toPath`, or returns `null`
      * when the paths sit on different Windows drive roots.
      */
@@ -468,5 +582,48 @@ final class AutoloadGenerator
         $trimmed = rtrim($norm, '/');
 
         return $trimmed !== '' ? $trimmed : '/';
+    }
+
+    private static function detectJsonIndent(string $raw): string
+    {
+        foreach (explode("\n", str_replace("\r\n", "\n", $raw)) as $line) {
+            if ($line === '' || ($line[0] !== ' ' && $line[0] !== "\t")) {
+                continue;
+            }
+            $trimmed = ltrim($line, " \t");
+            if ($trimmed === '') {
+                continue;
+            }
+
+            return substr($line, 0, \strlen($line) - \strlen($trimmed));
+        }
+
+        return '    ';
+    }
+
+    private static function applyJsonFormatting(string $encoded, string $indent, string $nl, bool $trailingNewline): string
+    {
+        if ($indent !== '    ') {
+            $lines = explode("\n", $encoded);
+            foreach ($lines as $idx => $line) {
+                $spaces = 0;
+                $len = \strlen($line);
+                while ($spaces < $len && $line[$spaces] === ' ') {
+                    $spaces++;
+                }
+                if ($spaces >= 4) {
+                    $levels = intdiv($spaces, 4);
+                    $rem = $spaces % 4;
+                    $lines[$idx] = str_repeat($indent, $levels) . str_repeat(' ', $rem) . substr($line, $spaces);
+                }
+            }
+            $encoded = implode("\n", $lines);
+        }
+
+        if ($nl === "\r\n") {
+            $encoded = str_replace("\n", "\r\n", $encoded);
+        }
+
+        return $trailingNewline ? ($encoded . $nl) : $encoded;
     }
 }
