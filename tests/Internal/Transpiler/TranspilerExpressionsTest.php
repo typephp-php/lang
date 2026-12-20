@@ -398,4 +398,34 @@ TPHP;
             ;
         }
     });
+
+    test('rejects generic type arguments on instanceof with a clear TranspileError while leaving plain instanceof and spaced comparisons untouched', function () {
+        foreach (
+            [
+                "<?php\n\$ok = \$box instanceof Box<Dog>;\n",
+                "<?php\nif (\$box instanceof \\App\\Box<int, string>) {}\n",
+                "<?php\n\$ok = \$box instanceof self<T>;\n",
+                "<?php\n\$ok = \$box instanceof static<int>;\n",
+                "<?php\n\$ok = \$box instanceof Box<>;\n",
+            ] as $bad
+        ) {
+            expect(static fn () => Transpiler::transpile($bad, 'src/Instanceof.tphp'))
+                ->toThrow(TranspileError::class, 'not supported on `instanceof`')
+            ;
+
+            $res = TypePHP\Lang\Lang::transpileWithMap($bad, 'src/Instanceof.tphp', tolerant: true, lspMode: true);
+            expect($res->hasErrors())->toBeTrue()
+                ->and($res->diagnostics[0]->getLine())->toBe(2)
+                ->and($res->diagnostics[0]->getMessage())->toContain('not supported on `instanceof`')
+            ;
+        }
+
+        $valid = "<?php\n\$a = \$box instanceof Box;\n\$b = \$box instanceof \$cls;\n\$c = \$box instanceof Box < \$limit;\n";
+        $php = Transpiler::transpile($valid, 'src/InstanceofValid.tphp');
+
+        expect($php)->toContain('$a = $box instanceof Box;')
+            ->and($php)->toContain('$b = $box instanceof $cls;')
+            ->and($php)->toContain('$c = $box instanceof Box < $limit;')
+        ;
+    });
 });

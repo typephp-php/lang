@@ -3356,6 +3356,10 @@ final class Transpiler
             return $this->tryProcessGenericNew();
         }
 
+        if ($tok->id === \T_INSTANCEOF) {
+            return $this->tryProcessInstanceofGeneric();
+        }
+
         if (
             $tok->id === \T_OBJECT_OPERATOR
             || $tok->id === \T_NULLSAFE_OBJECT_OPERATOR
@@ -3454,6 +3458,74 @@ final class Transpiler
         }
 
         return true;
+    }
+
+    /**
+     * Rejects generic type arguments on `instanceof` (e.g. `$box instanceof Box<Dog>`)
+     * instead of letting invalid PHP syntax fall through to Zend's parser.
+     *
+     * @throws TranspileError
+     */
+    private function tryProcessInstanceofGeneric(): bool
+    {
+        $stream = $this->stream;
+        $instanceofTok = $stream->current();
+        if ($instanceofTok === null || $instanceofTok->id !== \T_INSTANCEOF) {
+            return false;
+        }
+
+        $startCp = $stream->checkpoint();
+        $stream->advance();
+        $stream->skipTrivia();
+
+        $classTok = $stream->current();
+        if (
+            $classTok === null
+            || (! TokenStream::isNameToken($classTok) && $classTok->id !== \T_STATIC)
+        ) {
+            $stream->rollback($startCp);
+
+            return false;
+        }
+
+        $afterClass = $stream->rawPeek(1);
+        if (! TphpSyntax::isGenericOpenToken($afterClass)) {
+            $stream->rollback($startCp);
+
+            return false;
+        }
+
+        $stream->advance();
+
+        if ($afterClass !== null && $afterClass->id === \T_IS_NOT_EQUAL) {
+            $stream->rollback($startCp);
+
+            throw new TranspileError(
+                'Generic type arguments are not supported on `instanceof`; check the base class name instead',
+                $stream->sourceFile(),
+                $afterClass->line,
+            );
+        }
+
+        try {
+            TypeParser::parseGenericArgumentList(
+                $stream,
+                $this->templates,
+                $this->aliasNativeTypes,
+                allowVariance: false,
+                deferUnknownError: true,
+            );
+        } catch (TranspileError) {
+            $stream->rollback($startCp);
+
+            return false;
+        }
+
+        throw new TranspileError(
+            "Generic type arguments are not supported on `instanceof`; use `instanceof {$classTok->text}` and inspect generic type arguments with `TypePHP::getGenericType()`",
+            $stream->sourceFile(),
+            $instanceofTok->line,
+        );
     }
 
     /**
