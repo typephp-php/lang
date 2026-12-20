@@ -83,7 +83,7 @@ final class FmtCommand
         }
 
         $files = $targets === []
-            ? Builder::findSourceFiles()
+            ? Builder::findSourceFiles(includeExtensions: false)
             : $this->resolveTargetFiles($targets, $errorStream);
 
         if ($files === null) {

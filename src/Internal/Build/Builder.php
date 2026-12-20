@@ -154,27 +154,62 @@ final class Builder
     }
 
     /**
-     * Discovers all `.tphp` files matching configured `paths` and `exclude` globs.
+     * Discovers all `.tphp` files matching configured `paths` (and optionally registered
+     * extension `lang.paths`) while honoring `exclude` globs.
      *
      * @return list<string>
      */
-    public static function findSourceFiles(?string $projectRoot = null, ?string $resolvedOutDir = null): array
-    {
+    public static function findSourceFiles(
+        ?string $projectRoot = null,
+        ?string $resolvedOutDir = null,
+        bool $includeExtensions = true,
+    ): array {
         $root = $projectRoot ?? Config::getProjectRoot();
         $paths = Config::getPaths();
         $excludes = Config::getExclude();
-
-        $scanRoots = self::resolveScanRoots($paths, $root);
-        if ($scanRoots === []) {
-            return [];
-        }
-
         $canonicalOutDir = $resolvedOutDir !== null ? self::canonicalizePath($resolvedOutDir) : null;
 
         /** @var array<string, true> $seen */
         $seen = [];
         /** @var list<string> $matched */
         $matched = [];
+
+        self::scanSourceGroup($paths, $excludes, $root, $canonicalOutDir, $seen, $matched);
+
+        if ($includeExtensions) {
+            $extensionPaths = Config::getExtensionPaths();
+            if ($extensionPaths !== []) {
+                $extensionExcludes = array_values(array_filter(
+                    $excludes,
+                    static fn (string $pattern): bool => ! self::isGenericVendorExclude($pattern),
+                ));
+                self::scanSourceGroup($extensionPaths, $extensionExcludes, $root, $canonicalOutDir, $seen, $matched);
+            }
+        }
+
+        sort($matched);
+
+        return $matched;
+    }
+
+    /**
+     * @param list<string> $paths
+     * @param list<string> $excludes
+     * @param array<string, true> $seen
+     * @param list<string> $matched
+     */
+    private static function scanSourceGroup(
+        array $paths,
+        array $excludes,
+        string $root,
+        ?string $canonicalOutDir,
+        array &$seen,
+        array &$matched,
+    ): void {
+        $scanRoots = self::resolveScanRoots($paths, $root);
+        if ($scanRoots === []) {
+            return;
+        }
 
         foreach ($scanRoots as $scanRoot) {
             if (is_file($scanRoot)) {
@@ -225,9 +260,7 @@ final class Builder
                 },
             );
 
-            $iterator = new RecursiveIteratorIterator($filterIterator);
-
-            foreach ($iterator as $fileInfo) {
+            foreach (new RecursiveIteratorIterator($filterIterator) as $fileInfo) {
                 if (! ($fileInfo instanceof SplFileInfo) || ! $fileInfo->isFile()) {
                     continue;
                 }
@@ -245,10 +278,13 @@ final class Builder
                 }
             }
         }
+    }
 
-        sort($matched);
+    private static function isGenericVendorExclude(string $pattern): bool
+    {
+        $norm = trim(str_replace('\\', '/', $pattern));
 
-        return $matched;
+        return $norm === 'vendor' || $norm === 'vendor/' || $norm === 'vendor/**' || $norm === 'vendor/*';
     }
 
     public static function resolveOutputPath(string $sourceFile, ?string $resolvedOutDir, string $projectRoot): string
@@ -343,7 +379,12 @@ final class Builder
             throw new InvalidArgumentException("Refusing to clean unsafe output directory '{$resolvedOutDir}': cannot target vendor/");
         }
 
-        foreach (self::resolveScanRoots(Config::getPaths(), $normRoot) as $sourceRoot) {
+        $protectedPatterns = array_values(array_unique([
+            ...Config::getPaths(),
+            ...Config::getExtensionPaths(),
+        ]));
+
+        foreach (self::resolveScanRoots($protectedPatterns, $normRoot) as $sourceRoot) {
             if ($cleanTarget === $sourceRoot || str_starts_with($sourceRoot . '/', $cleanTarget . '/')) {
                 throw new InvalidArgumentException("Refusing to clean unsafe output directory '{$resolvedOutDir}': overlaps configured source directory '{$sourceRoot}'");
             }

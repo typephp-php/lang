@@ -6,6 +6,7 @@ namespace TypePHP\Lang\Internal\Build;
 
 use InvalidArgumentException;
 use ReflectionClass;
+use TypePHP\Extension\ExtensionInterface;
 use TypePHP\Internal\Util\Config as TypePHPConfig;
 use TypePHP\Lang\Build\AfterBuildHook;
 
@@ -30,6 +31,11 @@ final class Config
     private static ?array $cached = null;
 
     /**
+     * @var list<string>
+     */
+    private static array $extensionPaths = [];
+
+    /**
      * @var array<string, mixed>|null
      */
     private static ?array $manualOverrides = null;
@@ -44,6 +50,7 @@ final class Config
     public static function reset(): void
     {
         self::$cached = null;
+        self::$extensionPaths = [];
         self::$manualOverrides = null;
         self::$lastLoadedRootConfig = null;
         self::$projectRootOverride = null;
@@ -55,6 +62,7 @@ final class Config
             ? rtrim(str_replace('\\', '/', $projectRoot), '/')
             : null;
         self::$cached = null;
+        self::$extensionPaths = [];
         self::$lastLoadedRootConfig = null;
     }
 
@@ -101,6 +109,9 @@ final class Config
         if (self::$manualOverrides !== null) {
             $resolved = self::normalize($resolved, self::$manualOverrides);
         }
+
+        $configuredExtensions = \is_array($rootConfig['extensions'] ?? null) ? $rootConfig['extensions'] : [];
+        self::$extensionPaths = self::loadExtensionLangPaths($configuredExtensions);
 
         return self::$cached = $resolved;
     }
@@ -164,6 +175,80 @@ final class Config
     public static function getAfterBuildHooks(): array
     {
         return self::get()['hooks']['after_build'];
+    }
+
+    /**
+     * Returns deduplicated `lang.paths` whitelists declared by registered `ExtensionInterface` classes.
+     *
+     * @return list<string>
+     */
+    public static function getExtensionPaths(): array
+    {
+        self::get();
+
+        return self::$extensionPaths;
+    }
+
+    /**
+     * Reads ONLY `lang.paths` from explicitly configured `ExtensionInterface` classes.
+     * Extensions cannot override `lang.exclude`, `lang.out_dir`, or `lang.hooks`.
+     *
+     * @param array<mixed, mixed> $configuredExtensions
+     *
+     * @return list<string>
+     */
+    private static function loadExtensionLangPaths(array $configuredExtensions): array
+    {
+        /** @var list<string> $paths */
+        $paths = [];
+        /** @var array<string, true> $seenClasses */
+        $seenClasses = [];
+
+        foreach ($configuredExtensions as $extensionClass) {
+            if (! \is_string($extensionClass) || $extensionClass === '' || isset($seenClasses[$extensionClass])) {
+                continue;
+            }
+            $seenClasses[$extensionClass] = true;
+
+            if (! class_exists($extensionClass) || ! is_a($extensionClass, ExtensionInterface::class, allow_string: true)) {
+                continue;
+            }
+
+            /** @var class-string<ExtensionInterface> $extensionClass */
+            $reflection = new ReflectionClass($extensionClass);
+            if (! $reflection->isInstantiable()) {
+                continue;
+            }
+
+            $constructor = $reflection->getConstructor();
+            if ($constructor !== null && $constructor->getNumberOfRequiredParameters() > 0) {
+                continue;
+            }
+
+            /** @var ExtensionInterface $instance */
+            $instance = $reflection->newInstance();
+            $extConfig = $instance->getConfig();
+            $langSection = $extConfig['lang'] ?? null;
+            if (! \is_array($langSection)) {
+                continue;
+            }
+
+            $rawPaths = $langSection['paths'] ?? null;
+            if (! \is_array($rawPaths)) {
+                continue;
+            }
+
+            foreach ($rawPaths as $item) {
+                if (\is_string($item) && trim($item) !== '') {
+                    $trimmed = trim($item);
+                    if (! \in_array($trimmed, $paths, true)) {
+                        $paths[] = $trimmed;
+                    }
+                }
+            }
+        }
+
+        return $paths;
     }
 
     /**

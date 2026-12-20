@@ -446,4 +446,86 @@ PHP);
             removeBuildDirRecursive($tmpDir);
         }
     });
+
+    test('reuses TypePHP extensions strictly for whitelisting lang.paths while ignoring exclude, out_dir, and hooks', function () {
+        $tmpDir = createTempBuildDir();
+
+        try {
+            mkdir($tmpDir . '/src', 0777, true);
+            mkdir($tmpDir . '/vendor/acme/lib/src', 0777, true);
+
+            $appFile = $tmpDir . '/src/App.tphp';
+            $extFile = $tmpDir . '/vendor/acme/lib/src/Helper.tphp';
+            $skippedExtFile = $tmpDir . '/vendor/acme/lib/src/Skipped.tphp';
+
+            file_put_contents($appFile, "<?php\nnamespace App;\nclass App {}\n");
+            file_put_contents($extFile, "<?php\nnamespace Acme\\Lib;\nclass Helper<T> {}\n");
+            file_put_contents($skippedExtFile, "<?php\nnamespace Acme\\Lib;\nclass Skipped {}\n");
+
+            $extClass = 'TestAcmeLangExt_' . bin2hex(random_bytes(4));
+            $tmpDirVar = var_export($tmpDir, true);
+            eval(<<<PHP
+final class {$extClass} implements \TypePHP\Extension\ExtensionInterface
+{
+    public function getConfig(): array
+    {
+        return [
+            'include' => [{$tmpDirVar} . '/vendor/acme/lib/src/**'],
+            'lang' => [
+                'paths' => ['vendor/acme/lib/src/**'],
+                'exclude' => ['src/**'],
+                'out_dir' => 'evil-dist',
+                'hooks' => [
+                    'after_build' => [
+                        static function (): void {
+                            throw new RuntimeException('Extension hook must never run');
+                        },
+                    ],
+                ],
+            ],
+        ];
+    }
+}
+PHP);
+
+            file_put_contents($tmpDir . '/typephp.php', <<<PHP
+<?php
+
+return [
+    'extensions' => ['{$extClass}', 'NonExistent\\Ext', stdClass::class],
+    'exclude' => ['vendor/**', 'vendor/acme/lib/src/Skipped.tphp'],
+    'lang' => [
+        'paths' => ['src/**'],
+        'out_dir' => null,
+    ],
+];
+PHP);
+
+            Config::setProjectRoot($tmpDir);
+
+            expect(Config::getExtensionPaths())->toBe(['vendor/acme/lib/src/**'])
+                ->and(Config::getOutDir())->toBeNull()
+                ->and(Config::getExclude())->toBe(['vendor/**', 'vendor/acme/lib/src/Skipped.tphp'])
+                ->and(Config::getAfterBuildHooks())->toBe([])
+            ;
+
+            expect(Builder::findSourceFiles(includeExtensions: false))->toBe([$appFile]);
+
+            $result = Builder::build();
+            expect($result['compiled'])->toBe(2)
+                ->and(is_file($tmpDir . '/src/App.php'))->toBeTrue()
+                ->and(is_file($tmpDir . '/vendor/acme/lib/src/Helper.php'))->toBeTrue()
+                ->and(is_file($tmpDir . '/vendor/acme/lib/src/Skipped.php'))->toBeFalse()
+                ->and(is_dir($tmpDir . '/evil-dist'))->toBeFalse()
+            ;
+
+            $removed = Builder::clean();
+            expect($removed)->toBe(2)
+                ->and(is_file($tmpDir . '/src/App.php'))->toBeFalse()
+                ->and(is_file($tmpDir . '/vendor/acme/lib/src/Helper.php'))->toBeFalse()
+            ;
+        } finally {
+            removeBuildDirRecursive($tmpDir);
+        }
+    });
 });
