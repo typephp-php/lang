@@ -6,45 +6,70 @@ namespace TypePHP\Lang\Internal\Build;
 
 use FilesystemIterator;
 use InvalidArgumentException;
+use PhpToken;
 use RecursiveCallbackFilterIterator;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
 use TypePHP\Internal\Util\PathMatcher;
 use TypePHP\Lang\Build\AfterBuildHook;
+use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 
 /**
  * AOT compiler converting `.tphp` source files into `.php` files with incremental mtime checks,
- * artifact cleanup, and `hooks.after_build` execution.
+ * generated-artifact marking, orphan cleanup, opt-in handwritten `.php` mirroring, and
+ * `hooks.after_build` execution.
  *
  * @internal
  */
 final class Builder
 {
+    public const GENERATED_MARKER = '/* @tphp-generated */';
+
     /**
-     * Compiles all configured `.tphp` files to `.php` and runs `hooks.after_build`.
+     * Compiles all configured `.tphp` files to `.php`, optionally mirrors handwritten `.php`
+     * files when `copy_php` is enabled on an isolated `out_dir`, prunes orphaned generated
+     * artifacts inside `out_dir`, and runs `hooks.after_build`.
      *
      * @return array{
      *     total: int,
      *     compiled: int,
      *     skipped: int,
+     *     copied: int,
+     *     pruned: int,
      *     emitted_files: list<string>,
+     *     copied_files: list<string>,
+     *     overwritten_unmarked: list<string>,
      *     out_dir: ?string
      * }
      */
-    public static function build(?string $outDirOverride = null, bool $force = false): array
-    {
+    public static function build(
+        ?string $outDirOverride = null,
+        bool $force = false,
+        ?bool $copyPhpOverride = null,
+    ): array {
         $projectRoot = Config::getProjectRoot();
         $effectiveOutDir = $outDirOverride ?? Config::getOutDir();
         $resolvedOutDir = self::resolveOutDir($effectiveOutDir, $projectRoot);
+        $effectiveCopyPhp = $copyPhpOverride ?? Config::shouldCopyPhp();
 
         $sourceFiles = self::findSourceFiles($projectRoot, $resolvedOutDir);
         $total = \count($sourceFiles);
         $compiled = 0;
         $skipped = 0;
+        $copied = 0;
+        $pruned = 0;
         /** @var list<string> $emittedFiles */
         $emittedFiles = [];
+        /** @var list<string> $copiedFiles */
+        $copiedFiles = [];
+        /** @var list<string> $overwrittenUnmarked */
+        $overwrittenUnmarked = [];
+        /** @var array<string, true> $compiledTargets */
+        $compiledTargets = [];
+        /** @var array<string, true> $expectedTargets */
+        $expectedTargets = [];
 
         foreach ($sourceFiles as $sourceFile) {
             $targetPhp = self::resolveOutputPath($sourceFile, $resolvedOutDir, $projectRoot);
@@ -58,6 +83,9 @@ final class Builder
                 if ($srcMtime !== false && $outMtime !== false && $outMtime >= $srcMtime) {
                     $skipped++;
                     $emittedFiles[] = $targetPhp;
+                    $canonicalTarget = self::canonicalizePath($targetPhp);
+                    $compiledTargets[$canonicalTarget] = true;
+                    $expectedTargets[$canonicalTarget] = true;
 
                     continue;
                 }
@@ -68,7 +96,11 @@ final class Builder
                 continue;
             }
 
-            $transpiled = Transpiler::transpile($source, $sourceFile);
+            if ($resolvedOutDir === null && is_file($targetPhp) && ! self::hasGeneratedMarker($targetPhp)) {
+                $overwrittenUnmarked[] = $targetPhp;
+            }
+
+            $transpiled = self::stampGeneratedMarker(Transpiler::transpile($source, $sourceFile));
             $targetDir = \dirname($targetPhp);
             if (! is_dir($targetDir)) {
                 @mkdir($targetDir, 0775, true);
@@ -77,6 +109,49 @@ final class Builder
             file_put_contents($targetPhp, $transpiled);
             $compiled++;
             $emittedFiles[] = $targetPhp;
+            $canonicalTarget = self::canonicalizePath($targetPhp);
+            $compiledTargets[$canonicalTarget] = true;
+            $expectedTargets[$canonicalTarget] = true;
+        }
+
+        if ($resolvedOutDir !== null && $effectiveCopyPhp) {
+            foreach (self::findPhpFiles($projectRoot, $resolvedOutDir, includeExtensions: false) as $phpFile) {
+                $targetPhp = self::resolveOutputPath($phpFile, $resolvedOutDir, $projectRoot);
+                $canonicalCandidate = self::canonicalizePath($targetPhp);
+
+                if (isset($compiledTargets[$canonicalCandidate])) {
+                    continue;
+                }
+
+                if (! $force && is_file($targetPhp)) {
+                    clearstatcache(true, $phpFile);
+                    clearstatcache(true, $targetPhp);
+                    $srcMtime = @filemtime($phpFile);
+                    $outMtime = @filemtime($targetPhp);
+
+                    if ($srcMtime !== false && $outMtime !== false && $outMtime >= $srcMtime) {
+                        $copiedFiles[] = $targetPhp;
+                        $expectedTargets[$canonicalCandidate] = true;
+
+                        continue;
+                    }
+                }
+
+                $targetDir = \dirname($targetPhp);
+                if (! is_dir($targetDir)) {
+                    @mkdir($targetDir, 0775, true);
+                }
+
+                if (@copy($phpFile, $targetPhp)) {
+                    $copied++;
+                    $copiedFiles[] = $targetPhp;
+                    $expectedTargets[self::canonicalizePath($targetPhp)] = true;
+                }
+            }
+        }
+
+        if ($resolvedOutDir !== null && is_dir($resolvedOutDir) && self::isSafeCleanDir($resolvedOutDir, $projectRoot)) {
+            $pruned = self::pruneOrphanGeneratedFiles($resolvedOutDir, $expectedTargets);
         }
 
         foreach (Config::getAfterBuildHooks() as $hook) {
@@ -94,13 +169,18 @@ final class Builder
             'total' => $total,
             'compiled' => $compiled,
             'skipped' => $skipped,
+            'copied' => $copied,
+            'pruned' => $pruned,
             'emitted_files' => $emittedFiles,
+            'copied_files' => $copiedFiles,
+            'overwritten_unmarked' => $overwrittenUnmarked,
             'out_dir' => $resolvedOutDir,
         ];
     }
 
     /**
-     * Removes generated `.php` artifacts without touching handwritten `.php` files.
+     * Removes generated `.php` artifacts (including orphaned `@tphp-generated` files whose
+     * `.tphp` source was renamed or deleted) without touching handwritten `.php` files.
      *
      * @throws InvalidArgumentException If isolated `$outDirOverride` / `out_dir` points at an unsafe directory
      */
@@ -132,25 +212,119 @@ final class Builder
                     if (@unlink($item->getPathname())) {
                         $removed++;
                     }
-                } elseif ($item->isDir()) {
+                } elseif ($item->isDir() && ! $item->isLink() && self::isDirectoryEmpty($item->getPathname())) {
                     @rmdir($item->getPathname());
                 }
             }
 
-            @rmdir($resolvedOutDir);
+            if (self::isDirectoryEmpty($resolvedOutDir)) {
+                @rmdir($resolvedOutDir);
+            }
 
             return $removed;
         }
 
+        /** @var array<string, true> $removedPaths */
+        $removedPaths = [];
+
         $sourceFiles = self::findSourceFiles($projectRoot, null);
         foreach ($sourceFiles as $sourceFile) {
             $targetPhp = self::resolveOutputPath($sourceFile, null, $projectRoot);
+            $canonicalTarget = self::canonicalizePath($targetPhp);
             if (is_file($targetPhp) && @unlink($targetPhp)) {
                 $removed++;
+                $removedPaths[$canonicalTarget] = true;
+            }
+        }
+
+        foreach (self::findPhpFiles($projectRoot, null, includeExtensions: true) as $phpFile) {
+            $canonicalPhp = self::canonicalizePath($phpFile);
+            if (isset($removedPaths[$canonicalPhp])) {
+                continue;
+            }
+            if (self::hasGeneratedMarker($phpFile) && @unlink($phpFile)) {
+                $removed++;
+                $removedPaths[$canonicalPhp] = true;
             }
         }
 
         return $removed;
+    }
+
+    /**
+     * Stamps pure-PHP AOT output with an inline `/* @tphp-generated *\/` marker immediately
+     * after the opening `declare(strict_types=1);` statement with zero line-number drift.
+     * Leaves mixed-HTML templates, short echo tags, and already-marked files untouched.
+     */
+    public static function stampGeneratedMarker(string $php): string
+    {
+        if ($php === '') {
+            return '';
+        }
+
+        $semiEnd = self::findStrictDeclareSemicolonEnd($php);
+        if ($semiEnd === null) {
+            return $php;
+        }
+
+        $after = substr($php, $semiEnd);
+        if (str_starts_with(ltrim($after, " \t"), self::GENERATED_MARKER)) {
+            return $php;
+        }
+
+        $nextChar = $after !== '' ? $after[0] : '';
+        $needsTrailingSpace = $nextChar !== ''
+            && $nextChar !== ' '
+            && $nextChar !== "\t"
+            && $nextChar !== "\n"
+            && $nextChar !== "\r";
+
+        $insertion = ' ' . self::GENERATED_MARKER . ($needsTrailingSpace ? ' ' : '');
+
+        return substr($php, 0, $semiEnd) . $insertion . $after;
+    }
+
+    /**
+     * Returns `true` when `$filePath` is a `.php` file stamped with `/* @tphp-generated *\/`
+     * immediately after its opening `declare(strict_types=1);` statement.
+     */
+    public static function hasGeneratedMarker(string $filePath): bool
+    {
+        if (! is_file($filePath)) {
+            return false;
+        }
+
+        $head = @file_get_contents($filePath, false, null, 0, 8192);
+        if ($head === false || ! str_contains($head, self::GENERATED_MARKER)) {
+            return false;
+        }
+
+        $full = @file_get_contents($filePath);
+        if ($full === false) {
+            return false;
+        }
+
+        return self::hasGeneratedMarkerFromSource($full);
+    }
+
+    /**
+     * Checks in-memory PHP source for the `/* @tphp-generated *\/` marker directly following
+     * the opening `declare(strict_types=1);` statement (never matching strings or prose).
+     */
+    public static function hasGeneratedMarkerFromSource(string $php): bool
+    {
+        if (! str_contains($php, self::GENERATED_MARKER)) {
+            return false;
+        }
+
+        $semiEnd = self::findStrictDeclareSemicolonEnd($php);
+        if ($semiEnd === null) {
+            return false;
+        }
+
+        $trimmed = ltrim(substr($php, $semiEnd), " \t");
+
+        return str_starts_with($trimmed, self::GENERATED_MARKER);
     }
 
     /**
@@ -164,6 +338,32 @@ final class Builder
         ?string $resolvedOutDir = null,
         bool $includeExtensions = true,
     ): array {
+        return self::findFilesByExtension('tphp', $projectRoot, $resolvedOutDir, $includeExtensions);
+    }
+
+    /**
+     * Discovers all `.php` files matching configured `paths` (and optionally registered
+     * extension `lang.paths`) while honoring `exclude` globs.
+     *
+     * @return list<string>
+     */
+    public static function findPhpFiles(
+        ?string $projectRoot = null,
+        ?string $resolvedOutDir = null,
+        bool $includeExtensions = false,
+    ): array {
+        return self::findFilesByExtension('php', $projectRoot, $resolvedOutDir, $includeExtensions);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function findFilesByExtension(
+        string $extension,
+        ?string $projectRoot,
+        ?string $resolvedOutDir,
+        bool $includeExtensions,
+    ): array {
         $root = $projectRoot ?? Config::getProjectRoot();
         $paths = Config::getPaths();
         $excludes = Config::getExclude();
@@ -174,7 +374,7 @@ final class Builder
         /** @var list<string> $matched */
         $matched = [];
 
-        self::scanSourceGroup($paths, $excludes, $root, $canonicalOutDir, $seen, $matched);
+        self::scanSourceGroup($paths, $excludes, $root, $canonicalOutDir, $seen, $matched, $extension);
 
         if ($includeExtensions) {
             $extensionPaths = Config::getExtensionPaths();
@@ -183,7 +383,7 @@ final class Builder
                     $excludes,
                     static fn (string $pattern): bool => ! self::isGenericVendorExclude($pattern),
                 ));
-                self::scanSourceGroup($extensionPaths, $extensionExcludes, $root, $canonicalOutDir, $seen, $matched);
+                self::scanSourceGroup($extensionPaths, $extensionExcludes, $root, $canonicalOutDir, $seen, $matched, $extension);
             }
         }
 
@@ -205,6 +405,7 @@ final class Builder
         ?string $canonicalOutDir,
         array &$seen,
         array &$matched,
+        string $extension = 'tphp',
     ): void {
         $scanRoots = self::resolveScanRoots($paths, $root);
         if ($scanRoots === []) {
@@ -213,7 +414,7 @@ final class Builder
 
         foreach ($scanRoots as $scanRoot) {
             if (is_file($scanRoot)) {
-                if (strtolower(pathinfo($scanRoot, PATHINFO_EXTENSION)) !== 'tphp') {
+                if (strtolower(pathinfo($scanRoot, PATHINFO_EXTENSION)) !== $extension) {
                     continue;
                 }
                 $normFile = self::canonicalizePath($scanRoot);
@@ -232,13 +433,13 @@ final class Builder
             $dirIterator = new RecursiveDirectoryIterator($scanRoot, FilesystemIterator::SKIP_DOTS);
             $filterIterator = new RecursiveCallbackFilterIterator(
                 $dirIterator,
-                static function (mixed $current) use ($excludes, $root, $canonicalOutDir): bool {
+                static function (mixed $current) use ($excludes, $root, $canonicalOutDir, $extension): bool {
                     if (! ($current instanceof SplFileInfo)) {
                         return false;
                     }
 
                     if (! $current->isDir()) {
-                        return strtolower($current->getExtension()) === 'tphp';
+                        return strtolower($current->getExtension()) === $extension;
                     }
 
                     if ($current->getFilename() === '.git') {
@@ -290,9 +491,14 @@ final class Builder
     public static function resolveOutputPath(string $sourceFile, ?string $resolvedOutDir, string $projectRoot): string
     {
         $normSource = str_replace('\\', '/', $sourceFile);
-        $withoutExt = str_ends_with(strtolower($normSource), '.tphp')
-            ? substr($normSource, 0, -5)
-            : $normSource;
+        $lowerSource = strtolower($normSource);
+        if (str_ends_with($lowerSource, '.tphp')) {
+            $withoutExt = substr($normSource, 0, -5);
+        } elseif (str_ends_with($lowerSource, '.php')) {
+            $withoutExt = substr($normSource, 0, -4);
+        } else {
+            $withoutExt = $normSource;
+        }
 
         if ($resolvedOutDir === null) {
             return $withoutExt . '.php';
@@ -311,6 +517,177 @@ final class Builder
         }
 
         return rtrim($resolvedOutDir, '/') . '/' . $rel . '.php';
+    }
+
+    /**
+     * Deletes orphaned `/* @tphp-generated *\/` `.php` files inside `$resolvedOutDir`
+     * that are no longer part of `$expectedTargets`, then removes empty subdirectories
+     * while leaving `$resolvedOutDir` itself intact.
+     *
+     * @param array<string, true> $expectedTargets Canonicalized target file paths
+     */
+    private static function pruneOrphanGeneratedFiles(string $resolvedOutDir, array $expectedTargets): int
+    {
+        $pruned = 0;
+
+        $iterator = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($resolvedOutDir, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST,
+        );
+
+        foreach ($iterator as $item) {
+            if (! ($item instanceof SplFileInfo)) {
+                continue;
+            }
+
+            if ($item->isDir() && ! $item->isLink()) {
+                if (self::isDirectoryEmpty($item->getPathname())) {
+                    @rmdir($item->getPathname());
+                }
+
+                continue;
+            }
+
+            if (! $item->isFile() || strtolower($item->getExtension()) !== 'php') {
+                continue;
+            }
+
+            $real = $item->getRealPath();
+            $canonical = self::canonicalizePath($real !== false ? $real : $item->getPathname());
+
+            if (isset($expectedTargets[$canonical])) {
+                continue;
+            }
+
+            if (self::hasGeneratedMarker($canonical) && @unlink($item->getPathname())) {
+                $pruned++;
+            }
+        }
+
+        return $pruned;
+    }
+
+    private static function isDirectoryEmpty(string $dir): bool
+    {
+        $iterator = new FilesystemIterator($dir, FilesystemIterator::SKIP_DOTS);
+
+        return ! $iterator->valid();
+    }
+
+    /**
+     * Returns the byte offset immediately after the semicolon of the leading
+     * `declare(strict_types=1);` statement (allowing a leading single-line CLI shebang),
+     * or `null` for mixed-HTML templates, short echo tags, or files without `strict_types=1`.
+     */
+    private static function findStrictDeclareSemicolonEnd(string $php): ?int
+    {
+        /** @var list<PhpToken> $tokens */
+        $tokens = PhpToken::tokenize($php);
+        $count = \count($tokens);
+        $i = 0;
+
+        if ($count === 0) {
+            return null;
+        }
+
+        if ($tokens[0]->id === \T_INLINE_HTML) {
+            if (! self::isCliShebang($tokens[0]->text)) {
+                return null;
+            }
+            $i = 1;
+        }
+
+        while ($i < $count && $tokens[$i]->id === \T_WHITESPACE) {
+            $i++;
+        }
+
+        if ($i >= $count || $tokens[$i]->id !== \T_OPEN_TAG) {
+            return null;
+        }
+        $i++;
+
+        while ($i < $count) {
+            while ($i < $count && TokenStream::isTrivia($tokens[$i])) {
+                $i++;
+            }
+
+            if ($i >= $count || $tokens[$i]->id !== \T_DECLARE) {
+                return null;
+            }
+            $i++;
+
+            while ($i < $count && TokenStream::isTrivia($tokens[$i])) {
+                $i++;
+            }
+
+            if ($i >= $count || $tokens[$i]->text !== '(') {
+                return null;
+            }
+            $i++;
+
+            $depth = 1;
+            $hasStrictOne = false;
+            $sawStrict = false;
+            $sawEq = false;
+
+            while ($i < $count) {
+                $tok = $tokens[$i];
+                if ($tok->text === '(') {
+                    $depth++;
+                } elseif ($tok->text === ')') {
+                    $depth--;
+                    if ($depth === 0) {
+                        $i++;
+
+                        break;
+                    }
+                } elseif ($depth === 1 && ! TokenStream::isTrivia($tok)) {
+                    if ($tok->text === ',') {
+                        $sawStrict = false;
+                        $sawEq = false;
+                    } elseif (! $sawStrict && strtolower($tok->text) === 'strict_types') {
+                        $sawStrict = true;
+                    } elseif ($sawStrict && ! $sawEq && $tok->text === '=') {
+                        $sawEq = true;
+                    } elseif ($sawStrict && $sawEq) {
+                        if ($tok->text === '1') {
+                            $hasStrictOne = true;
+                        }
+                        $sawStrict = false;
+                        $sawEq = false;
+                    }
+                }
+                $i++;
+            }
+
+            while ($i < $count && TokenStream::isTrivia($tokens[$i])) {
+                $i++;
+            }
+
+            if ($i >= $count || $tokens[$i]->text !== ';') {
+                return null;
+            }
+
+            $semiEnd = $tokens[$i]->pos + 1;
+            $i++;
+
+            if ($hasStrictOne) {
+                return $semiEnd;
+            }
+        }
+
+        return null;
+    }
+
+    private static function isCliShebang(string $html): bool
+    {
+        if (! str_starts_with($html, '#!')) {
+            return false;
+        }
+
+        $trimmed = rtrim($html, "\r\n");
+
+        return ! str_contains($trimmed, "\n") && ! str_contains($trimmed, "\r");
     }
 
     /**
@@ -392,28 +769,42 @@ final class Builder
         return array_values(array_unique($scanRoots));
     }
 
+    private static function isSafeCleanDir(string $resolvedOutDir, string $projectRoot): bool
+    {
+        return self::unsafeCleanReason($resolvedOutDir, $projectRoot) === null;
+    }
+
     /**
-     * Prevents isolated `clean()` from deleting handwritten `.php` files inside the filesystem root,
-     * project root, any parent directory of the project root, `vendor/`, or a configured source root.
+     * Prevents isolated `clean()` (and build orphan pruning) from deleting handwritten `.php` files
+     * inside the filesystem root, project root, any parent directory of the project root, `vendor/`,
+     * or a configured source root.
      *
      * @throws InvalidArgumentException
      */
     private static function assertSafeCleanDir(string $resolvedOutDir, string $projectRoot): void
     {
+        $reason = self::unsafeCleanReason($resolvedOutDir, $projectRoot);
+        if ($reason !== null) {
+            throw new InvalidArgumentException($reason);
+        }
+    }
+
+    private static function unsafeCleanReason(string $resolvedOutDir, string $projectRoot): ?string
+    {
         $cleanTarget = self::canonicalizePath($resolvedOutDir);
         $normRoot = self::canonicalizePath($projectRoot);
 
         if (self::isFilesystemRoot($cleanTarget)) {
-            throw new InvalidArgumentException("Refusing to clean unsafe output directory '{$resolvedOutDir}': cannot target filesystem root");
+            return "Refusing to clean unsafe output directory '{$resolvedOutDir}': cannot target filesystem root";
         }
 
         if ($cleanTarget === $normRoot || str_starts_with($normRoot . '/', $cleanTarget . '/')) {
-            throw new InvalidArgumentException("Refusing to clean unsafe output directory '{$resolvedOutDir}': cannot target project root or a parent directory");
+            return "Refusing to clean unsafe output directory '{$resolvedOutDir}': cannot target project root or a parent directory";
         }
 
         $vendorDir = $normRoot . '/vendor';
         if ($cleanTarget === $vendorDir || str_starts_with($cleanTarget . '/', $vendorDir . '/')) {
-            throw new InvalidArgumentException("Refusing to clean unsafe output directory '{$resolvedOutDir}': cannot target vendor/");
+            return "Refusing to clean unsafe output directory '{$resolvedOutDir}': cannot target vendor/";
         }
 
         $protectedPatterns = array_values(array_unique([
@@ -423,9 +814,11 @@ final class Builder
 
         foreach (self::resolveScanRoots($protectedPatterns, $normRoot) as $sourceRoot) {
             if ($cleanTarget === $sourceRoot || str_starts_with($sourceRoot . '/', $cleanTarget . '/')) {
-                throw new InvalidArgumentException("Refusing to clean unsafe output directory '{$resolvedOutDir}': overlaps configured source directory '{$sourceRoot}'");
+                return "Refusing to clean unsafe output directory '{$resolvedOutDir}': overlaps configured source directory '{$sourceRoot}'";
             }
         }
+
+        return null;
     }
 
     private static function resolveOutDir(?string $outDir, string $projectRoot): ?string

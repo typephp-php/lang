@@ -11,13 +11,18 @@ use TypePHP\Internal\Util\Config as TypePHPConfig;
 use TypePHP\Lang\Build\AfterBuildHook;
 
 /**
- * Loads and manages the `'lang'` section of `typephp.php` (`paths`, `exclude`, `out_dir`, `hooks.after_build`).
+ * Loads and manages the `'lang'` section of `typephp.php`
+ * (`paths`, `exclude`, `out_dir`, `emit_autoload`, `copy_php`, `files`, `rewrite_requires`, `hooks.after_build`).
  *
  * @phpstan-type AfterBuildHookEntry callable(list<string>, ?string): void|AfterBuildHook|class-string<AfterBuildHook>
  * @phpstan-type BuildConfig array{
  *     paths: list<string>,
  *     exclude: list<string>,
  *     out_dir: ?string,
+ *     emit_autoload: bool,
+ *     copy_php: bool,
+ *     files: list<string>,
+ *     rewrite_requires: bool,
  *     hooks: array{after_build: list<AfterBuildHookEntry>}
  * }
  *
@@ -169,6 +174,29 @@ final class Config
         return self::get()['out_dir'];
     }
 
+    public static function shouldEmitAutoload(): bool
+    {
+        return self::get()['emit_autoload'];
+    }
+
+    public static function shouldCopyPhp(): bool
+    {
+        return self::get()['copy_php'];
+    }
+
+    /**
+     * @return list<string>
+     */
+    public static function getFiles(): array
+    {
+        return self::get()['files'];
+    }
+
+    public static function shouldRewriteRequires(): bool
+    {
+        return self::get()['rewrite_requires'];
+    }
+
     /**
      * @return list<AfterBuildHookEntry>
      */
@@ -191,7 +219,8 @@ final class Config
 
     /**
      * Reads ONLY `lang.paths` from explicitly configured `ExtensionInterface` classes.
-     * Extensions cannot override `lang.exclude`, `lang.out_dir`, or `lang.hooks`.
+     * Extensions cannot override `lang.exclude`, `lang.out_dir`, `lang.emit_autoload`,
+     * `lang.copy_php`, `lang.files`, `lang.rewrite_requires`, or `lang.hooks`.
      *
      * @param array<mixed, mixed> $configuredExtensions
      *
@@ -260,6 +289,10 @@ final class Config
             'paths' => ['src/**'],
             'exclude' => ['vendor/**'],
             'out_dir' => null,
+            'emit_autoload' => true,
+            'copy_php' => false,
+            'files' => [],
+            'rewrite_requires' => true,
             'hooks' => [
                 'after_build' => [],
             ],
@@ -300,6 +333,34 @@ final class Config
             $outDir = (\is_string($rawOut) && trim($rawOut) !== '') ? trim($rawOut) : null;
         }
 
+        $emitAutoload = $base['emit_autoload'];
+        if (\array_key_exists('emit_autoload', $overrides) && \is_bool($overrides['emit_autoload'])) {
+            $emitAutoload = $overrides['emit_autoload'];
+        }
+
+        $copyPhp = $base['copy_php'];
+        if (\array_key_exists('copy_php', $overrides) && \is_bool($overrides['copy_php'])) {
+            $copyPhp = $overrides['copy_php'];
+        }
+
+        $rewriteRequires = $base['rewrite_requires'];
+        if (\array_key_exists('rewrite_requires', $overrides) && \is_bool($overrides['rewrite_requires'])) {
+            $rewriteRequires = $overrides['rewrite_requires'];
+        }
+
+        $files = $base['files'];
+        if (\array_key_exists('files', $overrides) && \is_array($overrides['files'])) {
+            $files = [];
+            foreach ($overrides['files'] as $item) {
+                if (\is_string($item) && trim($item) !== '') {
+                    $normalizedFile = str_replace('\\', '/', trim($item));
+                    if (! \in_array($normalizedFile, $files, true)) {
+                        $files[] = $normalizedFile;
+                    }
+                }
+            }
+        }
+
         $afterBuild = $base['hooks']['after_build'];
         if (isset($overrides['hooks']) && \is_array($overrides['hooks'])) {
             $rawAfter = $overrides['hooks']['after_build'] ?? null;
@@ -329,6 +390,10 @@ final class Config
             'paths' => $paths,
             'exclude' => $exclude,
             'out_dir' => $outDir,
+            'emit_autoload' => $emitAutoload,
+            'copy_php' => $copyPhp,
+            'files' => $files,
+            'rewrite_requires' => $rewriteRequires,
             'hooks' => [
                 'after_build' => $afterBuild,
             ],

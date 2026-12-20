@@ -241,6 +241,10 @@ final class Lang
      *     paths: list<string>,
      *     exclude: list<string>,
      *     out_dir: ?string,
+     *     emit_autoload: bool,
+     *     copy_php: bool,
+     *     files: list<string>,
+     *     rewrite_requires: bool,
      *     hooks: array{after_build: list<callable(list<string>, ?string): void|AfterBuildHook|class-string<AfterBuildHook>>}
      * }
      */
