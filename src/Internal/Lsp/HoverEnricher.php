@@ -4,12 +4,9 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Internal\Lsp;
 
-use Composer\Autoload\ClassLoader;
 use PhpToken;
 use ReflectionClass;
 use ReflectionFunction;
-use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
-use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
@@ -95,13 +92,6 @@ use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
  *     params: list<ParamDecl>,
  *     returnType: ?string
  * }
- * @phpstan-type ComposerIndex array{
- *     mtimeKey: string,
- *     psr4: array<string, list<string>>,
- *     fallback: list<string>,
- *     classmap: list<string>,
- *     files: list<string>
- * }
  *
  * @internal
  */
@@ -114,14 +104,9 @@ final class HoverEnricher
         \T_ENUM => 'enum',
     ];
 
-    /**
-     * @var array<string, ComposerIndex>
-     */
-    private static array $composerIndexCache = [];
-
     public static function reset(): void
     {
-        self::$composerIndexCache = [];
+        ComposerProjectIndex::reset();
     }
 
     /**
@@ -1852,7 +1837,7 @@ final class HoverEnricher
             }
         }
 
-        $file = self::locateClassFile($clean, $projectRoot);
+        $file = ComposerProjectIndex::locateClassFile($clean, $projectRoot);
         if ($file !== null) {
             $norm = UriMapper::normalizePath($file);
             if ($norm === UriMapper::normalizePath($currentFilePath) && $currentSource !== '') {
@@ -1913,8 +1898,7 @@ final class HoverEnricher
         }
 
         if ($projectRoot !== null) {
-            $composer = self::getComposerIndex($projectRoot);
-            foreach ($composer['files'] as $file) {
+            foreach (ComposerProjectIndex::listAutoloadFiles($projectRoot) as $file) {
                 $norm = UriMapper::normalizePath($file);
                 if ($norm === UriMapper::normalizePath($currentFilePath)) {
                     continue;
@@ -2977,235 +2961,6 @@ final class HoverEnricher
         $slice = self::collapseWhitespace($stream->slice($startOffset, $endOffset));
 
         return $slice !== '' ? $slice : null;
-    }
-
-    private static function locateClassFile(string $fqcn, ?string $projectRoot): ?string
-    {
-        if ($projectRoot !== null) {
-            $composer = self::getComposerIndex($projectRoot);
-            $relative = str_replace('\\', '/', $fqcn);
-
-            foreach ($composer['psr4'] as $prefix => $dirs) {
-                if (! str_starts_with($fqcn, $prefix)) {
-                    continue;
-                }
-                $relSub = str_replace('\\', '/', substr($fqcn, \strlen($prefix)));
-                foreach ($dirs as $dir) {
-                    $base = $dir . '/' . $relSub;
-                    if (is_file($base . '.tphp')) {
-                        return $base . '.tphp';
-                    }
-                    if (is_file($base . '.php')) {
-                        return $base . '.php';
-                    }
-                }
-            }
-
-            foreach ($composer['fallback'] as $dir) {
-                $base = $dir . '/' . $relative;
-                if (is_file($base . '.tphp')) {
-                    return $base . '.tphp';
-                }
-                if (is_file($base . '.php')) {
-                    return $base . '.php';
-                }
-            }
-
-            $lowerFqcn = strtolower($fqcn);
-            foreach ($composer['classmap'] as $scanTarget) {
-                $tphpMap = ClassMapScanner::scanPath($scanTarget);
-                if (isset($tphpMap[$lowerFqcn])) {
-                    return $tphpMap[$lowerFqcn];
-                }
-            }
-        }
-
-        $tphpFile = TphpAutoloader::findFile($fqcn);
-        if ($tphpFile !== null && is_file($tphpFile)) {
-            return $tphpFile;
-        }
-
-        foreach (spl_autoload_functions() as $autoloader) {
-            if (\is_array($autoloader) && $autoloader[0] instanceof ClassLoader) {
-                $phpFile = $autoloader[0]->findFile($fqcn);
-                if (\is_string($phpFile) && $phpFile !== '' && is_file($phpFile)) {
-                    return $phpFile;
-                }
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Indexes PSR-4, classmap, and files autoload entries from both `$projectRoot/composer.json`
-     * and `$projectRoot/vendor/composer/installed.json` (pure JSON, mtime-cached).
-     *
-     * @return ComposerIndex
-     */
-    private static function getComposerIndex(string $projectRoot): array
-    {
-        $composerFile = $projectRoot . '/composer.json';
-        $installedFile = $projectRoot . '/vendor/composer/installed.json';
-
-        clearstatcache(true, $composerFile);
-        clearstatcache(true, $installedFile);
-        $cMtime = is_file($composerFile) ? (@filemtime($composerFile) ?: 0) : -1;
-        $iMtime = is_file($installedFile) ? (@filemtime($installedFile) ?: 0) : -1;
-        $mtimeKey = $cMtime . ':' . $iMtime;
-
-        if (isset(self::$composerIndexCache[$projectRoot]) && self::$composerIndexCache[$projectRoot]['mtimeKey'] === $mtimeKey) {
-            return self::$composerIndexCache[$projectRoot];
-        }
-
-        /** @var array<string, list<string>> $psr4 */
-        $psr4 = [];
-        /** @var list<string> $fallback */
-        $fallback = [];
-        /** @var list<string> $classmap */
-        $classmap = [];
-        /** @var list<string> $files */
-        $files = [];
-
-        if (is_file($composerFile)) {
-            $raw = @file_get_contents($composerFile);
-            $decoded = \is_string($raw) ? json_decode($raw, true) : null;
-            if (\is_array($decoded)) {
-                foreach (['autoload', 'autoload-dev'] as $section) {
-                    $sectionData = $decoded[$section] ?? null;
-                    if (\is_array($sectionData)) {
-                        self::mergeAutoloadSection($projectRoot, $sectionData, $psr4, $fallback, $classmap, $files);
-                    }
-                }
-            }
-        }
-
-        if (is_file($installedFile)) {
-            $raw = @file_get_contents($installedFile);
-            $decoded = \is_string($raw) ? json_decode($raw, true) : null;
-            $packages = null;
-            if (\is_array($decoded)) {
-                $packages = \is_array($decoded['packages'] ?? null) ? $decoded['packages'] : $decoded;
-            }
-            if (\is_array($packages)) {
-                $vendorComposerDir = $projectRoot . '/vendor/composer';
-                foreach ($packages as $pkg) {
-                    if (! \is_array($pkg)) {
-                        continue;
-                    }
-                    $autoload = $pkg['autoload'] ?? null;
-                    if (! \is_array($autoload)) {
-                        continue;
-                    }
-                    $pkgDir = null;
-                    if (\is_string($pkg['install-path'] ?? null) && trim($pkg['install-path']) !== '') {
-                        $candidate = $vendorComposerDir . '/' . str_replace('\\', '/', trim($pkg['install-path']));
-                        $realPkg = realpath($candidate);
-                        $pkgDir = UriMapper::normalizePath($realPkg !== false ? $realPkg : $candidate);
-                    } elseif (\is_string($pkg['name'] ?? null) && trim($pkg['name']) !== '') {
-                        $pkgDir = $projectRoot . '/vendor/' . trim($pkg['name']);
-                    }
-
-                    if ($pkgDir !== null && is_dir($pkgDir)) {
-                        self::mergeAutoloadSection($pkgDir, $autoload, $psr4, $fallback, $classmap, $files);
-                    }
-                }
-            }
-        }
-
-        uksort($psr4, static fn (string $a, string $b): int => \strlen($b) <=> \strlen($a));
-
-        return self::$composerIndexCache[$projectRoot] = [
-            'mtimeKey' => $mtimeKey,
-            'psr4' => $psr4,
-            'fallback' => $fallback,
-            'classmap' => $classmap,
-            'files' => $files,
-        ];
-    }
-
-    /**
-     * @param array<mixed, mixed> $section
-     * @param array<string, list<string>> $psr4
-     * @param list<string> $fallback
-     * @param list<string> $classmap
-     * @param list<string> $files
-     */
-    private static function mergeAutoloadSection(
-        string $baseDir,
-        array $section,
-        array &$psr4,
-        array &$fallback,
-        array &$classmap,
-        array &$files,
-    ): void {
-        $rawPsr4 = $section['psr-4'] ?? null;
-        if (\is_array($rawPsr4)) {
-            foreach ($rawPsr4 as $prefix => $paths) {
-                if (! \is_string($prefix)) {
-                    continue;
-                }
-                $pathList = \is_array($paths) ? $paths : [$paths];
-                foreach ($pathList as $p) {
-                    if (! \is_string($p) || trim($p) === '') {
-                        continue;
-                    }
-                    $absDir = self::joinPath($baseDir, $p);
-                    $trimmedPrefix = trim($prefix, '\\');
-                    if ($trimmedPrefix === '') {
-                        if (! \in_array($absDir, $fallback, true)) {
-                            $fallback[] = $absDir;
-                        }
-                    } else {
-                        $normPrefix = $trimmedPrefix . '\\';
-                        $existing = $psr4[$normPrefix] ?? [];
-                        if (! \in_array($absDir, $existing, true)) {
-                            $existing[] = $absDir;
-                            $psr4[$normPrefix] = $existing;
-                        }
-                    }
-                }
-            }
-        }
-
-        $rawClassmap = $section['classmap'] ?? null;
-        if (\is_array($rawClassmap)) {
-            foreach ($rawClassmap as $entry) {
-                if (\is_string($entry) && trim($entry) !== '') {
-                    $abs = self::joinPath($baseDir, $entry);
-                    if (! \in_array($abs, $classmap, true)) {
-                        $classmap[] = $abs;
-                    }
-                }
-            }
-        }
-
-        $rawFiles = $section['files'] ?? null;
-        if (\is_array($rawFiles)) {
-            foreach ($rawFiles as $entry) {
-                if (\is_string($entry) && trim($entry) !== '') {
-                    $abs = self::joinPath($baseDir, $entry);
-                    if (is_file($abs) && ! \in_array($abs, $files, true)) {
-                        $files[] = $abs;
-                    }
-                }
-            }
-        }
-    }
-
-    private static function joinPath(string $baseDir, string $entry): string
-    {
-        $normEntry = rtrim(str_replace('\\', '/', trim($entry)), '/');
-        $isAbs = str_starts_with($normEntry, '/')
-            || (\strlen($normEntry) >= 3 && ctype_alpha($normEntry[0]) && $normEntry[1] === ':' && $normEntry[2] === '/');
-
-        if ($isAbs) {
-            return $normEntry;
-        }
-
-        $rel = ltrim($normEntry, '/');
-
-        return $rel === '' ? $baseDir : ($baseDir . '/' . $rel);
     }
 
     private static function collapseWhitespace(string $text): string

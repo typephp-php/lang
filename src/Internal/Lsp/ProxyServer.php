@@ -609,6 +609,8 @@ final class ProxyServer
 
         $this->workspace->syncTopLevelComposerEntries();
         GenericArityChecker::reset();
+        ComposerProjectIndex::reset();
+        CompletionEnricher::reset();
         HoverEnricher::reset();
 
         if ($vendorMetadataChanged && ! $hasLockChange) {
@@ -1663,6 +1665,27 @@ final class ProxyServer
             }
         }
 
+        if (($pending['inTypePosition'] || $pending['includeLocalSymbols']) && $pending['source'] !== null) {
+            $realUri = $pending['realUri'];
+            $realPath = ($realUri !== null && isset($this->documents[$realUri]))
+                ? $this->documents[$realUri]['realPath']
+                : '';
+
+            foreach (
+                CompletionEnricher::unimportedAliasCompletions(
+                    $pending['source'],
+                    $pending['cursorOffset'],
+                    $pending['typePrefix'],
+                    $seenLabels,
+                    $realPath,
+                    $this->projectRoot(),
+                    $this->collectOpenBuffers(),
+                ) as $autoImportItem
+            ) {
+                $transformed[] = $autoImportItem;
+            }
+        }
+
         if (! $pending['inTypePosition'] && $pending['source'] !== null) {
             foreach (CompletionEnricher::contextualKeywordCompletions($pending['source'], $pending['cursorOffset'], $pending['typePrefix']) as $ctxItem) {
                 $ctxLabel = self::asString($ctxItem['label'] ?? null);
@@ -2336,6 +2359,8 @@ final class ProxyServer
                     $this->workspace->syncTopLevelComposerEntries();
                     $this->snapshotComposerWatchState();
                     GenericArityChecker::reset();
+                    ComposerProjectIndex::reset();
+                    CompletionEnricher::reset();
                     HoverEnricher::reset();
                 }
 

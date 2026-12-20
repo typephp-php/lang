@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use TypePHP\Lang\Internal\Lsp\CompletionEnricher;
+use TypePHP\Lang\Internal\Lsp\ComposerProjectIndex;
 use TypePHP\Lang\Internal\Lsp\DiagnosticFilter;
 use TypePHP\Lang\Internal\Lsp\JsonRpcTransport;
 use TypePHP\Lang\Internal\Lsp\ProxyServer;
@@ -1784,6 +1785,143 @@ TPHP;
             $groupedEdit = end($clientInbox)['result'][0]['additionalTextEdits'][0];
             expect($groupedEdit['newText'])->toBe("use TypePHP\\TypePHP;\n");
         } finally {
+            lspTestRemoveDir($projectDir);
+            lspTestRemoveDir($shadowDir);
+        }
+    });
+
+    test('CompletionEnricher resolves import type from vendor installed.json, suggests aliases before from is typed, and auto-imports aliases at usage sites', function () {
+        $projectDir = lspTestCreateDir('tphp-import-gaps-proj');
+        $shadowDir = lspTestCreateDir('tphp-import-gaps-shadow');
+
+        try {
+            mkdir($projectDir . '/src', 0777, true);
+            mkdir($projectDir . '/vendor/composer', 0777, true);
+            mkdir($projectDir . '/vendor/acme/types/src', 0777, true);
+
+            file_put_contents($projectDir . '/composer.json', (string) json_encode([
+                'autoload' => ['psr-4' => ['Demo\\' => 'src/']],
+            ]));
+
+            file_put_contents($projectDir . '/vendor/composer/installed.json', (string) json_encode([
+                'packages' => [
+                    [
+                        'name' => 'acme/types',
+                        'install-path' => '../acme/types',
+                        'autoload' => ['psr-4' => ['Acme\\Types\\' => 'src/']],
+                    ],
+                ],
+            ]));
+
+            file_put_contents($projectDir . '/vendor/acme/types/src/MoneyTypes.php', <<<'PHP'
+<?php
+
+namespace Acme\Types;
+
+/**
+ * @phpstan-type Cents positive-int
+ * @phpstan-type CurrencyCode non-empty-string
+ */
+class MoneyTypes {}
+PHP);
+
+            file_put_contents($projectDir . '/src/OrderTypes.tphp', <<<'TPHP'
+<?php
+
+namespace Demo;
+
+class OrderTypes
+{
+    type OrderId = positive-int;
+    type OrderRow = array{id: OrderId};
+}
+TPHP);
+
+            $vendorImportSrc = <<<'TPHP'
+<?php
+
+namespace Demo;
+
+use Acme\Types\MoneyTypes;
+
+class Checkout
+{
+    import type { Ce } from MoneyTypes;
+}
+TPHP;
+
+            $gap1 = CompletionEnricher::importTypeCompletions(
+                $vendorImportSrc,
+                CompletionEnricher::utf16PositionToByteOffset($vendorImportSrc, 8, 20),
+                $projectDir . '/src/Checkout.tphp',
+                $projectDir,
+            );
+            expect($gap1['matched'])->toBeTrue()
+                ->and(array_column($gap1['items'], 'label'))->toBe(['Cents'])
+            ;
+
+            $noFromSrc = "<?php\n\nnamespace Demo;\n\nclass Cart\n{\n    import type { Ord\n}\n";
+            $gap2 = CompletionEnricher::importTypeCompletions(
+                $noFromSrc,
+                CompletionEnricher::utf16PositionToByteOffset($noFromSrc, 6, 21),
+                $projectDir . '/src/Cart.tphp',
+                $projectDir,
+            );
+            expect($gap2['matched'])->toBeTrue()
+                ->and(array_column($gap2['items'], 'label'))->toContain('OrderId')
+                ->and($gap2['items'][0]['insertText'])->toBe('OrderId } from OrderTypes;')
+            ;
+
+            $usageSrc = "<?php\n\nnamespace Demo;\n\nclass Service\n{\n    public function show(OrderR\n}\n";
+            $workspace = new ShadowWorkspace($projectDir, $shadowDir);
+            /** @var list<array<string, mixed>> $clientInbox */
+            $clientInbox = [];
+
+            $proxy = new ProxyServer(
+                sendToClient: static function (array $msg) use (&$clientInbox): void {
+                    $clientInbox[] = $msg;
+                },
+                sendToUpstream: static function (array $msg): void {
+                },
+                workspace: $workspace,
+            );
+
+            $svcFile = $projectDir . '/src/Service.tphp';
+            file_put_contents($svcFile, $usageSrc);
+            $svcUri = UriMapper::pathToUri($svcFile);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => ['rootUri' => UriMapper::pathToUri($projectDir)],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => ['textDocument' => ['uri' => $svcUri, 'languageId' => 'tphp', 'version' => 1, 'text' => $usageSrc]],
+            ]);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 95,
+                'method' => 'textDocument/completion',
+                'params' => ['textDocument' => ['uri' => $svcUri], 'position' => ['line' => 6, 'character' => 31]],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 95, 'result' => []]);
+
+            $items = end($clientInbox)['result'];
+            $orderRowItems = array_values(array_filter($items, static fn (array $i): bool => ($i['label'] ?? null) === 'OrderRow'));
+
+            expect($orderRowItems)->toHaveCount(1)
+                ->and($orderRowItems[0]['additionalTextEdits'][0]['range']['start']['line'])->toBe(6)
+                ->and($orderRowItems[0]['additionalTextEdits'][0]['newText'])->toBe("    import type OrderRow from OrderTypes;\n\n")
+            ;
+        } finally {
+            ComposerProjectIndex::reset();
+            CompletionEnricher::reset();
             lspTestRemoveDir($projectDir);
             lspTestRemoveDir($shadowDir);
         }

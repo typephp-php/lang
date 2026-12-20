@@ -4,12 +4,10 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Internal\Lsp;
 
-use Composer\Autoload\ClassLoader;
 use PhpToken;
 use ReflectionClass;
 use ReflectionFunction;
 use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
-use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
@@ -26,6 +24,16 @@ use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
  */
 final class CompletionEnricher
 {
+    /**
+     * @var array<string, array{mtime: int, aliases: list<array{alias: string, sourceKind: 'class'|'method'|'function', sourceFqcn: string, memberName: ?string}>}>
+     */
+    private static array $exportedAliasesCache = [];
+
+    public static function reset(): void
+    {
+        self::$exportedAliasesCache = [];
+    }
+
     private const TYPE_KEYWORDS = [
         'positive-int',
         'negative-int',
@@ -1031,7 +1039,22 @@ final class CompletionEnricher
         }
 
         if ($fromIdx === null) {
-            return ['matched' => false, 'items' => []];
+            return [
+                'matched' => true,
+                'items' => self::importTypeWithoutFromCompletions(
+                    $source,
+                    $cursorOffset,
+                    $prefix,
+                    $inBraces,
+                    $alreadyImported,
+                    $namespace,
+                    $classImports,
+                    $functionImports,
+                    $filePath,
+                    $projectRoot,
+                    $openBuffers,
+                ),
+            ];
         }
 
         $targetFirstIdx = self::nextSignificantIndex($tokens, $fromIdx + 1, $count);
@@ -2712,79 +2735,804 @@ final class CompletionEnricher
         return false;
     }
 
-    private static function locateClassFile(string $fqcn, ?string $projectRoot): ?string
+    /**
+     * Suggests exported type aliases inside `import type { |` or `import type |` even before
+     * `from Source;` has been typed, inserting or appending the matching `from Source;` clause.
+     *
+     * @param array<string, true> $alreadyImported
+     * @param array<string, string> $classImports
+     * @param array<string, string> $functionImports
+     * @param array<string, string> $openBuffers
+     *
+     * @return list<array<string, mixed>>
+     */
+    private static function importTypeWithoutFromCompletions(
+        string $source,
+        int $cursorOffset,
+        string $prefix,
+        bool $inBraces,
+        array $alreadyImported,
+        string $namespace,
+        array $classImports,
+        array $functionImports,
+        string $filePath,
+        ?string $projectRoot,
+        array $openBuffers,
+    ): array {
+        $candidates = self::collectCandidateExportedAliases(
+            $source,
+            $namespace,
+            $classImports,
+            $functionImports,
+            $filePath,
+            $projectRoot,
+            $openBuffers,
+        );
+
+        $lowerPrefix = strtolower($prefix);
+        $after = substr($source, $cursorOffset);
+        $lineEndRel = strpos($after, "\n");
+        $afterOnLine = $lineEndRel !== false ? substr($after, 0, $lineEndRel) : $after;
+        $closeBraceRel = $inBraces ? strpos($afterOnLine, '}') : false;
+        $hasSemiAfter = str_contains($afterOnLine, ';');
+
+        /** @var list<array<string, mixed>> $items */
+        $items = [];
+        /** @var array<string, true> $seen */
+        $seen = [];
+
+        foreach ($candidates as $entry) {
+            $alias = $entry['alias'];
+            if (isset($alreadyImported[$alias])) {
+                continue;
+            }
+            if ($lowerPrefix !== '' && ! str_starts_with(strtolower($alias), $lowerPrefix)) {
+                continue;
+            }
+
+            $dedupeKey = $alias . '|' . $entry['importSource'];
+            if (isset($seen[$dedupeKey])) {
+                continue;
+            }
+            $seen[$dedupeKey] = true;
+
+            $suffix = $hasSemiAfter ? '' : ';';
+            /** @var array<string, mixed> $item */
+            $item = [
+                'label' => $alias,
+                'kind' => 25,
+                'detail' => "TypePHP alias from {$entry['importSource']}",
+            ];
+
+            if ($inBraces && $closeBraceRel !== false) {
+                $afterBraceOffset = $cursorOffset + $closeBraceRel + 1;
+                $afterBracePos = self::byteOffsetToUtf16Position($source, $afterBraceOffset);
+                $item['insertText'] = $alias;
+                $item['additionalTextEdits'] = [[
+                    'range' => [
+                        'start' => ['line' => $afterBracePos['line'], 'character' => $afterBracePos['column']],
+                        'end' => ['line' => $afterBracePos['line'], 'character' => $afterBracePos['column']],
+                    ],
+                    'newText' => " from {$entry['importSource']}{$suffix}",
+                ]];
+            } elseif ($inBraces) {
+                $item['insertText'] = "{$alias} } from {$entry['importSource']}{$suffix}";
+            } else {
+                $item['insertText'] = "{$alias} from {$entry['importSource']}{$suffix}";
+            }
+
+            $items[] = $item;
+        }
+
+        return $items;
+    }
+
+    /**
+     * Suggests unimported cross-file type aliases at usage sites (parameters, returns, properties,
+     * unions, shapes, generics, typed locals) with an `additionalTextEdits` patch inserting
+     * `import type Alias from Source;` into the enclosing class, standalone callable, or file header.
+     *
+     * @param array<string, string> $openBuffers Normalized path => unsaved source text
+     * @param array<string, true> $alreadyInScope Lowercased or exact labels already in scope
+     *
+     * @return list<array<string, mixed>>
+     */
+    public static function unimportedAliasCompletions(
+        string $source,
+        int $cursorOffset,
+        string $prefix,
+        array $alreadyInScope = [],
+        string $filePath = '',
+        ?string $projectRoot = null,
+        array $openBuffers = [],
+    ): array {
+        $clamped = max(0, min($cursorOffset, \strlen($source)));
+        $insertion = self::findImportTypeInsertionPoint($source, $clamped);
+        if ($insertion === null) {
+            return [];
+        }
+
+        /** @var list<PhpToken> $tokens */
+        $tokens = PhpToken::tokenize($source);
+        $count = \count($tokens);
+        $namespace = '';
+        /** @var array<string, string> $classImports */
+        $classImports = [];
+        /** @var array<string, string> $functionImports */
+        $functionImports = [];
+
+        self::extractNamespaceAndUsesBefore($tokens, $count, $clamped, $namespace, $classImports, $functionImports);
+
+        $candidates = self::collectCandidateExportedAliases(
+            $source,
+            $namespace,
+            $classImports,
+            $functionImports,
+            $filePath,
+            $projectRoot,
+            $openBuffers,
+        );
+
+        $lowerPrefix = strtolower($prefix);
+        $trailing = $insertion['addBlankLineAfter'] ? "\n\n" : "\n";
+
+        /** @var list<array<string, mixed>> $items */
+        $items = [];
+        /** @var array<string, true> $seen */
+        $seen = [];
+
+        foreach ($candidates as $entry) {
+            $alias = $entry['alias'];
+            if (isset($alreadyInScope[$alias])) {
+                continue;
+            }
+            if ($lowerPrefix !== '' && ! str_starts_with(strtolower($alias), $lowerPrefix)) {
+                continue;
+            }
+
+            $dedupeKey = $alias . '|' . $entry['importSource'];
+            if (isset($seen[$dedupeKey])) {
+                continue;
+            }
+            $seen[$dedupeKey] = true;
+
+            $items[] = [
+                'label' => $alias,
+                'kind' => 25,
+                'detail' => "Auto-import from {$entry['importSource']}",
+                'insertText' => $alias,
+                'additionalTextEdits' => [[
+                    'range' => [
+                        'start' => ['line' => $insertion['line'], 'character' => 0],
+                        'end' => ['line' => $insertion['line'], 'character' => 0],
+                    ],
+                    'newText' => $insertion['indent'] . "import type {$alias} from {$entry['importSource']};{$trailing}",
+                ]],
+            ];
+        }
+
+        return $items;
+    }
+
+    /**
+     * Collects exported aliases from the current file, open buffers, `use`-imported symbols
+     * (including `vendor/` via `ComposerProjectIndex`), and project-owned autoload files.
+     *
+     * @param array<string, string> $classImports
+     * @param array<string, string> $functionImports
+     * @param array<string, string> $openBuffers
+     *
+     * @return list<array{alias: string, importSource: string}>
+     */
+    private static function collectCandidateExportedAliases(
+        string $currentSource,
+        string $namespace,
+        array $classImports,
+        array $functionImports,
+        string $currentFilePath,
+        ?string $projectRoot,
+        array $openBuffers,
+    ): array {
+        /** @var list<array{alias: string, sourceKind: 'class'|'method'|'function', sourceFqcn: string, memberName: ?string}> $raw */
+        $raw = [];
+        /** @var array<string, true> $scannedPaths */
+        $scannedPaths = [];
+
+        $normCurrent = $currentFilePath !== '' ? UriMapper::normalizePath($currentFilePath) : '';
+        if ($normCurrent !== '') {
+            $scannedPaths[$normCurrent] = true;
+        }
+        foreach (self::extractAllExportedAliasesFromSource($currentSource) as $a) {
+            $raw[] = $a;
+        }
+
+        foreach ($openBuffers as $bufPath => $bufSource) {
+            $normBuf = UriMapper::normalizePath($bufPath);
+            if (isset($scannedPaths[$normBuf])) {
+                continue;
+            }
+            $scannedPaths[$normBuf] = true;
+            foreach (self::extractAllExportedAliasesFromSource($bufSource) as $a) {
+                $raw[] = $a;
+            }
+        }
+
+        foreach ($classImports as $fqcn) {
+            $file = ComposerProjectIndex::locateClassFile($fqcn, $projectRoot);
+            if ($file === null) {
+                continue;
+            }
+            $norm = UriMapper::normalizePath($file);
+            if (isset($scannedPaths[$norm])) {
+                continue;
+            }
+            $scannedPaths[$norm] = true;
+            foreach (self::extractAllExportedAliasesFromFile($norm) as $a) {
+                $raw[] = $a;
+            }
+        }
+
+        if ($projectRoot !== null && $projectRoot !== '') {
+            foreach (ComposerProjectIndex::listProjectSourceFiles($projectRoot) as $projFile) {
+                $norm = UriMapper::normalizePath($projFile);
+                if (isset($scannedPaths[$norm])) {
+                    continue;
+                }
+                $scannedPaths[$norm] = true;
+                foreach (self::extractAllExportedAliasesFromFile($norm) as $a) {
+                    $raw[] = $a;
+                }
+            }
+        }
+
+        /** @var list<array{alias: string, importSource: string}> $formatted */
+        $formatted = [];
+        foreach ($raw as $entry) {
+            $importSource = self::formatImportSourceExpr(
+                $entry['sourceKind'],
+                $entry['sourceFqcn'],
+                $entry['memberName'],
+                $namespace,
+                $classImports,
+                $functionImports,
+            );
+            $formatted[] = [
+                'alias' => $entry['alias'],
+                'importSource' => $importSource,
+            ];
+        }
+
+        return $formatted;
+    }
+
+    /**
+     * @param array<string, string> $classImports
+     * @param array<string, string> $functionImports
+     */
+    private static function formatImportSourceExpr(
+        string $sourceKind,
+        string $sourceFqcn,
+        ?string $memberName,
+        string $currentNamespace,
+        array $classImports,
+        array $functionImports,
+    ): string {
+        $clean = ltrim($sourceFqcn, '\\');
+        $lowerClean = strtolower($clean);
+
+        if ($sourceKind === 'function') {
+            foreach ($functionImports as $alias => $importedFqcn) {
+                if (strtolower(ltrim($importedFqcn, '\\')) === $lowerClean) {
+                    return 'function ' . $alias;
+                }
+            }
+            if ($currentNamespace !== '' && str_starts_with($lowerClean, strtolower($currentNamespace) . '\\')) {
+                $short = substr($clean, \strlen($currentNamespace) + 1);
+                if (! str_contains($short, '\\')) {
+                    return 'function ' . $short;
+                }
+            }
+            if ($currentNamespace === '' && ! str_contains($clean, '\\')) {
+                return 'function ' . $clean;
+            }
+
+            return 'function \\' . $clean;
+        }
+
+        $classExpr = null;
+        foreach ($classImports as $alias => $importedFqcn) {
+            if (strtolower(ltrim($importedFqcn, '\\')) === $lowerClean) {
+                $classExpr = $alias;
+
+                break;
+            }
+        }
+
+        if ($classExpr === null) {
+            if ($currentNamespace !== '' && str_starts_with($lowerClean, strtolower($currentNamespace) . '\\')) {
+                $short = substr($clean, \strlen($currentNamespace) + 1);
+                if (! str_contains($short, '\\')) {
+                    $classExpr = $short;
+                }
+            } elseif ($currentNamespace === '' && ! str_contains($clean, '\\')) {
+                $classExpr = $clean;
+            }
+        }
+
+        $classExpr ??= '\\' . $clean;
+
+        return ($sourceKind === 'method' && $memberName !== null)
+            ? ($classExpr . '::' . $memberName)
+            : $classExpr;
+    }
+
+    /**
+     * @return list<array{alias: string, sourceKind: 'class'|'method'|'function', sourceFqcn: string, memberName: ?string}>
+     */
+    private static function extractAllExportedAliasesFromFile(string $normFile): array
     {
-        if ($projectRoot !== null) {
-            $composerFile = rtrim($projectRoot, '/') . '/composer.json';
-            if (is_file($composerFile)) {
-                $raw = @file_get_contents($composerFile);
-                $decoded = \is_string($raw) ? json_decode($raw, true) : null;
-                if (\is_array($decoded)) {
-                    foreach (['autoload', 'autoload-dev'] as $section) {
-                        $sec = $decoded[$section] ?? null;
-                        if (! \is_array($sec)) {
+        clearstatcache(true, $normFile);
+        $mtime = @filemtime($normFile);
+        $mtimeInt = $mtime !== false ? $mtime : 0;
+
+        if (isset(self::$exportedAliasesCache[$normFile]) && self::$exportedAliasesCache[$normFile]['mtime'] === $mtimeInt) {
+            return self::$exportedAliasesCache[$normFile]['aliases'];
+        }
+
+        $raw = @file_get_contents($normFile);
+        $aliases = (\is_string($raw) && $raw !== '')
+            ? self::extractAllExportedAliasesFromSource($raw)
+            : [];
+
+        self::$exportedAliasesCache[$normFile] = [
+            'mtime' => $mtimeInt,
+            'aliases' => $aliases,
+        ];
+
+        return $aliases;
+    }
+
+    /**
+     * Extracts all class-, method-, and function-exported `.tphp` `type` and PHPDoc `@type`
+     * aliases from `$source` in a single pass.
+     *
+     * @return list<array{alias: string, sourceKind: 'class'|'method'|'function', sourceFqcn: string, memberName: ?string}>
+     */
+    private static function extractAllExportedAliasesFromSource(string $source): array
+    {
+        if (stripos($source, 'type') === false) {
+            return [];
+        }
+
+        $stream = TokenStream::fromSource($source);
+        $namespace = '';
+        /** @var list<array{alias: string, sourceKind: 'class'|'method'|'function', sourceFqcn: string, memberName: ?string}> $out */
+        $out = [];
+
+        while (! $stream->eof()) {
+            $stream->skipTrivia();
+            $tok = $stream->current();
+            if ($tok === null) {
+                break;
+            }
+
+            if ($tok->id === \T_NAMESPACE) {
+                $parsedNs = HierarchySymbolScanner::tryConsumeNamespaceDeclaration($stream);
+                if ($parsedNs !== null) {
+                    $namespace = $parsedNs;
+
+                    continue;
+                }
+            }
+
+            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
+                $doc = $stream->findPrecedingDocblock($stream->index());
+                $stream->advance();
+                $stream->skipTrivia();
+                $nameTok = $stream->current();
+                if ($nameTok === null || ! TokenStream::isIdentifierLike($nameTok)) {
+                    continue;
+                }
+                $classFqcn = $namespace !== '' ? ($namespace . '\\' . $nameTok->text) : $nameTok->text;
+                $stream->advance();
+
+                if ($doc !== null) {
+                    foreach (self::extractDocblockTypeAliasNames($doc->text) as $alias) {
+                        $out[] = ['alias' => $alias, 'sourceKind' => 'class', 'sourceFqcn' => $classFqcn, 'memberName' => null];
+                    }
+                }
+
+                while (! $stream->eof()) {
+                    $c = $stream->current();
+                    if ($c === null || TokenStream::isOpenBrace($c)) {
+                        break;
+                    }
+                    $stream->advance();
+                }
+
+                if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
+                    $stream->advance();
+                    $depth = 1;
+                    $atStmtStart = true;
+
+                    while (! $stream->eof() && $depth > 0) {
+                        $stream->skipTrivia();
+                        $mt = $stream->current();
+                        if ($mt === null) {
+                            break;
+                        }
+                        if (TokenStream::isOpenBrace($mt)) {
+                            $depth++;
+                            $stream->advance();
+                            $atStmtStart = true;
+
                             continue;
                         }
-                        $psr4 = $sec['psr-4'] ?? null;
-                        if (\is_array($psr4)) {
-                            foreach ($psr4 as $prefix => $paths) {
-                                if (! \is_string($prefix)) {
-                                    continue;
-                                }
-                                $normPrefix = $prefix === '' ? '' : (trim($prefix, '\\') . '\\');
-                                if ($normPrefix !== '' && ! str_starts_with($fqcn, $normPrefix)) {
-                                    continue;
-                                }
-                                $rel = str_replace('\\', '/', substr($fqcn, \strlen($normPrefix)));
-                                $pathList = \is_array($paths) ? $paths : [$paths];
-                                foreach ($pathList as $p) {
-                                    if (! \is_string($p) || trim($p) === '') {
-                                        continue;
+                        if (TokenStream::isCloseBrace($mt)) {
+                            $depth--;
+                            $stream->advance();
+                            $atStmtStart = true;
+
+                            continue;
+                        }
+                        if ($mt->text === ';') {
+                            $stream->advance();
+                            $atStmtStart = true;
+
+                            continue;
+                        }
+                        if ($depth === 1 && $atStmtStart && $mt->id === \T_STRING && strtolower($mt->text) === 'type') {
+                            $aTok = $stream->peekSignificant(1);
+                            $afterTok = $stream->peekSignificant(2);
+                            if ($aTok !== null && TokenStream::isIdentifierLike($aTok) && $afterTok !== null && ($afterTok->text === '=' || $afterTok->text === '<')) {
+                                $out[] = ['alias' => $aTok->text, 'sourceKind' => 'class', 'sourceFqcn' => $classFqcn, 'memberName' => null];
+                            }
+                        } elseif ($depth === 1 && $mt->id === \T_FUNCTION) {
+                            $mDoc = $stream->findPrecedingDocblock($stream->index());
+                            $stream->advance();
+                            $stream->skipTrivia();
+                            if ($stream->currentText() === '&') {
+                                $stream->advance();
+                                $stream->skipTrivia();
+                            }
+                            $mNameTok = $stream->current();
+                            if ($mNameTok !== null && TokenStream::isIdentifierLike($mNameTok)) {
+                                $methodName = $mNameTok->text;
+                                if ($mDoc !== null) {
+                                    foreach (self::extractDocblockTypeAliasNames($mDoc->text) as $alias) {
+                                        $out[] = ['alias' => $alias, 'sourceKind' => 'method', 'sourceFqcn' => $classFqcn, 'memberName' => $methodName];
                                     }
-                                    $base = rtrim($projectRoot, '/') . '/' . trim(str_replace('\\', '/', $p), '/') . '/' . $rel;
-                                    if (is_file($base . '.tphp')) {
-                                        return $base . '.tphp';
+                                }
+                                while (! $stream->eof()) {
+                                    $cur = $stream->current();
+                                    if ($cur === null || $cur->text === ';' || TokenStream::isOpenBrace($cur)) {
+                                        break;
                                     }
-                                    if (is_file($base . '.php')) {
-                                        return $base . '.php';
+                                    $stream->advance();
+                                }
+                                if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
+                                    /** @var array<string, true> $mAliases */
+                                    $mAliases = [];
+                                    self::collectDirectBodyTypeAliases($stream, $mAliases);
+                                    foreach (array_keys($mAliases) as $alias) {
+                                        $out[] = ['alias' => $alias, 'sourceKind' => 'method', 'sourceFqcn' => $classFqcn, 'memberName' => $methodName];
                                     }
                                 }
+                                $atStmtStart = true;
+
+                                continue;
                             }
                         }
-                        $classmap = $sec['classmap'] ?? null;
-                        if (\is_array($classmap)) {
-                            $lowerFqcn = strtolower($fqcn);
-                            foreach ($classmap as $entry) {
-                                if (! \is_string($entry) || trim($entry) === '') {
-                                    continue;
-                                }
-                                $full = rtrim($projectRoot, '/') . '/' . ltrim(str_replace('\\', '/', trim($entry)), '/');
-                                $scanned = ClassMapScanner::scanPath($full);
-                                if (isset($scanned[$lowerFqcn])) {
-                                    return $scanned[$lowerFqcn];
-                                }
-                            }
+
+                        $stream->advance();
+                        $atStmtStart = false;
+                    }
+                }
+
+                continue;
+            }
+
+            if ($tok->id === \T_FUNCTION) {
+                $doc = $stream->findPrecedingDocblock($stream->index());
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($stream->currentText() === '&') {
+                    $stream->advance();
+                    $stream->skipTrivia();
+                }
+                $fnTok = $stream->current();
+                if ($fnTok !== null && TokenStream::isIdentifierLike($fnTok)) {
+                    $fnFqcn = $namespace !== '' ? ($namespace . '\\' . $fnTok->text) : $fnTok->text;
+                    $stream->advance();
+                    if ($doc !== null) {
+                        foreach (self::extractDocblockTypeAliasNames($doc->text) as $alias) {
+                            $out[] = ['alias' => $alias, 'sourceKind' => 'function', 'sourceFqcn' => $fnFqcn, 'memberName' => null];
                         }
+                    }
+                    while (! $stream->eof()) {
+                        $cur = $stream->current();
+                        if ($cur === null || $cur->text === ';' || TokenStream::isOpenBrace($cur)) {
+                            break;
+                        }
+                        $stream->advance();
+                    }
+                    if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
+                        /** @var array<string, true> $fnAliases */
+                        $fnAliases = [];
+                        self::collectDirectBodyTypeAliases($stream, $fnAliases);
+                        foreach (array_keys($fnAliases) as $alias) {
+                            $out[] = ['alias' => $alias, 'sourceKind' => 'function', 'sourceFqcn' => $fnFqcn, 'memberName' => null];
+                        }
+                    }
+
+                    continue;
+                }
+            }
+
+            $stream->advance();
+        }
+
+        return $out;
+    }
+
+    /**
+     * Computes the target line, indentation, and blank-line spacing for auto-inserting
+     * `import type Alias from Source;` inside the enclosing class, standalone callable, or file header.
+     *
+     * @return array{line: int, indent: string, addBlankLineAfter: bool}|null
+     */
+    private static function findImportTypeInsertionPoint(string $source, int $cursorOffset): ?array
+    {
+        $lines = explode("\n", $source);
+        $cursorLine = substr_count(substr($source, 0, $cursorOffset), "\n");
+
+        /** @var list<PhpToken> $tokens */
+        $tokens = PhpToken::tokenize($source);
+        $count = \count($tokens);
+
+        /**
+         * @var list<array{
+         *     kind: 'file'|'namespace'|'classlike'|'callable'|'hook'|'block'|'shape'|'import',
+         *     openLine: int,
+         *     lastImportLine: ?int
+         * }> $stack
+         */
+        $stack = [[
+            'kind' => 'file',
+            'openLine' => 0,
+            'lastImportLine' => null,
+        ]];
+
+        $fileOpenLine = 0;
+
+        $pendingClassLike = false;
+        $pendingCallable = false;
+        $pendingNamespace = false;
+        $pendingImport = false;
+        $atStmtStart = true;
+
+        for ($i = 0; $i < $count; $i++) {
+            $tok = $tokens[$i];
+            if ($tok->pos >= $cursorOffset) {
+                break;
+            }
+            if (TokenStream::isTrivia($tok)) {
+                continue;
+            }
+
+            $line0 = max(0, $tok->line - 1);
+
+            if ($tok->id === \T_OPEN_TAG) {
+                $fileOpenLine = $line0;
+                $atStmtStart = true;
+
+                continue;
+            }
+
+            if ($tok->id === \T_NAMESPACE && \count($stack) === 1) {
+                $next = self::nextSignificantIndex($tokens, $i + 1, $count);
+                if ($next !== null && ($tokens[$next]->text === '{' || $tokens[$next]->id === \T_STRING || $tokens[$next]->id === \T_NAME_QUALIFIED)) {
+                    $after = $tokens[$next]->text === '{' ? $next : self::nextSignificantIndex($tokens, $next + 1, $count);
+                    if ($after !== null && $tokens[$after]->text === '{') {
+                        $pendingNamespace = true;
+                    } elseif ($after !== null && $tokens[$after]->text === ';') {
+                        $fileOpenLine = max(0, $tokens[$after]->line - 1);
+                    }
+                }
+                $atStmtStart = false;
+
+                continue;
+            }
+
+            if ($tok->id === \T_USE && \count($stack) === 1) {
+                $next = self::nextSignificantIndex($tokens, $i + 1, $count);
+                if ($next !== null && $tokens[$next]->text !== '(') {
+                    $j = $i;
+                    while ($j < $count && $tokens[$j]->text !== ';') {
+                        $j++;
+                    }
+                    if ($j < $count) {
+                        $fileOpenLine = max($fileOpenLine, $tokens[$j]->line - 1);
                     }
                 }
             }
+
+            if (TokenStream::isOpenBrace($tok)) {
+                $kind = 'block';
+                if ($pendingImport) {
+                    $kind = 'import';
+                } elseif ($pendingClassLike) {
+                    $kind = 'classlike';
+                } elseif ($pendingCallable) {
+                    $kind = 'callable';
+                } elseif ($pendingNamespace) {
+                    $kind = 'namespace';
+                }
+
+                $stack[] = [
+                    'kind' => $kind,
+                    'openLine' => $line0,
+                    'lastImportLine' => null,
+                ];
+
+                $pendingClassLike = false;
+                $pendingCallable = false;
+                $pendingNamespace = false;
+                $pendingImport = false;
+                $atStmtStart = true;
+
+                continue;
+            }
+
+            if (TokenStream::isCloseBrace($tok)) {
+                if (\count($stack) > 1) {
+                    array_pop($stack);
+                }
+                $pendingImport = false;
+                $atStmtStart = true;
+
+                continue;
+            }
+
+            if ($tok->text === ';') {
+                $atStmtStart = true;
+                $pendingClassLike = false;
+                $pendingCallable = false;
+                $pendingImport = false;
+
+                continue;
+            }
+
+            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && ! self::isPrecededByDoubleColon($tokens, $i)) {
+                $pendingClassLike = true;
+                $pendingCallable = false;
+                $atStmtStart = false;
+
+                continue;
+            }
+
+            if ($tok->id === \T_FUNCTION) {
+                $pendingCallable = true;
+                $pendingClassLike = false;
+                $atStmtStart = false;
+
+                continue;
+            }
+
+            if ($atStmtStart && $tok->id === \T_STRING && strtolower($tok->text) === 'import') {
+                $next = self::nextSignificantIndex($tokens, $i + 1, $count);
+                if ($next !== null && strtolower($tokens[$next]->text) === 'type') {
+                    $pendingImport = true;
+                    $j = $i;
+                    while ($j < $count && $tokens[$j]->pos < $cursorOffset && $tokens[$j]->text !== ';') {
+                        $j++;
+                    }
+                    $topIdx = \count($stack) - 1;
+                    if ($j < $count && $tokens[$j]->text === ';' && $tokens[$j]->pos < $cursorOffset) {
+                        $topIdx = \count($stack) - 1;
+                        $topFrame = $stack[$topIdx];
+                        $topFrame['lastImportLine'] = max(0, $tokens[$j]->line - 1);
+                        $stack[$topIdx] = $topFrame;
+                        $pendingImport = false;
+                    }
+                }
+            }
+
+            $atStmtStart = false;
         }
 
-        $tphpFile = TphpAutoloader::findFile($fqcn);
-        if ($tphpFile !== null && is_file($tphpFile)) {
-            return $tphpFile;
-        }
+        $targetFrame = null;
+        for ($s = \count($stack) - 1; $s >= 0; $s--) {
+            if ($stack[$s]['kind'] === 'classlike') {
+                $targetFrame = $stack[$s];
 
-        foreach (spl_autoload_functions() as $loader) {
-            if (\is_array($loader) && $loader[0] instanceof ClassLoader) {
-                $phpFile = $loader[0]->findFile($fqcn);
-                if (\is_string($phpFile) && $phpFile !== '' && is_file($phpFile)) {
-                    return $phpFile;
+                break;
+            }
+        }
+        if ($targetFrame === null) {
+            for ($s = \count($stack) - 1; $s >= 0; $s--) {
+                $k = $stack[$s]['kind'];
+                if ($k === 'callable' || $k === 'namespace' || $k === 'file') {
+                    $targetFrame = $stack[$s];
+
+                    break;
                 }
             }
         }
 
-        return null;
+        if ($targetFrame === null) {
+            return null;
+        }
+
+        $targetOpenLine = $targetFrame['kind'] === 'file' ? $fileOpenLine : $targetFrame['openLine'];
+        if ($targetOpenLine === $cursorLine && $targetFrame['kind'] !== 'file') {
+            return null;
+        }
+
+        $insertLine = ($targetFrame['lastImportLine'] ?? $targetOpenLine) + 1;
+        if ($insertLine > $cursorLine || $insertLine >= \count($lines)) {
+            return null;
+        }
+
+        $indent = ($targetFrame['kind'] === 'file' || $targetFrame['kind'] === 'namespace') ? '' : '    ';
+        if ($targetFrame['lastImportLine'] !== null && isset($lines[$targetFrame['lastImportLine']])) {
+            $prevLine = $lines[$targetFrame['lastImportLine']];
+            $indent = substr($prevLine, 0, \strlen($prevLine) - \strlen(ltrim($prevLine, " \t")));
+        } elseif (isset($lines[$insertLine]) && trim($lines[$insertLine]) !== '') {
+            $curLine = $lines[$insertLine];
+            $indent = substr($curLine, 0, \strlen($curLine) - \strlen(ltrim($curLine, " \t")));
+        }
+
+        $nextLineTrimmed = isset($lines[$insertLine]) ? trim(rtrim($lines[$insertLine], "\r")) : '';
+        $addBlankLineAfter = $targetFrame['lastImportLine'] === null && $nextLineTrimmed !== '' && ! str_starts_with($nextLineTrimmed, 'import type');
+
+        return [
+            'line' => $insertLine,
+            'indent' => $indent,
+            'addBlankLineAfter' => $addBlankLineAfter,
+        ];
+    }
+
+    /**
+     * @return array{line: int, column: int}
+     */
+    private static function byteOffsetToUtf16Position(string $source, int $byteOffset): array
+    {
+        $clamped = max(0, min($byteOffset, \strlen($source)));
+        $prefix = substr($source, 0, $clamped);
+        $line = substr_count($prefix, "\n");
+        $lastNl = strrpos($prefix, "\n");
+        $lineStart = $lastNl !== false ? $lastNl + 1 : 0;
+
+        $pos = $lineStart;
+        $units = 0;
+
+        while ($pos < $clamped) {
+            $byte = \ord($source[$pos]);
+            if ($byte < 0x80) {
+                $pos += 1;
+                $units += 1;
+            } elseif (($byte & 0xE0) === 0xC0) {
+                $pos += 2;
+                $units += 1;
+            } elseif (($byte & 0xF0) === 0xE0) {
+                $pos += 3;
+                $units += 1;
+            } elseif (($byte & 0xF8) === 0xF0) {
+                $pos += 4;
+                $units += 2;
+            } else {
+                $pos += 1;
+                $units += 1;
+            }
+        }
+
+        return ['line' => $line, 'column' => $units];
+    }
+
+    private static function locateClassFile(string $fqcn, ?string $projectRoot): ?string
+    {
+        return ComposerProjectIndex::locateClassFile($fqcn, $projectRoot);
     }
 
     /**
@@ -2792,39 +3540,7 @@ final class CompletionEnricher
      */
     private static function readProjectFiles(string $projectRoot): array
     {
-        $composerFile = rtrim($projectRoot, '/') . '/composer.json';
-        if (! is_file($composerFile)) {
-            return [];
-        }
-
-        $raw = @file_get_contents($composerFile);
-        $decoded = \is_string($raw) ? json_decode($raw, true) : null;
-        if (! \is_array($decoded)) {
-            return [];
-        }
-
-        /** @var list<string> $files */
-        $files = [];
-        foreach (['autoload', 'autoload-dev'] as $section) {
-            $sec = $decoded[$section] ?? null;
-            if (! \is_array($sec)) {
-                continue;
-            }
-            $rawFiles = $sec['files'] ?? null;
-            if (! \is_array($rawFiles)) {
-                continue;
-            }
-            foreach ($rawFiles as $entry) {
-                if (\is_string($entry) && trim($entry) !== '') {
-                    $full = rtrim($projectRoot, '/') . '/' . ltrim(str_replace('\\', '/', trim($entry)), '/');
-                    if (is_file($full)) {
-                        $files[] = $full;
-                    }
-                }
-            }
-        }
-
-        return $files;
+        return ComposerProjectIndex::listAutoloadFiles($projectRoot);
     }
 
     /**
