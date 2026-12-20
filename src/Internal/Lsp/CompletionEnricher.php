@@ -3168,10 +3168,10 @@ final class CompletionEnricher
 
     /**
      * Strips auto-inserted `$param` argument placeholders from callable/constructor LSP snippets
-     * (e.g. `add(${1:\$element})$0` -> `add($0)`) so accepting completion places the cursor
-     * cleanly inside empty parentheses without inserting variable names.
+     * (e.g. `add(${1:\$element})$0` -> `add($0)`), or strips the trailing `(...)` entirely when
+     * `$stripParens` is true (used for class completions so users can type `<T>` generics cleanly).
      */
-    public static function stripCallableSnippetArgs(string $snippet): string
+    public static function stripCallableSnippetArgs(string $snippet, bool $stripParens = false): string
     {
         $openPos = strpos($snippet, '(');
         if ($openPos === false || $openPos === 0) {
@@ -3195,7 +3195,7 @@ final class CompletionEnricher
 
         $inside = trim(substr($snippet, $openPos + 1, $closePos - $openPos - 1));
         if ($inside === '' || $inside === '$0' || $inside === '$1' || $inside === '${0}' || $inside === '${1}') {
-            return $snippet;
+            return $stripParens ? $prefix : $snippet;
         }
 
         if (! str_contains($inside, '${')) {
@@ -3206,7 +3206,7 @@ final class CompletionEnricher
             return $snippet;
         }
 
-        return $prefix . '($0)';
+        return $stripParens ? $prefix : ($prefix . '($0)');
     }
 
     private static function findMatchingSnippetParen(string $text, int $openIdx): ?int

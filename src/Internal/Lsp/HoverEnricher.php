@@ -191,7 +191,7 @@ final class HoverEnricher
             $normBuffers[UriMapper::normalizePath($path)] = $buf;
         }
 
-        $upstreamDescText = self::extractUpstreamDescriptionLines(self::stripInheritDoc($parts['before']));
+        $rawBefore = self::stripInheritDoc($parts['before']);
 
         if ($target['kind'] === 'function') {
             $rendered = self::renderFunctionHover(
@@ -200,7 +200,7 @@ final class HoverEnricher
                 $currentFilePath,
                 $normProjectRoot,
                 $normBuffers,
-                $upstreamDescText,
+                $rawBefore,
             );
         } else {
             $rendered = self::renderClassOrMemberHover(
@@ -211,7 +211,7 @@ final class HoverEnricher
                 $currentFilePath,
                 $normProjectRoot,
                 $normBuffers,
-                $upstreamDescText,
+                $rawBefore,
             );
         }
 
@@ -222,7 +222,7 @@ final class HoverEnricher
         return self::assembleHoverMarkdown(
             $rendered['signature'],
             $rendered['docs'],
-            $parts['before'],
+            $rendered['filteredBefore'],
             $parts['after'],
         );
     }
@@ -230,7 +230,7 @@ final class HoverEnricher
     /**
      * @param array<string, string> $openBuffers
      *
-     * @return array{signature: string, docs: string}|null
+     * @return array{signature: string, docs: string, filteredBefore: string}|null
      */
     private static function renderClassOrMemberHover(
         string $kind,
@@ -240,7 +240,7 @@ final class HoverEnricher
         string $currentFilePath,
         ?string $projectRoot,
         array $openBuffers,
-        string $upstreamDescText,
+        string $rawBefore,
     ): ?array {
         $classDecl = self::resolveClassDecl($fqcn, $currentSource, $currentFilePath, $projectRoot, $openBuffers);
         if ($classDecl === null) {
@@ -255,7 +255,7 @@ final class HoverEnricher
             $sig = "<?php\n{$nsLine}{$classHeader}";
             $docs = self::formatDocblockMarkdown($classDoc, includeParamDescs: false, includeReturnDesc: false);
 
-            return ['signature' => $sig, 'docs' => $docs];
+            return ['signature' => $sig, 'docs' => $docs, 'filteredBefore' => $rawBefore];
         }
 
         if ($kind === 'constructor') {
@@ -271,6 +271,9 @@ final class HoverEnricher
 
             $sig = "<?php\n{$nsLine}{$classHeader} {\n{$memberLine}\n}";
 
+            $filteredBefore = self::filterStaleUpstreamBefore($rawBefore, $ctorDoc);
+            $upstreamDescText = self::extractUpstreamDescriptionLines($filteredBefore);
+
             $docParts = [];
             $classMarkdown = self::formatDocblockMarkdown($classDoc, includeParamDescs: false, includeReturnDesc: false);
             if ($classMarkdown !== '') {
@@ -281,7 +284,7 @@ final class HoverEnricher
                 $docParts[] = $ctorMarkdown;
             }
 
-            return ['signature' => $sig, 'docs' => implode("\n\n", $docParts)];
+            return ['signature' => $sig, 'docs' => implode("\n\n", $docParts), 'filteredBefore' => $filteredBefore];
         }
 
         if ($kind === 'method' && $member !== null) {
@@ -295,12 +298,15 @@ final class HoverEnricher
                 $methodDoc = self::mergeInheritedMethodDoc($classDecl, $member, $methodDoc, $currentSource, $currentFilePath, $projectRoot, $openBuffers);
             }
 
+            $filteredBefore = self::filterStaleUpstreamBefore($rawBefore, $methodDoc);
+            $upstreamDescText = self::extractUpstreamDescriptionLines($filteredBefore);
+
             $memberLine = '    ' . self::formatMethodSignature($method, $methodDoc, isConstructor: false) . ';';
             $shortClassHeader = self::formatClassShortHeader($classDecl, $classDoc);
             $sig = "<?php\n{$nsLine}{$shortClassHeader} {\n{$memberLine}\n}";
             $docs = self::formatDocblockMarkdown($methodDoc, includeParamDescs: true, includeReturnDesc: true, upstreamDescText: $upstreamDescText);
 
-            return ['signature' => $sig, 'docs' => $docs];
+            return ['signature' => $sig, 'docs' => $docs, 'filteredBefore' => $filteredBefore];
         }
 
         if ($kind === 'property' && $member !== null) {
@@ -312,7 +318,7 @@ final class HoverEnricher
                     $typePrefix = $docProp['type'] !== '' ? ($docProp['type'] . ' ') : '';
                     $sig = "<?php\n{$nsLine}{$shortClassHeader} {\n    public {$typePrefix}\${$member};\n}";
 
-                    return ['signature' => $sig, 'docs' => $docProp['description']];
+                    return ['signature' => $sig, 'docs' => $docProp['description'], 'filteredBefore' => $rawBefore];
                 }
 
                 return null;
@@ -324,7 +330,7 @@ final class HoverEnricher
             $sig = "<?php\n{$nsLine}{$shortClassHeader} {\n{$memberLine}\n}";
             $docs = self::formatDocblockMarkdown($propDoc, includeParamDescs: false, includeReturnDesc: false);
 
-            return ['signature' => $sig, 'docs' => $docs];
+            return ['signature' => $sig, 'docs' => $docs, 'filteredBefore' => $rawBefore];
         }
 
         if ($kind === 'constant' && $member !== null) {
@@ -339,7 +345,7 @@ final class HoverEnricher
             $sig = "<?php\n{$nsLine}{$shortClassHeader} {\n{$memberLine}\n}";
             $docs = self::formatDocblockMarkdown($constDoc, includeParamDescs: false, includeReturnDesc: false);
 
-            return ['signature' => $sig, 'docs' => $docs];
+            return ['signature' => $sig, 'docs' => $docs, 'filteredBefore' => $rawBefore];
         }
 
         return null;
@@ -348,7 +354,7 @@ final class HoverEnricher
     /**
      * @param array<string, string> $openBuffers
      *
-     * @return array{signature: string, docs: string}|null
+     * @return array{signature: string, docs: string, filteredBefore: string}|null
      */
     private static function renderFunctionHover(
         string $fqcn,
@@ -356,7 +362,7 @@ final class HoverEnricher
         string $currentFilePath,
         ?string $projectRoot,
         array $openBuffers,
-        string $upstreamDescText,
+        string $rawBefore,
     ): ?array {
         $fnDecl = self::resolveFunctionDecl($fqcn, $currentSource, $currentFilePath, $projectRoot, $openBuffers);
         if ($fnDecl === null) {
@@ -364,12 +370,15 @@ final class HoverEnricher
         }
 
         $fnDoc = $fnDecl['docText'] !== null ? self::parseDocblock($fnDecl['docText']) : self::emptyDocblock();
+        $filteredBefore = self::filterStaleUpstreamBefore($rawBefore, $fnDoc);
+        $upstreamDescText = self::extractUpstreamDescriptionLines($filteredBefore);
+
         $nsLine = $fnDecl['namespace'] !== '' ? ("namespace {$fnDecl['namespace']};\n") : '';
         $fnLine = self::formatFunctionSignature($fnDecl, $fnDoc) . ';';
         $sig = "<?php\n{$nsLine}{$fnLine}";
         $docs = self::formatDocblockMarkdown($fnDoc, includeParamDescs: true, includeReturnDesc: true, upstreamDescText: $upstreamDescText);
 
-        return ['signature' => $sig, 'docs' => $docs];
+        return ['signature' => $sig, 'docs' => $docs, 'filteredBefore' => $filteredBefore];
     }
 
     /**
@@ -559,6 +568,103 @@ final class HoverEnricher
         }
 
         return self::collapseWhitespace(implode(' ', $lines));
+    }
+
+    /**
+     * Removes stale parameter/return description lines cached by `phpantom_lsp` when the
+     * live source docblock no longer contains them (while preserving live type headers and
+     * matching inherited descriptions).
+     *
+     * @param ParsedDocblock $liveDoc
+     */
+    private static function filterStaleUpstreamBefore(string $beforeFence, array $liveDoc): string
+    {
+        if ($beforeFence === '') {
+            return '';
+        }
+
+        $paragraphs = explode("\n\n", str_replace("\r\n", "\n", $beforeFence));
+        /** @var list<string> $kept */
+        $kept = [];
+
+        foreach ($paragraphs as $para) {
+            $lines = explode("\n", $para);
+            $header = trim($lines[0]);
+
+            if (\count($lines) <= 1) {
+                if ($header !== '') {
+                    $kept[] = $para;
+                }
+
+                continue;
+            }
+
+            $varName = self::extractUpstreamParamVarName($header);
+            if ($varName !== null) {
+                $liveDesc = $liveDoc['params'][$varName]['description']
+                    ?? $liveDoc['paramOuts'][$varName]['description']
+                    ?? '';
+                $kept[] = self::keepMatchingDescriptionLines($lines, $liveDesc);
+
+                continue;
+            }
+
+            if (str_starts_with($header, '**return**')) {
+                $liveDesc = $liveDoc['return']['description'] ?? '';
+                $kept[] = self::keepMatchingDescriptionLines($lines, $liveDesc);
+
+                continue;
+            }
+
+            $kept[] = $para;
+        }
+
+        return implode("\n\n", $kept);
+    }
+
+    /**
+     * @param list<string> $lines
+     */
+    private static function keepMatchingDescriptionLines(array $lines, string $liveDesc): string
+    {
+        $headerLine = $lines[0];
+        $normLive = self::collapseWhitespace($liveDesc);
+        if ($normLive === '') {
+            return $headerLine;
+        }
+
+        $descLines = \array_slice($lines, 1);
+        $normUpstream = self::collapseWhitespace(implode(' ', array_map('trim', $descLines)));
+        if ($normUpstream === '') {
+            return $headerLine;
+        }
+
+        if ($normUpstream === $normLive || str_contains($normLive, $normUpstream) || str_contains($normUpstream, $normLive)) {
+            return implode("\n", $lines);
+        }
+
+        return $headerLine;
+    }
+
+    private static function extractUpstreamParamVarName(string $headerLine): ?string
+    {
+        $t = trim($headerLine);
+        if (! str_starts_with($t, '**$') && ! str_starts_with($t, '`$')) {
+            return null;
+        }
+
+        $start = strpos($t, '$');
+        if ($start === false) {
+            return null;
+        }
+
+        $len = \strlen($t);
+        $end = $start + 1;
+        while ($end < $len && (ctype_alnum($t[$end]) || $t[$end] === '_' || \ord($t[$end]) >= 128)) {
+            $end++;
+        }
+
+        return $end > $start + 1 ? substr($t, $start, $end - $start) : null;
     }
 
     private static function isBareParamHeader(string $text): bool

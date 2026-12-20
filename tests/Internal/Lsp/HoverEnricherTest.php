@@ -475,4 +475,48 @@ TPHP;
             ->and($enriched['value'])->toContain('**$item** `T`')
         ;
     });
+
+    test('drops stale cached @param and @return descriptions when deleted or replaced in live source', function () {
+        $deletedDocSource = <<<'TPHP'
+<?php
+
+class Box<T>
+{
+    public function add(T $item): void {}
+}
+TPHP;
+
+        $staleUpstream = [
+            'kind' => 'markdown',
+            'value' => "**template** `T`\n\n**\$item** `T`\n  This is a description\n\n**return** `void`\n  Old return desc\n\n```php\n<?php\nclass Box {\n    public function add(mixed \$item): void;\n}\n```",
+        ];
+
+        $deletedResult = HoverEnricher::enrich($staleUpstream, $deletedDocSource, 'src/Box.tphp');
+
+        expect($deletedResult['value'])->not()->toContain('This is a description')
+            ->and($deletedResult['value'])->not()->toContain('Old return desc')
+            ->and($deletedResult['value'])->toContain('**template** `T`')
+            ->and($deletedResult['value'])->toContain('**$item** `T`')
+        ;
+
+        $updatedDocSource = <<<'TPHP'
+<?php
+
+class Box<T>
+{
+    /**
+     * @param T $item New description
+     */
+    public function add(T $item): void {}
+}
+TPHP;
+
+        $updatedResult = HoverEnricher::enrich($staleUpstream, $updatedDocSource, 'src/Box.tphp');
+
+        expect($updatedResult['value'])->not()->toContain('This is a description')
+            ->and($updatedResult['value'])->not()->toContain('Old return desc')
+            ->and($updatedResult['value'])->toContain('- `$item` — New description')
+            ->and(substr_count($updatedResult['value'], 'New description'))->toBe(1)
+        ;
+    });
 });

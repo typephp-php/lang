@@ -1464,6 +1464,9 @@ TPHP;
         expect(CompletionEnricher::stripCallableSnippetArgs('add(${1:\$element})$0'))->toBe('add($0)')
             ->and(CompletionEnricher::stripCallableSnippetArgs('map(${1:\$fn}, ${2:\$items})$0'))->toBe('map($0)')
             ->and(CompletionEnricher::stripCallableSnippetArgs('Box(${1:\$item})'))->toBe('Box($0)')
+            ->and(CompletionEnricher::stripCallableSnippetArgs('Box(${1:\$item})$0', stripParens: true))->toBe('Box')
+            ->and(CompletionEnricher::stripCallableSnippetArgs('Box($0)', stripParens: true))->toBe('Box')
+            ->and(CompletionEnricher::stripCallableSnippetArgs('Box()', stripParens: true))->toBe('Box')
             ->and(CompletionEnricher::stripCallableSnippetArgs('get()$0'))->toBe('get()$0')
             ->and(CompletionEnricher::stripCallableSnippetArgs('trim(...)'))->toBe('trim(...)')
             ->and(CompletionEnricher::stripCallableSnippetArgs("foreach (\${1:\$xs} as \${2:\$x}) {\n\t\$0\n}"))->toBe("foreach (\${1:\$xs} as \${2:\$x}) {\n\t\$0\n}")
@@ -1522,7 +1525,8 @@ TPHP;
 
         $res = end($clientInbox);
         expect($res['result']['items'][0]['insertText'])->toBe('add($0)')
-            ->and($res['result']['items'][1]['textEdit']['newText'])->toBe('Box($0)')
+            ->and($res['result']['items'][1]['textEdit']['newText'])->toBe('Box')
+            ->and($res['result']['items'][1]['insertTextFormat'])->toBe(1)
             ->and($res['result']['items'][2]['insertText'])->toBe('get()$0')
         ;
     });
@@ -1624,6 +1628,161 @@ TPHP;
                 ->and($res['result'][0]['command']['arguments'][2][0]['uri'])->toBe($realUri)
                 ->and($res['result'][0]['command']['arguments'][2][0]['range']['start']['line'])->toBe(8)
             ;
+        } finally {
+            lspTestRemoveDir($projectDir);
+            lspTestRemoveDir($shadowDir);
+        }
+    });
+
+    test('ProxyServer inserts blank lines around auto-imported use statements after <?php and namespace without spacing existing use groups', function () {
+        $projectDir = lspTestCreateDir('tphp-autoimport-proj');
+        $shadowDir = lspTestCreateDir('tphp-autoimport-shadow');
+
+        try {
+            mkdir($projectDir . '/src', 0777, true);
+            $file = $projectDir . '/src/Index.tphp';
+            $src = "<?php\n\nclass Box<T> {}\n\n\$x = TypePHP::getGenericType(\$b);\n";
+            file_put_contents($file, $src);
+
+            $workspace = new ShadowWorkspace($projectDir, $shadowDir);
+            /** @var list<array<string, mixed>> $clientInbox */
+            $clientInbox = [];
+
+            $proxy = new ProxyServer(
+                sendToClient: static function (array $msg) use (&$clientInbox): void {
+                    $clientInbox[] = $msg;
+                },
+                sendToUpstream: static function (array $msg): void {
+                },
+                workspace: $workspace,
+            );
+
+            $uri = UriMapper::pathToUri($file);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => ['rootUri' => UriMapper::pathToUri($projectDir)],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => [
+                    'textDocument' => ['uri' => $uri, 'languageId' => 'tphp', 'version' => 1, 'text' => $src],
+                ],
+            ]);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 91,
+                'method' => 'textDocument/completion',
+                'params' => [
+                    'textDocument' => ['uri' => $uri],
+                    'position' => ['line' => 4, 'character' => 12],
+                ],
+            ]);
+
+            $proxy->handleUpstreamMessage([
+                'jsonrpc' => '2.0',
+                'id' => 91,
+                'result' => [
+                    [
+                        'label' => 'TypePHP',
+                        'kind' => 7,
+                        'additionalTextEdits' => [
+                            [
+                                'range' => [
+                                    'start' => ['line' => 1, 'character' => 0],
+                                    'end' => ['line' => 1, 'character' => 0],
+                                ],
+                                'newText' => "use TypePHP\\TypePHP;\n",
+                            ],
+                        ],
+                    ],
+                ],
+            ]);
+
+            $edit = end($clientInbox)['result'][0]['additionalTextEdits'][0];
+            expect($edit['newText'])->toBe("\nuse TypePHP\\TypePHP;\n");
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 92,
+                'method' => 'textDocument/completion',
+                'params' => [
+                    'textDocument' => ['uri' => $uri],
+                    'position' => ['line' => 4, 'character' => 12],
+                ],
+            ]);
+
+            $proxy->handleUpstreamMessage([
+                'jsonrpc' => '2.0',
+                'id' => 92,
+                'result' => [
+                    [
+                        'label' => 'TypePHP',
+                        'kind' => 7,
+                        'additionalTextEdits' => [
+                            [
+                                'range' => [
+                                    'start' => ['line' => 0, 'character' => 30],
+                                    'end' => ['line' => 0, 'character' => 30],
+                                ],
+                                'newText' => "\nuse TypePHP\\TypePHP;\n",
+                            ],
+                        ],
+                    ],
+                ],
+            ]);
+
+            $editAfterOpen = end($clientInbox)['result'][0]['additionalTextEdits'][0];
+            expect($editAfterOpen['newText'])->toBe("\n\nuse TypePHP\\TypePHP;");
+
+            $groupedSrc = "<?php\n\nuse Foo\\Bar;\n\nclass Box<T> {}\n";
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didChange',
+                'params' => [
+                    'textDocument' => ['uri' => $uri, 'version' => 2],
+                    'contentChanges' => [['text' => $groupedSrc]],
+                ],
+            ]);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 93,
+                'method' => 'textDocument/completion',
+                'params' => [
+                    'textDocument' => ['uri' => $uri],
+                    'position' => ['line' => 4, 'character' => 10],
+                ],
+            ]);
+
+            $proxy->handleUpstreamMessage([
+                'jsonrpc' => '2.0',
+                'id' => 93,
+                'result' => [
+                    [
+                        'label' => 'TypePHP',
+                        'kind' => 7,
+                        'additionalTextEdits' => [
+                            [
+                                'range' => [
+                                    'start' => ['line' => 2, 'character' => 0],
+                                    'end' => ['line' => 2, 'character' => 0],
+                                ],
+                                'newText' => "use TypePHP\\TypePHP;\n",
+                            ],
+                        ],
+                    ],
+                ],
+            ]);
+
+            $groupedEdit = end($clientInbox)['result'][0]['additionalTextEdits'][0];
+            expect($groupedEdit['newText'])->toBe("use TypePHP\\TypePHP;\n");
         } finally {
             lspTestRemoveDir($projectDir);
             lspTestRemoveDir($shadowDir);

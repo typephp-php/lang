@@ -1629,6 +1629,9 @@ final class ProxyServer
                         }
                         $mappedAdd = $this->mapTextEditToSource($addArr, $map, $pending);
                         if ($mappedAdd !== null) {
+                            if ($pending['source'] !== null) {
+                                $mappedAdd = self::normalizeAutoImportEdit($mappedAdd, $pending['source']);
+                            }
                             $mappedAdditional[] = $mappedAdd;
                         }
                     }
@@ -1687,25 +1690,36 @@ final class ProxyServer
      */
     private static function sanitizeCompletionSnippetItem(array $item): array
     {
+        $kind = self::asInt($item['kind'] ?? null);
+        $isClass = $kind === 7;
         $insertFormat = self::asInt($item['insertTextFormat'] ?? null);
-        if ($insertFormat !== 2) {
+
+        if (! $isClass && $insertFormat !== 2) {
             return $item;
         }
 
-        $kind = self::asInt($item['kind'] ?? null);
         if ($kind !== null && ! \in_array($kind, [2, 3, 4, 7], true)) {
             return $item;
         }
 
         $rawInsert = self::asString($item['insertText'] ?? null);
         if ($rawInsert !== null) {
-            $item['insertText'] = CompletionEnricher::stripCallableSnippetArgs($rawInsert);
+            $updated = CompletionEnricher::stripCallableSnippetArgs($rawInsert, stripParens: $isClass);
+            $item['insertText'] = $updated;
+            if ($isClass && $updated !== $rawInsert && $insertFormat === 2) {
+                $item['insertTextFormat'] = 1;
+            }
         }
 
         $te = self::asArray($item['textEdit'] ?? null);
         if ($te !== null && \is_string($te['newText'] ?? null)) {
-            $te['newText'] = CompletionEnricher::stripCallableSnippetArgs($te['newText']);
+            $rawNewText = $te['newText'];
+            $updatedNewText = CompletionEnricher::stripCallableSnippetArgs($rawNewText, stripParens: $isClass);
+            $te['newText'] = $updatedNewText;
             $item['textEdit'] = $te;
+            if ($isClass && $updatedNewText !== $rawNewText && $insertFormat === 2) {
+                $item['insertTextFormat'] = 1;
+            }
         }
 
         return $item;
@@ -1744,6 +1758,118 @@ final class ProxyServer
         $textEdit['range'] = $mappedRange;
 
         return $textEdit;
+    }
+
+    /**
+     * Ensures auto-imported `use ...;` completion edits have a blank line after `<?php`,
+     * `declare(...);`, or `namespace ...;` headers and before non-`use` declarations,
+     * without adding extra blank lines between existing `use` statements.
+     *
+     * @param array<string, mixed> $textEdit
+     *
+     * @return array<string, mixed>
+     */
+    private static function normalizeAutoImportEdit(array $textEdit, string $source): array
+    {
+        $newText = self::asString($textEdit['newText'] ?? null);
+        $range = self::asArray($textEdit['range'] ?? null);
+        if ($newText === null || $range === null) {
+            return $textEdit;
+        }
+
+        $trimmedNew = trim($newText);
+        if (! str_starts_with($trimmedNew, 'use ') || ! str_ends_with($trimmedNew, ';')) {
+            return $textEdit;
+        }
+
+        $start = self::asArray($range['start'] ?? null);
+        $end = self::asArray($range['end'] ?? null);
+        $sLine = self::asInt($start['line'] ?? null);
+        $sChar = self::asInt($start['character'] ?? null);
+        $eLine = self::asInt($end['line'] ?? null);
+        $eChar = self::asInt($end['character'] ?? null);
+
+        if ($sLine === null || $sChar === null || $eLine === null || $eChar === null) {
+            return $textEdit;
+        }
+
+        if ($sLine !== $eLine || $sChar !== $eChar) {
+            return $textEdit;
+        }
+
+        $nl = str_contains($source, "\r\n") ? "\r\n" : "\n";
+        $lines = explode("\n", $source);
+        $lineCount = \count($lines);
+
+        $beforeText = '';
+        $isAtLineStart = $sChar === 0;
+        if ($isAtLineStart && $sLine > 0 && isset($lines[$sLine - 1])) {
+            $beforeText = rtrim($lines[$sLine - 1], "\r");
+        } elseif (! $isAtLineStart && isset($lines[$sLine])) {
+            $lineStr = rtrim($lines[$sLine], "\r");
+            $byteCol = CompletionEnricher::utf16PositionToByteOffset($lineStr, 0, $sChar);
+            $beforeText = substr($lineStr, 0, $byteCol);
+        }
+
+        if (self::isPhpHeaderLine($beforeText)) {
+            if ($isAtLineStart) {
+                if (! str_starts_with($newText, "\n") && ! str_starts_with($newText, "\r\n")) {
+                    $newText = $nl . $newText;
+                }
+            } elseif (! str_starts_with($newText, "\n\n") && ! str_starts_with($newText, "\r\n\r\n")) {
+                if (str_starts_with($newText, "\r\n")) {
+                    $newText = "\r\n" . $newText;
+                } elseif (str_starts_with($newText, "\n")) {
+                    $newText = "\n" . $newText;
+                } else {
+                    $newText = $nl . $nl . $newText;
+                }
+            }
+        }
+
+        $afterLineIdx = $isAtLineStart ? $eLine : ($eLine + 1);
+        $hasLineAfter = $afterLineIdx < $lineCount;
+        $afterTrimmed = $hasLineAfter ? trim(rtrim($lines[$afterLineIdx], "\r")) : '';
+
+        if ($hasLineAfter && $afterTrimmed === '') {
+            if (str_ends_with($newText, "\r\n\r\n")) {
+                $newText = substr($newText, 0, -2);
+            } elseif (str_ends_with($newText, "\n\n")) {
+                $newText = substr($newText, 0, -1);
+            } elseif (! $isAtLineStart && str_ends_with($newText, "\r\n")) {
+                $newText = substr($newText, 0, -2);
+            } elseif (! $isAtLineStart && str_ends_with($newText, "\n")) {
+                $newText = substr($newText, 0, -1);
+            }
+        } elseif ($hasLineAfter && ! str_starts_with($afterTrimmed, 'use ')) {
+            if (str_ends_with($newText, "\r\n") && ! str_ends_with($newText, "\r\n\r\n")) {
+                $newText .= "\r\n";
+            } elseif (str_ends_with($newText, "\n") && ! str_ends_with($newText, "\n\n")) {
+                $newText .= "\n";
+            } elseif (! str_ends_with($newText, "\n")) {
+                $newText .= $nl . $nl;
+            }
+        }
+
+        $textEdit['newText'] = $newText;
+
+        return $textEdit;
+    }
+
+    private static function isPhpHeaderLine(string $line): bool
+    {
+        $t = strtolower(trim($line));
+        if ($t === '<?php' || $t === '<?') {
+            return true;
+        }
+        if (str_starts_with($t, '<?php ') && str_ends_with($t, ';') && str_contains($t, 'declare')) {
+            return true;
+        }
+        if (str_starts_with($t, 'declare(') && str_ends_with($t, ';')) {
+            return true;
+        }
+
+        return str_starts_with($t, 'namespace ') && str_ends_with($t, ';');
     }
 
     /**
