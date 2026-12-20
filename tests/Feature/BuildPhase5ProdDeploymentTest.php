@@ -359,7 +359,7 @@ TPHP);
 
             $proc = phase5RunPhp(<<<PHP
 spl_autoload_register(static function (string \$class): void {
-    if (str_starts_with(\$class, 'P5Side\\')) {
+    if (str_starts_with(\$class, 'P5Side\\\\')) {
         \$file = {$srcDir} . substr(\$class, 7) . '.php';
         if (is_file(\$file)) {
             require_once \$file;
