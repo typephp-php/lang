@@ -442,4 +442,37 @@ PHP);
             hoverTestRemoveDir($tmpDir);
         }
     });
+
+    test('displays @param and @return descriptions when upstream hover only shows template/param/return type headers without prose', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+class Box<T>
+{
+    /**
+     * @param T $item This is a description
+     * @return T The stored item
+     */
+    public function add(T $item): T
+    {
+        return $item;
+    }
+}
+TPHP;
+
+        $upstreamHover = [
+            'kind' => 'markdown',
+            'value' => "**template** `T`\n\n**\$item** `T`\n\n**return** `T`\n\n```php\n<?php\nclass Box {\n    public function add(mixed \$item): mixed;\n}\n```",
+        ];
+
+        $enriched = HoverEnricher::enrich($upstreamHover, $tphp, 'src/Box.tphp');
+
+        expect($enriched['value'])->toContain('class Box<T> {')
+            ->and($enriched['value'])->toContain('public function add(T $item): T;')
+            ->and($enriched['value'])->toContain('- `$item` — This is a description')
+            ->and($enriched['value'])->toContain('**Returns:** The stored item')
+            ->and($enriched['value'])->toContain('**template** `T`')
+            ->and($enriched['value'])->toContain('**$item** `T`')
+        ;
+    });
 });

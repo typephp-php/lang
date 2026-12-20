@@ -191,8 +191,7 @@ final class HoverEnricher
             $normBuffers[UriMapper::normalizePath($path)] = $buf;
         }
 
-        $upstreamHasParamInfo = self::upstreamContainsParamInfo($parts['before']);
-        $upstreamHasReturnInfo = self::upstreamContainsReturnInfo($parts['before']);
+        $upstreamDescText = self::extractUpstreamDescriptionLines(self::stripInheritDoc($parts['before']));
 
         if ($target['kind'] === 'function') {
             $rendered = self::renderFunctionHover(
@@ -201,8 +200,7 @@ final class HoverEnricher
                 $currentFilePath,
                 $normProjectRoot,
                 $normBuffers,
-                ! $upstreamHasParamInfo,
-                ! $upstreamHasReturnInfo,
+                $upstreamDescText,
             );
         } else {
             $rendered = self::renderClassOrMemberHover(
@@ -213,8 +211,7 @@ final class HoverEnricher
                 $currentFilePath,
                 $normProjectRoot,
                 $normBuffers,
-                ! $upstreamHasParamInfo,
-                ! $upstreamHasReturnInfo,
+                $upstreamDescText,
             );
         }
 
@@ -243,8 +240,7 @@ final class HoverEnricher
         string $currentFilePath,
         ?string $projectRoot,
         array $openBuffers,
-        bool $includeParamDescs,
-        bool $includeReturnDesc,
+        string $upstreamDescText,
     ): ?array {
         $classDecl = self::resolveClassDecl($fqcn, $currentSource, $currentFilePath, $projectRoot, $openBuffers);
         if ($classDecl === null) {
@@ -280,7 +276,7 @@ final class HoverEnricher
             if ($classMarkdown !== '') {
                 $docParts[] = $classMarkdown;
             }
-            $ctorMarkdown = self::formatDocblockMarkdown($ctorDoc, includeParamDescs: $includeParamDescs, includeReturnDesc: false);
+            $ctorMarkdown = self::formatDocblockMarkdown($ctorDoc, includeParamDescs: true, includeReturnDesc: false, upstreamDescText: $upstreamDescText);
             if ($ctorMarkdown !== '' && $ctorMarkdown !== $classMarkdown) {
                 $docParts[] = $ctorMarkdown;
             }
@@ -302,7 +298,7 @@ final class HoverEnricher
             $memberLine = '    ' . self::formatMethodSignature($method, $methodDoc, isConstructor: false) . ';';
             $shortClassHeader = self::formatClassShortHeader($classDecl, $classDoc);
             $sig = "<?php\n{$nsLine}{$shortClassHeader} {\n{$memberLine}\n}";
-            $docs = self::formatDocblockMarkdown($methodDoc, includeParamDescs: $includeParamDescs, includeReturnDesc: $includeReturnDesc);
+            $docs = self::formatDocblockMarkdown($methodDoc, includeParamDescs: true, includeReturnDesc: true, upstreamDescText: $upstreamDescText);
 
             return ['signature' => $sig, 'docs' => $docs];
         }
@@ -360,8 +356,7 @@ final class HoverEnricher
         string $currentFilePath,
         ?string $projectRoot,
         array $openBuffers,
-        bool $includeParamDescs,
-        bool $includeReturnDesc,
+        string $upstreamDescText,
     ): ?array {
         $fnDecl = self::resolveFunctionDecl($fqcn, $currentSource, $currentFilePath, $projectRoot, $openBuffers);
         if ($fnDecl === null) {
@@ -372,7 +367,7 @@ final class HoverEnricher
         $nsLine = $fnDecl['namespace'] !== '' ? ("namespace {$fnDecl['namespace']};\n") : '';
         $fnLine = self::formatFunctionSignature($fnDecl, $fnDoc) . ';';
         $sig = "<?php\n{$nsLine}{$fnLine}";
-        $docs = self::formatDocblockMarkdown($fnDoc, includeParamDescs: $includeParamDescs, includeReturnDesc: $includeReturnDesc);
+        $docs = self::formatDocblockMarkdown($fnDoc, includeParamDescs: true, includeReturnDesc: true, upstreamDescText: $upstreamDescText);
 
         return ['signature' => $sig, 'docs' => $docs];
     }
@@ -535,18 +530,35 @@ final class HoverEnricher
         return $stripped;
     }
 
-    private static function upstreamContainsParamInfo(string $beforeFence): bool
+    /**
+     * Strips `**template** \`...\``, `**$var** \`...\``, and `**return** \`...\`` header lines
+     * from upstream hover Markdown so per-tag deduplication only checks actual prose descriptions.
+     */
+    private static function extractUpstreamDescriptionLines(string $beforeFence): string
     {
-        if (self::isBareParamHeader(self::stripInheritDoc($beforeFence))) {
-            return false;
+        if ($beforeFence === '') {
+            return '';
         }
 
-        return str_contains($beforeFence, '**$') || str_contains($beforeFence, '`$');
-    }
+        /** @var list<string> $lines */
+        $lines = [];
+        foreach (explode("\n", str_replace("\r\n", "\n", $beforeFence)) as $line) {
+            $t = trim($line);
+            if ($t === '') {
+                continue;
+            }
+            if (
+                str_starts_with($t, '**$')
+                || str_starts_with($t, '**template**')
+                || str_starts_with($t, '**return**')
+                || str_starts_with($t, '`$')
+            ) {
+                continue;
+            }
+            $lines[] = $t;
+        }
 
-    private static function upstreamContainsReturnInfo(string $beforeFence): bool
-    {
-        return stripos($beforeFence, '**return**') !== false;
+        return self::collapseWhitespace(implode(' ', $lines));
     }
 
     private static function isBareParamHeader(string $text): bool
@@ -1050,6 +1062,7 @@ final class HoverEnricher
         array $doc,
         bool $includeParamDescs,
         bool $includeReturnDesc,
+        string $upstreamDescText = '',
     ): string {
         $blocks = [];
 
@@ -1066,13 +1079,15 @@ final class HoverEnricher
         if ($includeParamDescs) {
             $paramLines = [];
             foreach ($doc['params'] as $var => $info) {
-                if ($info['description'] !== '') {
-                    $paramLines[] = "- `{$var}` — {$info['description']}";
+                $desc = $info['description'];
+                if ($desc !== '' && ! self::descriptionAlreadyShown($upstreamDescText, $desc)) {
+                    $paramLines[] = "- `{$var}` — {$desc}";
                 }
             }
             foreach ($doc['paramOuts'] as $var => $info) {
-                if ($info['description'] !== '') {
-                    $paramLines[] = "- `out {$var}` — {$info['description']}";
+                $desc = $info['description'];
+                if ($desc !== '' && ! self::descriptionAlreadyShown($upstreamDescText, $desc)) {
+                    $paramLines[] = "- `out {$var}` — {$desc}";
                 }
             }
             if ($paramLines !== []) {
@@ -1080,8 +1095,11 @@ final class HoverEnricher
             }
         }
 
-        if ($includeReturnDesc && $doc['return'] !== null && $doc['return']['description'] !== '') {
-            $blocks[] = '**Returns:** ' . $doc['return']['description'];
+        if ($includeReturnDesc && $doc['return'] !== null) {
+            $retDesc = $doc['return']['description'];
+            if ($retDesc !== '' && ! self::descriptionAlreadyShown($upstreamDescText, $retDesc)) {
+                $blocks[] = '**Returns:** ' . $retDesc;
+            }
         }
 
         if ($doc['var'] !== null && $doc['var']['description'] !== '') {
@@ -1105,6 +1123,17 @@ final class HoverEnricher
         }
 
         return implode("\n\n", $blocks);
+    }
+
+    private static function descriptionAlreadyShown(string $upstreamDescText, string $desc): bool
+    {
+        if ($upstreamDescText === '') {
+            return false;
+        }
+
+        $norm = self::collapseWhitespace($desc);
+
+        return $norm !== '' && str_contains($upstreamDescText, $norm);
     }
 
     /**
