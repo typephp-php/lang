@@ -64,13 +64,7 @@ final class ShadowWorkspace
             @mkdir($shadowRoot, 0775, true);
         }
 
-        foreach (['composer.json', 'composer.lock', 'vendor'] as $topEntry) {
-            $src = $projectRoot . '/' . $topEntry;
-            $dst = $shadowRoot . '/' . $topEntry;
-            if (file_exists($src)) {
-                self::ensureSymlinkOrCopy($src, $dst);
-            }
-        }
+        $this->syncTopLevelComposerEntries();
 
         if (! is_dir($projectRoot)) {
             return;
@@ -134,6 +128,77 @@ final class ShadowWorkspace
     }
 
     /**
+     * Ensures top-level `composer.json`, `composer.lock`, and `vendor` symlinks/copies
+     * stay synchronized with the project root (including after `composer install`/`update`).
+     */
+    public function syncTopLevelComposerEntries(): void
+    {
+        $shadowRoot = $this->uriMapper->shadowRoot();
+        $projectRoot = $this->uriMapper->projectRoot();
+
+        if (! is_dir($shadowRoot)) {
+            @mkdir($shadowRoot, 0775, true);
+        }
+
+        foreach (['composer.json', 'composer.lock', 'vendor'] as $topEntry) {
+            $src = $projectRoot . '/' . $topEntry;
+            $dst = $shadowRoot . '/' . $topEntry;
+
+            if (file_exists($src)) {
+                self::ensureSymlinkOrCopy($src, $dst);
+            } elseif (is_link($dst) || is_file($dst)) {
+                @unlink($dst);
+            }
+        }
+    }
+
+    /**
+     * Synchronizes a handwritten `.php` file event (`1` created, `2` changed, `3` deleted)
+     * into the shadow workspace when not shadowed by a `.tphp` file of the same name.
+     */
+    public function syncPhpFile(string $realPhpPath, int $changeType): void
+    {
+        $norm = UriMapper::normalizePath($realPhpPath);
+        $projectRoot = $this->uriMapper->projectRoot();
+        if (! str_starts_with($norm, $projectRoot . '/')) {
+            return;
+        }
+
+        $rel = substr($norm, \strlen($projectRoot) + 1);
+        $firstSegment = explode('/', $rel, 2)[0];
+        if (isset(self::SKIP_DIRS[$firstSegment])) {
+            return;
+        }
+
+        if (str_ends_with(strtolower($norm), '.php')) {
+            $tphpSibling = substr($norm, 0, -4) . '.tphp';
+            if (is_file($tphpSibling)) {
+                return;
+            }
+        }
+
+        $shadowPhp = $this->uriMapper->toShadowPath($norm);
+
+        if ($changeType === 3) {
+            if (is_link($shadowPhp) || is_file($shadowPhp)) {
+                @unlink($shadowPhp);
+            }
+
+            return;
+        }
+
+        if (! is_file($norm)) {
+            return;
+        }
+
+        $parentDir = \dirname($shadowPhp);
+        if (! is_dir($parentDir)) {
+            @mkdir($parentDir, 0775, true);
+        }
+        self::ensureSymlinkOrCopy($norm, $shadowPhp);
+    }
+
+    /**
      * Writes transpiled PHP content for a `.tphp` file into its corresponding shadow `.php` path.
      */
     public function writeShadowFile(string $realTphpPath, string $transpiledPhp): string
@@ -183,6 +248,16 @@ final class ShadowWorkspace
             }
             @unlink($dst);
         } elseif (file_exists($dst)) {
+            if (is_file($src) && is_file($dst)) {
+                clearstatcache(true, $src);
+                clearstatcache(true, $dst);
+                $srcMtime = @filemtime($src);
+                $dstMtime = @filemtime($dst);
+                if ($srcMtime !== false && $dstMtime !== false && $dstMtime < $srcMtime) {
+                    @copy($src, $dst);
+                }
+            }
+
             return;
         }
 

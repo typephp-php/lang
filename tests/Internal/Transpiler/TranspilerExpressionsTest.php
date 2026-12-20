@@ -375,4 +375,27 @@ TPHP;
             ->and(Transpiler::transpile($comparisons, 'src/Cmp.tphp'))->toContain('$z = $a < string([1]);')
         ;
     });
+
+    test('rejects empty <> and < > on typed local declarations and reports them as tolerant/LSP diagnostics', function () {
+        foreach (
+            [
+                "<?php\nBox<> \$box = new Box<int>();\n",
+                "<?php\nBox< > \$box = new Box<int>();\n",
+                "<?php\nBox<> \$box;\n",
+                "<?php\nlist<Box<>> \$items = [];\n",
+                "<?php\n?Box<> \$maybe = null;\n",
+                "<?php\nClosure<>(): void \$cb = fn () => null;\n",
+            ] as $badLocal
+        ) {
+            expect(static fn () => Transpiler::transpile($badLocal, 'src/EmptyLocal.tphp'))
+                ->toThrow(TranspileError::class, 'cannot be empty')
+            ;
+
+            $res = TypePHP\Lang\Lang::transpileWithMap($badLocal, 'src/EmptyLocal.tphp', tolerant: true, lspMode: true);
+            expect($res->hasErrors())->toBeTrue()
+                ->and($res->diagnostics[0]->getLine())->toBe(2)
+                ->and($res->diagnostics[0]->getMessage())->toContain('cannot be empty')
+            ;
+        }
+    });
 });

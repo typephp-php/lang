@@ -108,6 +108,22 @@ final class ProxyServer
      */
     private array $docHasSyntaxError = [];
 
+    private const COMPOSER_WATCH_FILES = [
+        'composer.json',
+        'composer.lock',
+        'vendor/composer/installed.json',
+        'vendor/composer/autoload_psr4.php',
+    ];
+
+    /**
+     * Last observed mtimes (`-1` when absent) for Composer metadata files under `$projectRoot`.
+     *
+     * @var array<string, int>
+     */
+    private array $composerWatchState = [];
+
+    private float $lastComposerPollAt = 0.0;
+
     /**
      * @param callable(array<string, mixed>): void $sendToClient
      * @param callable(array<string, mixed>): void $sendToUpstream
@@ -466,6 +482,7 @@ final class ProxyServer
             }
 
             if ($changed === 0) {
+                $proxy->pollWorkspaceChanges();
                 $status = proc_get_status($proc);
                 if (! $status['running'] && feof($upStdout)) {
                     break;
@@ -494,6 +511,8 @@ final class ProxyServer
                     @fwrite(\STDERR, $chunk);
                 }
             }
+
+            $proxy->pollWorkspaceChanges();
         }
 
         @fclose($upStdin);
@@ -507,6 +526,95 @@ final class ProxyServer
         @proc_close($proc);
 
         return $proxy->exitCode();
+    }
+
+    /**
+     * Detects out-of-band `composer install` / `composer update` changes (even when `vendor/` and
+     * `composer.lock` are ignored by editor watchers), refreshes shadow symlinks, and notifies
+     * the upstream PHP LSP using shadow workspace URIs.
+     */
+    public function pollWorkspaceChanges(bool $force = false): void
+    {
+        if ($this->workspace === null || $this->shutdownRequested || $this->exitRequested) {
+            return;
+        }
+
+        $now = microtime(true);
+        if (! $force && ($now - $this->lastComposerPollAt) < 0.5) {
+            return;
+        }
+        $this->lastComposerPollAt = $now;
+
+        $projectRoot = $this->workspace->uriMapper()->projectRoot();
+        /** @var list<array{uri: string, type: int}> $changes */
+        $changes = [];
+        $vendorMetadataChanged = false;
+        $hasLockChange = false;
+
+        foreach (self::COMPOSER_WATCH_FILES as $relPath) {
+            $absPath = $projectRoot . '/' . $relPath;
+            clearstatcache(true, $absPath);
+            $mtime = is_file($absPath) ? (@filemtime($absPath) ?: 0) : -1;
+            $prev = $this->composerWatchState[$relPath] ?? -1;
+
+            if ($mtime === $prev) {
+                continue;
+            }
+
+            $this->composerWatchState[$relPath] = $mtime;
+            $changeType = $prev === -1 ? 1 : ($mtime === -1 ? 3 : 2);
+            $changes[] = [
+                'uri' => $this->workspace->uriMapper()->toShadowUri(UriMapper::pathToUri($absPath)),
+                'type' => $changeType,
+            ];
+
+            if ($relPath === 'composer.lock') {
+                $hasLockChange = true;
+            } elseif (str_starts_with($relPath, 'vendor/')) {
+                $vendorMetadataChanged = true;
+            }
+        }
+
+        if ($changes === []) {
+            return;
+        }
+
+        $this->workspace->syncTopLevelComposerEntries();
+        GenericArityChecker::reset();
+
+        if ($vendorMetadataChanged && ! $hasLockChange) {
+            $lockPath = $projectRoot . '/composer.lock';
+            $triggerPath = is_file($lockPath) ? $lockPath : ($projectRoot . '/composer.json');
+            if (is_file($triggerPath)) {
+                $changes[] = [
+                    'uri' => $this->workspace->uriMapper()->toShadowUri(UriMapper::pathToUri($triggerPath)),
+                    'type' => 2,
+                ];
+            }
+        }
+
+        ($this->sendToUpstream)([
+            'jsonrpc' => '2.0',
+            'method' => 'workspace/didChangeWatchedFiles',
+            'params' => [
+                'changes' => $changes,
+            ],
+        ]);
+    }
+
+    private function snapshotComposerWatchState(): void
+    {
+        if ($this->workspace === null) {
+            return;
+        }
+
+        $projectRoot = $this->workspace->uriMapper()->projectRoot();
+        foreach (self::COMPOSER_WATCH_FILES as $relPath) {
+            $absPath = $projectRoot . '/' . $relPath;
+            clearstatcache(true, $absPath);
+            $this->composerWatchState[$relPath] = is_file($absPath) ? (@filemtime($absPath) ?: 0) : -1;
+        }
+        $this->lastComposerPollAt = microtime(true);
     }
 
     /**
@@ -534,6 +642,7 @@ final class ProxyServer
         }
 
         $this->workspace->syncAll();
+        $this->snapshotComposerWatchState();
         $mapper = $this->workspace->uriMapper();
         if ($wslPrefix !== '') {
             $mapper->setClientUriPrefix($wslPrefix);
@@ -572,6 +681,7 @@ final class ProxyServer
      */
     private function handleDidOpen(array $msg): void
     {
+        $this->pollWorkspaceChanges();
         $params = self::asArray($msg['params'] ?? null);
         $textDoc = self::asArray($params['textDocument'] ?? null);
         $realUri = self::asString($textDoc['uri'] ?? null);
@@ -755,6 +865,7 @@ final class ProxyServer
      */
     private function handleCompletion(array $msg, int|string|null $id): void
     {
+        $this->pollWorkspaceChanges();
         $params = self::asArray($msg['params'] ?? null);
         $textDoc = self::asArray($params['textDocument'] ?? null);
         $position = self::asArray($params['position'] ?? null);
@@ -1878,6 +1989,8 @@ final class ProxyServer
 
             if ($method === 'workspace/didChangeWatchedFiles' && isset($params['changes']) && \is_array($params['changes'])) {
                 $rewrittenChanges = [];
+                $syncComposerNeeded = false;
+
                 foreach ($params['changes'] as $change) {
                     $cArr = self::asArray($change);
                     if ($cArr === null) {
@@ -1885,10 +1998,11 @@ final class ProxyServer
                     }
                     $cUri = self::asString($cArr['uri'] ?? null);
                     if ($cUri !== null) {
+                        $cPath = UriMapper::uriToPath($cUri);
+                        $cType = self::asInt($cArr['type'] ?? null) ?? 2;
                         $resolved = $this->resolveShadowTarget($cUri);
+
                         if ($resolved !== null) {
-                            $cPath = UriMapper::uriToPath($cUri);
-                            $cType = self::asInt($cArr['type'] ?? null);
                             if (
                                 $cPath !== null
                                 && UriMapper::isTphpPath($cPath)
@@ -1909,10 +2023,33 @@ final class ProxyServer
                                 }
                             }
                             $cArr['uri'] = $resolved['shadowUri'];
+                        } elseif ($cPath !== null && $this->workspace !== null) {
+                            $projectRoot = $this->workspace->uriMapper()->projectRoot();
+                            if ($cPath === $projectRoot || str_starts_with($cPath, $projectRoot . '/')) {
+                                $rel = $cPath === $projectRoot ? '' : substr($cPath, \strlen($projectRoot) + 1);
+                                if (
+                                    $rel === 'composer.json'
+                                    || $rel === 'composer.lock'
+                                    || $rel === 'vendor'
+                                    || str_starts_with($rel, 'vendor/')
+                                ) {
+                                    $syncComposerNeeded = true;
+                                } elseif (str_ends_with(strtolower($cPath), '.php')) {
+                                    $this->workspace->syncPhpFile($cPath, $cType);
+                                }
+                                $cArr['uri'] = $this->workspace->uriMapper()->toShadowUri($cUri);
+                            }
                         }
                     }
                     $rewrittenChanges[] = $cArr;
                 }
+
+                if ($syncComposerNeeded && $this->workspace !== null) {
+                    $this->workspace->syncTopLevelComposerEntries();
+                    $this->snapshotComposerWatchState();
+                    GenericArityChecker::reset();
+                }
+
                 $params['changes'] = $rewrittenChanges;
             }
 

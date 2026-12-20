@@ -1386,4 +1386,77 @@ TPHP;
             ->and($upstreamInbox[0])->toBe(['jsonrpc' => '2.0', 'id' => 900, 'result' => null])
         ;
     });
+
+    test('ProxyServer rewrites composer/vendor/php watched files to shadow URIs and polls out-of-band composer install/update changes', function () {
+        $projectDir = lspTestCreateDir('tphp-composer-watch-proj');
+        $shadowDir = lspTestCreateDir('tphp-composer-watch-shadow');
+
+        try {
+            mkdir($projectDir . '/src', 0777, true);
+            file_put_contents($projectDir . '/composer.json', (string) json_encode(['require' => []]));
+
+            $workspace = new ShadowWorkspace($projectDir, $shadowDir);
+            /** @var list<array<string, mixed>> $upstreamInbox */
+            $upstreamInbox = [];
+
+            $proxy = new ProxyServer(
+                sendToClient: static function (array $msg): void {
+                },
+                sendToUpstream: static function (array $msg) use (&$upstreamInbox): void {
+                    $upstreamInbox[] = $msg;
+                },
+                workspace: $workspace,
+            );
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => ['rootUri' => UriMapper::pathToUri($projectDir)],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
+
+            $newPhp = $projectDir . '/src/Plain.php';
+            file_put_contents($newPhp, "<?php\nclass Plain {}\n");
+
+            $upstreamInbox = [];
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'workspace/didChangeWatchedFiles',
+                'params' => [
+                    'changes' => [
+                        ['uri' => UriMapper::pathToUri($newPhp), 'type' => 1],
+                        ['uri' => UriMapper::pathToUri($projectDir . '/composer.json'), 'type' => 2],
+                    ],
+                ],
+            ]);
+
+            expect($upstreamInbox[0]['params']['changes'][0]['uri'])->toBe(UriMapper::pathToUri($shadowDir . '/src/Plain.php'))
+                ->and($upstreamInbox[0]['params']['changes'][1]['uri'])->toBe(UriMapper::pathToUri($shadowDir . '/composer.json'))
+                ->and(is_file($shadowDir . '/src/Plain.php'))->toBeTrue()
+            ;
+
+            mkdir($projectDir . '/vendor/composer', 0777, true);
+            file_put_contents($projectDir . '/composer.lock', '{"packages":[]}');
+            file_put_contents($projectDir . '/vendor/composer/installed.json', '{"packages":[]}');
+            file_put_contents($projectDir . '/vendor/composer/autoload_psr4.php', "<?php\nreturn [];\n");
+
+            $upstreamInbox = [];
+            $proxy->pollWorkspaceChanges(force: true);
+
+            expect($upstreamInbox)->toHaveCount(1)
+                ->and($upstreamInbox[0]['method'])->toBe('workspace/didChangeWatchedFiles')
+                ->and(is_dir($shadowDir . '/vendor'))->toBeTrue()
+                ->and(is_file($shadowDir . '/composer.lock'))->toBeTrue()
+            ;
+
+            $notifiedUris = array_column($upstreamInbox[0]['params']['changes'], 'uri');
+            expect($notifiedUris)->toContain(UriMapper::pathToUri($shadowDir . '/composer.lock'))
+                ->and($notifiedUris)->toContain(UriMapper::pathToUri($shadowDir . '/vendor/composer/installed.json'))
+            ;
+        } finally {
+            lspTestRemoveDir($projectDir);
+            lspTestRemoveDir($shadowDir);
+        }
+    });
 });

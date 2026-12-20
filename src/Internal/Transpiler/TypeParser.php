@@ -169,7 +169,17 @@ final class TypeParser
     ): array {
         $openTok = $stream->current();
         if ($openTok !== null && $openTok->id === \T_IS_NOT_EQUAL && $openTok->text === '<>') {
-            throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $openTok->line);
+            if (! $deferUnknownError) {
+                throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $openTok->line);
+            }
+            $deferredError ??= new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $openTok->line);
+            $stream->advance();
+
+            return [
+                'phpDocArgs' => [],
+                'endOffset' => $openTok->pos + 2,
+                'endLine' => $openTok->line,
+            ];
         }
         if ($openTok === null || $openTok->text !== '<') {
             throw new TranspileError('Expected `<` to start generic argument list', $stream->sourceFile(), $stream->currentLine());
@@ -180,7 +190,17 @@ final class TypeParser
         $stream->skipTrivia();
 
         if ($stream->isClosingAngle()) {
-            throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $openLine);
+            if (! $deferUnknownError) {
+                throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $openLine);
+            }
+            $deferredError ??= new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $openLine);
+            $closeTok = $stream->consumeClosingAngle();
+
+            return [
+                'phpDocArgs' => [],
+                'endOffset' => $closeTok !== null ? $closeTok->pos + 1 : $stream->currentOffset(),
+                'endLine' => $closeTok !== null ? $closeTok->line : $openLine,
+            ];
         }
 
         /** @var list<string> $args */
@@ -737,7 +757,20 @@ final class TypeParser
         }
 
         if ($rawNext !== null && $rawNext->id === \T_IS_NOT_EQUAL && $rawNext->text === '<>') {
-            throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $rawNext->line);
+            if (! $deferUnknownError) {
+                throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $rawNext->line);
+            }
+            $deferredError ??= new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $rawNext->line);
+            $stream->advance();
+            [$native] = NativeTypeLowerer::lowerIdentifier($name, $templates, $aliasNativeTypes, $isProperty, $isReturn);
+
+            return [
+                'phpDoc' => $name . '<>',
+                'native' => $native,
+                'isRich' => true,
+                'endOffset' => $rawNext->pos + 2,
+                'endLine' => $rawNext->line,
+            ];
         }
 
         if ($rawNext !== null && $rawNext->text === '<') {
@@ -1028,7 +1061,28 @@ final class TypeParser
         $openTok = $stream->current();
 
         if ($openTok !== null && $openTok->id === \T_IS_NOT_EQUAL && $openTok->text === '<>') {
-            throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $openTok->line);
+            if (! $deferUnknownError) {
+                throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $openTok->line);
+            }
+            $deferredError ??= new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $openTok->line);
+            $stream->advance();
+            $stream->skipTrivia();
+            $next = $stream->current();
+            if ($next === null || ($next->text !== '(' && ! isset(self::CAST_TOKENS[$next->id]))) {
+                $stream->rollback($cp);
+
+                return null;
+            }
+
+            return self::parseNamedCallableSignature(
+                $stream,
+                $baseName . '<>',
+                $templates,
+                $aliasNativeTypes,
+                $isProperty,
+                $deferUnknownError,
+                $deferredError,
+            );
         }
         if ($openTok === null || $openTok->text !== '<') {
             return null;
@@ -1039,7 +1093,28 @@ final class TypeParser
         $stream->skipTrivia();
 
         if ($stream->isClosingAngle()) {
-            throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $openLine);
+            if (! $deferUnknownError) {
+                throw new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $openLine);
+            }
+            $deferredError ??= new TranspileError('Generic argument list `<>` cannot be empty', $stream->sourceFile(), $openLine);
+            $stream->consumeClosingAngle();
+            $stream->skipTrivia();
+            $next = $stream->current();
+            if ($next === null || ($next->text !== '(' && ! isset(self::CAST_TOKENS[$next->id]))) {
+                $stream->rollback($cp);
+
+                return null;
+            }
+
+            return self::parseNamedCallableSignature(
+                $stream,
+                $baseName . '<>',
+                $templates,
+                $aliasNativeTypes,
+                $isProperty,
+                $deferUnknownError,
+                $deferredError,
+            );
         }
 
         $callableTemplates = $templates;
