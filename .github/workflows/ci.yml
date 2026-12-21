@@ -97,6 +97,20 @@ jobs:
       - name: Run Pest test suite
         run: vendor/bin/pest --compact
 
+      - name: Diagnose PHP 8.6 shutdown abort
+        if: matrix.os == 'ubuntu-latest' && matrix.php == '8.6' && failure()
+        run: |
+          php -v
+          echo "=== Per-file crash check ==="
+          for f in $(find tests -type f \( -name '*Test.php' -o -name '*Test.tphp' \) | sort); do
+            if ! php vendor/pestphp/pest/bin/pest "$f" --compact >/dev/null 2>&1; then
+              echo "FAILED/ABORTED: $f"
+            fi
+          done
+          echo "=== GDB backtrace ==="
+          sudo apt-get update -qq && sudo apt-get install -y -qq gdb
+          gdb -batch -ex "set pagination off" -ex "run vendor/pestphp/pest/bin/pest --compact" -ex "bt" php
+
       - name: Run Pest test suite (parallel)
         if: matrix.os == 'ubuntu-latest'
         run: vendor/bin/pest --parallel --compact
