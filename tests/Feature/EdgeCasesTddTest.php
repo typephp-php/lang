@@ -126,4 +126,44 @@ describe('TDD: Transform Cache Preprocessor Versioning & PHP 8.4 Widened Set Hoo
             $obj->broken = 5;
         })->toThrow(TypePHPTypeError::class, 'positive-int');
     });
+
+    test('compiles and executes native PHP 8.3+ typed class constants with runtime enforcement', function () {
+        $tmpDir = edgeTddCreateTempDir('tphp-typed-const');
+        $constFile = $tmpDir . '/ConfigHolder.tphp';
+        $ns = 'EdgeTypedConst_' . bin2hex(random_bytes(3));
+
+        try {
+            file_put_contents($constFile, <<<TPHP
+<?php
+
+namespace {$ns};
+
+class ConfigHolder
+{
+    public const positive-int MAX_ITEMS = 100;
+    public const non-empty-string LABEL = 'active';
+}
+TPHP);
+
+            TypePHP::setConfig([
+                'include' => [$tmpDir . '/**'],
+                'cache' => false,
+            ]);
+            Lang::boot();
+
+            require_once $constFile;
+
+            $fqcn = $ns . '\\ConfigHolder';
+            $ref = new ReflectionClass($fqcn);
+            $constRef = $ref->getReflectionConstant('MAX_ITEMS');
+
+            expect($fqcn::MAX_ITEMS)->toBe(100)
+                ->and($fqcn::LABEL)->toBe('active')
+                ->and($constRef)->not()->toBeFalse()
+                ->and((string) $constRef->getType())->toBe('int')
+            ;
+        } finally {
+            edgeTddRemoveDir($tmpDir);
+        }
+    });
 });

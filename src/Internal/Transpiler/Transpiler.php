@@ -10,7 +10,7 @@ use TypePHP\Lang\SourceMap;
 use TypePHP\Lang\TranspileResult;
 
 /**
- * Structural Phase 1 transpiler converting .tphp source into valid PHP 8.2+ with squished PHPDocs
+ * Structural Phase 1 transpiler converting .tphp source into valid PHP 8.3+ with squished PHPDocs
  * (or multi-line PHPDocs in LSP mode) and exact 1-to-1 line preservation.
  *
  * Instantiated once per transpilation pass with flat declared properties for direct Zend Engine

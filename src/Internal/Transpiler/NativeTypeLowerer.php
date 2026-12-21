@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace TypePHP\Lang\Internal\Transpiler;
 
 /**
- * Lowers parsed .tphp / PHPDoc type atoms, unions, and intersections into valid PHP 8.2+ native type hints.
+ * Lowers parsed .tphp / PHPDoc type atoms, unions, and intersections into valid PHP 8.3+ native type hints.
  *
  * @internal
  */
@@ -201,7 +201,7 @@ final class NativeTypeLowerer
     }
 
     /**
-     * Normalizes and deduplicates a union of lowered native PHP type strings into valid PHP 8.2+ syntax.
+     * Normalizes and deduplicates a union of lowered native PHP type strings into valid PHP 8.3+ syntax.
      *
      * @param list<string> $members
      */
@@ -310,7 +310,7 @@ final class NativeTypeLowerer
     }
 
     /**
-     * Lowers an intersection of native PHP type strings into a valid PHP 8.2+ intersection or fallback.
+     * Lowers an intersection of native PHP type strings into a valid PHP 8.3+ intersection or fallback.
      *
      * @param list<string> $members
      */

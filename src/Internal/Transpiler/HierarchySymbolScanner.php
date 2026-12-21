@@ -13,7 +13,7 @@ use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
 /**
  * Resolves ancestor class/interface/trait method parameters and invariant property types across
  * same-file declarations, loaded Reflection symbols, and disk `.tphp`/`.php` files (without autoloading)
- * so multi-level overrides stay compatible with PHP 8.2–8.4+ variance rules.
+ * so multi-level overrides stay compatible with PHP 8.3–8.4+ variance rules.
  *
  * @phpstan-type ClassMeta array{
  *     parents: list<string>,

@@ -192,7 +192,7 @@ final class Lang
     }
 
     /**
-     * Transpiles `.tphp` source code into valid PHP 8.2+ with squished PHPDocs and 1-to-1 line numbers.
+     * Transpiles `.tphp` source code into valid PHP 8.3+ with squished PHPDocs and 1-to-1 line numbers.
      */
     public static function transpile(string $source, string $filePath = ''): string
     {

@@ -36,8 +36,10 @@ function lspTestRemoveDir(string $dir): void
             continue;
         }
         $path = $item->getPathname();
-        $useRmdir = $item->isDir()
-            || (\DIRECTORY_SEPARATOR === '\\' && $item->isLink() && ! is_file($path));
+        $useRmdir = \DIRECTORY_SEPARATOR === '\\'
+            ? ($item->isDir() || ($item->isLink() && ! is_file($path)))
+            : (! $item->isLink() && $item->isDir());
+
         if ($useRmdir) {
             @rmdir($path);
         } else {
