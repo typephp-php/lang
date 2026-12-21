@@ -35,11 +35,13 @@ function lspTestRemoveDir(string $dir): void
         if (! ($item instanceof SplFileInfo)) {
             continue;
         }
-        $useRmdir = $item->isDir() && (\DIRECTORY_SEPARATOR === '\\' || ! $item->isLink());
+        $path = $item->getPathname();
+        $useRmdir = $item->isDir()
+            || (\DIRECTORY_SEPARATOR === '\\' && $item->isLink() && ! is_file($path));
         if ($useRmdir) {
-            @rmdir($item->getPathname());
+            @rmdir($path);
         } else {
-            @unlink($item->getPathname());
+            @unlink($path);
         }
     }
 
@@ -395,8 +397,8 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 ])
             ;
         } finally {
-            lspTestRemoveDir($projectDir);
             lspTestRemoveDir($shadowDir);
+            lspTestRemoveDir($projectDir);
         }
     });
 
@@ -665,8 +667,8 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 ->and(is_file($shadowDir . '/src/Added.php'))->toBeTrue()
             ;
         } finally {
-            lspTestRemoveDir($projectDir);
             lspTestRemoveDir($shadowDir);
+            lspTestRemoveDir($projectDir);
         }
     });
 
@@ -752,8 +754,8 @@ describe('LSP Proxy Foundation (Transport, UriMapper, CompletionEnricher, Diagno
                 ->and($warnDiag['params']['diagnostics'][0]['range']['start']['line'])->toBe(6)
             ;
         } finally {
-            lspTestRemoveDir($projectDir);
             lspTestRemoveDir($shadowDir);
+            lspTestRemoveDir($projectDir);
         }
     });
 
@@ -1010,8 +1012,8 @@ TPHP;
             $localLabels = array_column(end($clientInbox)['result'], 'label');
             expect($localLabels)->toContain('ServiceCode');
         } finally {
-            lspTestRemoveDir($projectDir);
             lspTestRemoveDir($shadowDir);
+            lspTestRemoveDir($projectDir);
         }
     });
 
@@ -1261,8 +1263,8 @@ TPHP;
             $labels = array_column(end($clientInbox)['result'], 'label');
             expect($labels)->toContain('type');
         } finally {
-            lspTestRemoveDir($projectDir);
             lspTestRemoveDir($shadowDir);
+            lspTestRemoveDir($projectDir);
         }
     });
 
@@ -1354,8 +1356,8 @@ TPHP;
                 ->and($rangeRes['result'])->not()->toBeEmpty()
             ;
         } finally {
-            lspTestRemoveDir($projectDir);
             lspTestRemoveDir($shadowDir);
+            lspTestRemoveDir($projectDir);
         }
     });
 
@@ -1471,8 +1473,8 @@ TPHP;
                 ->and($notifiedUris)->toContain(UriMapper::pathToUri($shadowDir . '/vendor/composer/installed.json'))
             ;
         } finally {
-            lspTestRemoveDir($projectDir);
             lspTestRemoveDir($shadowDir);
+            lspTestRemoveDir($projectDir);
         }
     });
 
@@ -1645,8 +1647,8 @@ TPHP;
                 ->and($res['result'][0]['command']['arguments'][2][0]['range']['start']['line'])->toBe(8)
             ;
         } finally {
-            lspTestRemoveDir($projectDir);
             lspTestRemoveDir($shadowDir);
+            lspTestRemoveDir($projectDir);
         }
     });
 
@@ -1800,8 +1802,8 @@ TPHP;
             $groupedEdit = end($clientInbox)['result'][0]['additionalTextEdits'][0];
             expect($groupedEdit['newText'])->toBe("use TypePHP\\TypePHP;\n");
         } finally {
-            lspTestRemoveDir($projectDir);
             lspTestRemoveDir($shadowDir);
+            lspTestRemoveDir($projectDir);
         }
     });
 
@@ -1937,8 +1939,8 @@ TPHP;
         } finally {
             ComposerProjectIndex::reset();
             CompletionEnricher::reset();
-            lspTestRemoveDir($projectDir);
             lspTestRemoveDir($shadowDir);
+            lspTestRemoveDir($projectDir);
         }
     });
 

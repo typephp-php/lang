@@ -272,7 +272,7 @@ final class ShadowWorkspace
 
     private static function removeLinkOrFile(string $path): void
     {
-        if (\DIRECTORY_SEPARATOR === '\\' && is_dir($path)) {
+        if (\DIRECTORY_SEPARATOR === '\\' && (is_dir($path) || (is_link($path) && ! is_file($path)))) {
             @rmdir($path);
 
             return;
