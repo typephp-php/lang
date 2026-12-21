@@ -97,42 +97,67 @@ jobs:
       - name: Run Pest test suite
         run: vendor/bin/pest --compact
 
-      - name: Bisect first-class callables crash on PHP 8.6
+      - name: Isolate PHP 8.6 pipe crash
         if: always() && matrix.os == 'ubuntu-latest' && matrix.php == '8.6'
         run: |
-          for m in fcc_run fcc_fail_neg fcc_fail_type fcc_fail_static fcc_fail_complex pipe_valid pipe_fail; do
-            echo "--- $m ---"
-            USE_ZEND_ALLOC=0 php -r '
-              require "vendor/autoload.php";
-              $fixtures = str_replace("\\", "/", realpath("tests/Fixtures"));
-              \TypePHP\TypePHP::setConfig(["include" => [$fixtures . "/**"], "cache" => false]);
-              \TypePHP\Lang\Lang::boot();
-              $mode = $argv[1];
-              require_once $fixtures . "/Fcc/functions.tphp";
-              if ($mode === "fcc_run") { \TypePHP\Lang\Tests\Fixtures\Fcc\FccRunner::run(); }
-              if ($mode === "fcc_fail_neg") { try { \TypePHP\Lang\Tests\Fixtures\Fcc\FccRunner::failDirectFccNegativeInt(); } catch (\Throwable) {} }
-              if ($mode === "fcc_fail_type") { try { \TypePHP\Lang\Tests\Fixtures\Fcc\FccRunner::failDirectFccWrongType(); } catch (\Throwable) {} }
-              if ($mode === "fcc_fail_static") { try { \TypePHP\Lang\Tests\Fixtures\Fcc\FccRunner::failStaticFccEmptyString(); } catch (\Throwable) {} }
-              if ($mode === "fcc_fail_complex") { try { \TypePHP\Lang\Tests\Fixtures\Fcc\FccRunner::failComplexReceiverFccEmptyReturn(); } catch (\Throwable) {} }
-              if ($mode === "pipe_valid") { require_once $fixtures . "/Php85/functions.tphp"; \TypePHP\Lang\Tests\Fixtures\Php85\PipeRunner::runValid(); }
-              if ($mode === "pipe_fail") { require_once $fixtures . "/Php85/functions.tphp"; try { \TypePHP\Lang\Tests\Fixtures\Php85\PipeRunner::failInvalidPipe(); } catch (\Throwable) {} }
-              echo "OK:$mode\n";
-            ' "$m" || echo "CRASHED: $m (exit $?)"
+          php -v
+          php -i | grep -E "opcache\.enable_cli|opcache\.jit" || true
+
+          echo "=== 1. Pure PHP (-n, no Composer, no StreamWrapper, no TypePHP) ==="
+          for case in compile_only pipe_trim pipe_user_fn pipe_static_fn pipe_new_box pipe_full pipe_fail; do
+            echo "--- pure:$case ---"
+            USE_ZEND_ALLOC=0 php -n -d zend.assertions=-1 -r '
+              $case = $argv[1];
+              function id(mixed $x): mixed { return $x; }
+              function toPositiveInt(string $raw): int { return (int) $raw; }
+              class Box { public function __construct(public mixed $value) {} }
+              function consumeBox(Box $box): int { return $box->value; }
+              class PipeRepro {
+                public static function runTrim(): string { return " 42 " |> trim(...); }
+                public static function runUserFn(): int { return "42" |> toPositiveInt(...); }
+                public static function runStaticFn(): mixed {
+                  return 42 |> (static fn (mixed ...$a): mixed => id(...$a));
+                }
+                public static function runNewBox(): int {
+                  return (new Box(42)) |> consumeBox(...);
+                }
+                public static function runFull(): int {
+                  $v = " 42 "
+                    |> trim(...)
+                    |> toPositiveInt(...)
+                    |> (static fn (mixed ...$a): mixed => id(...$a));
+                  return (new Box($v)) |> consumeBox(...);
+                }
+                public static function runFail(): int {
+                  return "-7"
+                    |> toPositiveInt(...)
+                    |> (static fn (mixed ...$a): mixed => id(...$a));
+                }
+              }
+              if ($case === "pipe_trim") PipeRepro::runTrim();
+              if ($case === "pipe_user_fn") PipeRepro::runUserFn();
+              if ($case === "pipe_static_fn") PipeRepro::runStaticFn();
+              if ($case === "pipe_new_box") PipeRepro::runNewBox();
+              if ($case === "pipe_full") PipeRepro::runFull();
+              if ($case === "pipe_fail") PipeRepro::runFail();
+              echo "OK:$case\n";
+            ' "$case" || echo "CRASHED: pure:$case (exit $?)"
           done
-          echo "=== Without TypePHP Phase 2 (Phase 1 only) ==="
-          for m in fcc_run pipe_valid; do
-            echo "--- phase1_only $m ---"
+
+          echo "=== 2. Isolate Php85 fixtures (Phase 1 only) ==="
+          for case in funcs_only autoload_only call_run_valid; do
+            echo "--- p1:$case ---"
             USE_ZEND_ALLOC=0 php -r '
               require "vendor/autoload.php";
               $fixtures = str_replace("\\", "/", realpath("tests/Fixtures"));
               \TypePHP\TypePHP::setConfig(["enabled" => false, "include" => [$fixtures . "/**"], "cache" => false]);
               \TypePHP\Lang\Lang::boot();
-              $mode = $argv[1];
-              require_once $fixtures . "/Fcc/functions.tphp";
-              if ($mode === "fcc_run") { \TypePHP\Lang\Tests\Fixtures\Fcc\FccRunner::run(); }
-              if ($mode === "pipe_valid") { require_once $fixtures . "/Php85/functions.tphp"; \TypePHP\Lang\Tests\Fixtures\Php85\PipeRunner::runValid(); }
-              echo "OK:$mode\n";
-            ' "$m" || echo "CRASHED: phase1_only $m (exit $?)"
+              $case = $argv[1];
+              require_once $fixtures . "/Php85/functions.tphp";
+              if ($case === "autoload_only") class_exists(\TypePHP\Lang\Tests\Fixtures\Php85\PipeRunner::class);
+              if ($case === "call_run_valid") \TypePHP\Lang\Tests\Fixtures\Php85\PipeRunner::runValid();
+              echo "OK:$case\n";
+            ' "$case" || echo "CRASHED: p1:$case (exit $?)"
           done
 
       - name: Run Pest test suite (parallel)
