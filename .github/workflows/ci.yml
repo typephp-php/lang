@@ -97,19 +97,27 @@ jobs:
       - name: Run Pest test suite
         run: vendor/bin/pest --compact
 
-      - name: Diagnose PHP 8.6 shutdown abort
+      - name: Isolate TypePHPIntegrationTest crash on PHP 8.6
         if: matrix.os == 'ubuntu-latest' && matrix.php == '8.6' && failure()
         run: |
-          php -v
-          echo "=== Per-file crash check ==="
-          for f in $(find tests -type f \( -name '*Test.php' -o -name '*Test.tphp' \) | sort); do
-            if ! php vendor/pestphp/pest/bin/pest "$f" --compact >/dev/null 2>&1; then
-              echo "FAILED/ABORTED: $f"
-            fi
+          echo "=== Runtime INI ==="
+          php -r 'var_dump(["version" => PHP_VERSION, "opcache.enable_cli" => ini_get("opcache.enable_cli"), "opcache.jit" => ini_get("opcache.jit")]);'
+          echo "=== Per-test inside TypePHPIntegrationTest.php ==="
+          for pat in \
+            "reified generics" \
+            "typestate transitions" \
+            "standalone .tphp" \
+            "F-bounded" \
+            "chained new Box" \
+            "PHP 8.4 class property hooks" \
+            "first-class callables" \
+            "file-scoped top-level"; do
+            echo "--- Filter: $pat ---"
+            php vendor/pestphp/pest/bin/pest tests/Feature/TypePHPIntegrationTest.php --filter="$pat" --compact || echo "CRASHED/FAILED: $pat (exit $?)"
           done
-          echo "=== GDB backtrace ==="
-          sudo apt-get update -qq && sudo apt-get install -y -qq gdb
-          gdb -batch -ex "set pagination off" -ex "run vendor/pestphp/pest/bin/pest --compact" -ex "bt" php
+          echo "=== Retry full file without opcache.enable_cli / GC ==="
+          php -d opcache.enable_cli=0 vendor/pestphp/pest/bin/pest tests/Feature/TypePHPIntegrationTest.php --compact || echo "FAILED without opcache.enable_cli (exit $?)"
+          php -d zend.enable_gc=0 vendor/pestphp/pest/bin/pest tests/Feature/TypePHPIntegrationTest.php --compact || echo "FAILED without gc (exit $?)"
 
       - name: Run Pest test suite (parallel)
         if: matrix.os == 'ubuntu-latest'
