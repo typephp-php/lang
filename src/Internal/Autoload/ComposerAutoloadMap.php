@@ -281,8 +281,14 @@ final class ComposerAutoloadMap
         /** @var list<ClassLoader> $loaders */
         $loaders = [];
 
+        if (class_exists(ClassLoader::class, false)) {
+            foreach (ClassLoader::getRegisteredLoaders() as $loader) {
+                $loaders[] = $loader;
+            }
+        }
+
         foreach (spl_autoload_functions() as $autoloader) {
-            if (\is_array($autoloader) && $autoloader[0] instanceof ClassLoader) {
+            if (\is_array($autoloader) && $autoloader[0] instanceof ClassLoader && ! \in_array($autoloader[0], $loaders, true)) {
                 $loaders[] = $autoloader[0];
             }
         }

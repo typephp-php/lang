@@ -201,4 +201,53 @@ TPHP;
             removeTempDirRecursive($tmpDir);
         }
     });
+
+    test('TphpAutoloader and ComposerAutoloadMap remain compatible when autoloaders are wrapped like Symfony DebugClassLoader', function () {
+        TphpAutoloader::register();
+
+        $origFunctions = spl_autoload_functions();
+        $wrapped = [];
+
+        foreach ($origFunctions as $fn) {
+            spl_autoload_unregister($fn);
+        }
+
+        try {
+            foreach ($origFunctions as $fn) {
+                $isFinder = \is_array($fn) && method_exists($fn[0], 'findFile');
+                if ($isFinder && \is_string($fn[0])) {
+                    throw new RuntimeException('Autoloader registered as [class-string, method] with findFile() breaks Symfony DebugClassLoader');
+                }
+
+                $wrapper = static function (string $class) use ($fn): void {
+                    $fn($class);
+                };
+                $wrapped[] = [$wrapper, $fn];
+                spl_autoload_register($wrapper);
+            }
+
+            $foundSelf = TphpAutoloader::findFile(TphpAutoloader::class);
+            expect($foundSelf)->toBeNull();
+
+            $tmpDir = createTempAutoloadDir();
+
+            try {
+                mkdir($tmpDir . '/src', 0777, true);
+                $tphpFile = $tmpDir . '/src/WrappedBox.tphp';
+                file_put_contents($tphpFile, "<?php\nnamespace WrappedTest;\nclass WrappedBox<T> {}\n");
+
+                Lang::addPsr4('WrappedTest\\', $tmpDir . '/src');
+                expect(TphpAutoloader::findFile('WrappedTest\\WrappedBox'))->toBe($tphpFile);
+            } finally {
+                removeTempDirRecursive($tmpDir);
+            }
+        } finally {
+            foreach ($wrapped as [$wrapper]) {
+                spl_autoload_unregister($wrapper);
+            }
+            foreach ($origFunctions as $fn) {
+                spl_autoload_register($fn);
+            }
+        }
+    });
 });

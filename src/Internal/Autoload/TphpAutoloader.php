@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Internal\Autoload;
 
+use Closure;
+
 /**
  * Registers `.tphp` autoloading with PHP (`spl_autoload_register`) and exposes `findFile()`
  * for `TypePHP::registerClassLocator()` so cross-file `import type` and templates resolve cleanly.
@@ -14,13 +16,21 @@ final class TphpAutoloader
 {
     private static bool $registered = false;
 
+    /**
+     * @var (Closure(string): void)|null
+     */
+    private static ?Closure $autoloadCallback = null;
+
     public static function register(): void
     {
         if (self::$registered) {
             return;
         }
 
-        spl_autoload_register([self::class, 'loadClass']);
+        self::$autoloadCallback = static function (string $fqcn): void {
+            self::loadClass($fqcn);
+        };
+        spl_autoload_register(self::$autoloadCallback);
         self::$registered = true;
     }
 
@@ -30,7 +40,10 @@ final class TphpAutoloader
             return;
         }
 
-        spl_autoload_unregister([self::class, 'loadClass']);
+        if (self::$autoloadCallback !== null) {
+            spl_autoload_unregister(self::$autoloadCallback);
+            self::$autoloadCallback = null;
+        }
         self::$registered = false;
     }
 
