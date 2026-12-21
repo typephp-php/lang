@@ -98,7 +98,7 @@ jobs:
         run: vendor/bin/pest --compact
 
       - name: Bisect first-class callables crash on PHP 8.6
-        if: matrix.os == 'ubuntu-latest' && matrix.php == '8.6'
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.php == '8.6'
         run: |
           for m in fcc_run fcc_fail_neg fcc_fail_type fcc_fail_static fcc_fail_complex pipe_valid pipe_fail; do
             echo "--- $m ---"
