@@ -11,17 +11,17 @@ class PipeRunner
     public static function runValid(): int
     {
         $v = ' 42 '
-            |> trim(...)
-            |> toPositiveInt(...)
+            |> \trim(...)
+            |> \TypePHP\Lang\Tests\Fixtures\Php85\toPositiveInt(...)
             |> id<positive-int>(...);
 
-        return new Box<positive-int>($v) |> consumeBox(...);
+        return new Box<positive-int>($v) |> \TypePHP\Lang\Tests\Fixtures\Php85\consumeBox(...);
     }
 
     public static function failInvalidPipe(): int
     {
         return '-7'
-            |> toPositiveInt(...)
+            |> \TypePHP\Lang\Tests\Fixtures\Php85\toPositiveInt(...)
             |> id<positive-int>(...);
     }
 }
