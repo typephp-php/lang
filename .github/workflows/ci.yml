@@ -97,10 +97,9 @@ jobs:
       - name: Run Pest test suite
         run: vendor/bin/pest --compact
 
-      - name: Isolate TypePHPIntegrationTest crash on PHP 8.6
-        if: matrix.os == 'ubuntu-latest' && matrix.php == '8.6' && failure()
+      - name: Isolate TypePHPIntegrationTest on PHP 8.6
+        if: matrix.os == 'ubuntu-latest' && matrix.php == '8.6'
         run: |
-          echo "=== Runtime INI ==="
           php -r 'var_dump(["version" => PHP_VERSION, "opcache.enable_cli" => ini_get("opcache.enable_cli"), "opcache.jit" => ini_get("opcache.jit")]);'
           echo "=== Per-test inside TypePHPIntegrationTest.php ==="
           for pat in \
@@ -113,11 +112,15 @@ jobs:
             "first-class callables" \
             "file-scoped top-level"; do
             echo "--- Filter: $pat ---"
-            php vendor/pestphp/pest/bin/pest tests/Feature/TypePHPIntegrationTest.php --filter="$pat" --compact || echo "CRASHED/FAILED: $pat (exit $?)"
+            for i in 1 2 3; do
+              php vendor/pestphp/pest/bin/pest tests/Feature/TypePHPIntegrationTest.php --filter="$pat" --compact || echo "CRASHED/FAILED: $pat run $i (exit $?)"
+            done
           done
-          echo "=== Retry full file without opcache.enable_cli / GC ==="
+          echo "=== Full file without opcache.enable_cli / GC ==="
           php -d opcache.enable_cli=0 vendor/pestphp/pest/bin/pest tests/Feature/TypePHPIntegrationTest.php --compact || echo "FAILED without opcache.enable_cli (exit $?)"
           php -d zend.enable_gc=0 vendor/pestphp/pest/bin/pest tests/Feature/TypePHPIntegrationTest.php --compact || echo "FAILED without gc (exit $?)"
+          echo "=== Full file with USE_ZEND_ALLOC=0 ==="
+          USE_ZEND_ALLOC=0 php vendor/pestphp/pest/bin/pest tests/Feature/TypePHPIntegrationTest.php --compact || echo "FAILED with USE_ZEND_ALLOC=0 (exit $?)"
 
       - name: Run Pest test suite (parallel)
         if: matrix.os == 'ubuntu-latest'
