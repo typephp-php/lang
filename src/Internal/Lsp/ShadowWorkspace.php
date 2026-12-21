@@ -160,11 +160,11 @@ final class ShadowWorkspace
     {
         $norm = UriMapper::normalizePath($realPhpPath);
         $projectRoot = $this->uriMapper->projectRoot();
-        if (! str_starts_with($norm, $projectRoot . '/')) {
+        $rel = UriMapper::relativePathIfInside($norm, $projectRoot);
+        if ($rel === null) {
             return;
         }
 
-        $rel = substr($norm, \strlen($projectRoot) + 1);
         $firstSegment = explode('/', $rel, 2)[0];
         if (isset(self::SKIP_DIRS[$firstSegment])) {
             return;
@@ -200,17 +200,32 @@ final class ShadowWorkspace
 
     /**
      * Writes transpiled PHP content for a `.tphp` file into its corresponding shadow `.php` path.
+     * Refuses to write to any `.tphp` path or outside the isolated shadow workspace root.
      */
     public function writeShadowFile(string $realTphpPath, string $transpiledPhp): string
     {
         $shadowPhp = $this->uriMapper->toShadowPath($realTphpPath);
+        $shadowRoot = $this->uriMapper->shadowRoot();
+
+        if (
+            UriMapper::isTphpPath($shadowPhp)
+            || UriMapper::relativePathIfInside($shadowPhp, $shadowRoot) === null
+            || UriMapper::pathsEqual($shadowPhp, $realTphpPath)
+        ) {
+            $normReal = UriMapper::normalizePath($realTphpPath);
+            $hashKey = (\strlen($normReal) >= 2 && ctype_alpha($normReal[0]) && $normReal[1] === ':')
+                ? strtolower($normReal)
+                : $normReal;
+            $shadowPhp = $shadowRoot . '/_external/' . sha1($hashKey) . '.php';
+        }
+
         $parentDir = \dirname($shadowPhp);
         if (! is_dir($parentDir)) {
             @mkdir($parentDir, 0775, true);
         }
 
         if (is_link($shadowPhp)) {
-            @unlink($shadowPhp);
+            self::removeLinkOrFile($shadowPhp);
         }
 
         @file_put_contents($shadowPhp, $transpiledPhp);

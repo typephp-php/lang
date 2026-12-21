@@ -1999,4 +1999,42 @@ TPHP;
         );
         expect(array_column($nestedItems, 'label'))->toBe(['$prefix', '$mid', '$local']);
     });
+
+    test('UriMapper and ShadowWorkspace never overwrite real .tphp files on Windows drive-case mismatches or out-of-root opens', function () {
+        $winMapper = new UriMapper('C:/PHP/test-project', 'C:/Users/dev/AppData/Local/Temp/tphp-lsp-win');
+        $lowerUri = 'file:///c%3A/PHP/test-project/src/Collection/GenericCollection.tphp';
+        $lowerPath = (string) UriMapper::uriToPath($lowerUri);
+
+        expect($winMapper->toShadowPath($lowerPath))
+            ->toBe('C:/Users/dev/AppData/Local/Temp/tphp-lsp-win/src/Collection/GenericCollection.php')
+            ->and($winMapper->toShadowPath('c:/php/test-project/src/Box.tphp'))
+            ->toBe('C:/Users/dev/AppData/Local/Temp/tphp-lsp-win/src/Box.php')
+            ->and($winMapper->toShadowPath('D:/outside/Standalone.tphp'))
+            ->toStartWith('C:/Users/dev/AppData/Local/Temp/tphp-lsp-win/_external/')
+            ->and($winMapper->toShadowPath('D:/outside/Standalone.tphp'))
+            ->toEndWith('.php')
+        ;
+
+        $projectDir = lspTestCreateDir('tphp-save-proj');
+        $outsideDir = lspTestCreateDir('tphp-save-outside');
+        $shadowDir = lspTestCreateDir('tphp-save-shadow');
+
+        try {
+            $outsideTphp = $outsideDir . '/Outside.tphp';
+            $originalSource = "<?php\n\nclass Outside<T> {}\n";
+            file_put_contents($outsideTphp, $originalSource);
+
+            $workspace = new ShadowWorkspace($projectDir, $shadowDir);
+            $writtenShadow = $workspace->writeShadowFile($outsideTphp, "<?php\n/** @template T */\nclass Outside {}\n");
+
+            expect($writtenShadow)->toStartWith($shadowDir . '/_external/')
+                ->and($writtenShadow)->toEndWith('.php')
+                ->and((string) file_get_contents($outsideTphp))->toBe($originalSource)
+            ;
+        } finally {
+            lspTestRemoveDir($shadowDir);
+            lspTestRemoveDir($projectDir);
+            lspTestRemoveDir($outsideDir);
+        }
+    });
 });

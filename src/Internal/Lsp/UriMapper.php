@@ -96,6 +96,43 @@ final class UriMapper
         return rtrim($norm, '/');
     }
 
+    /**
+     * Returns the relative path inside `$root` if `$path` resides strictly within `$root`
+     * (comparing Windows drive letters and NTFS paths case-insensitively), or `null` otherwise.
+     */
+    public static function relativePathIfInside(string $path, string $root): ?string
+    {
+        $normPath = self::normalizePath($path);
+        $normRoot = self::normalizePath($root);
+
+        if ($normRoot === '' || $normRoot === '/') {
+            return str_starts_with($normPath, '/') ? ltrim($normPath, '/') : null;
+        }
+
+        $isWin = self::isWindowsPath($normPath) || self::isWindowsPath($normRoot);
+        $cmpPath = $isWin ? strtolower($normPath) : $normPath;
+        $cmpRoot = $isWin ? strtolower($normRoot) : $normRoot;
+        $prefix = $cmpRoot . '/';
+
+        if (! str_starts_with($cmpPath, $prefix)) {
+            return null;
+        }
+
+        return substr($normPath, \strlen($normRoot) + 1);
+    }
+
+    public static function pathsEqual(string $a, string $b): bool
+    {
+        $normA = self::normalizePath($a);
+        $normB = self::normalizePath($b);
+
+        if (self::isWindowsPath($normA) || self::isWindowsPath($normB)) {
+            return strtolower($normA) === strtolower($normB);
+        }
+
+        return $normA === $normB;
+    }
+
     public static function pathToUri(string $path, string $wslPrefix = ''): string
     {
         $norm = str_replace('\\', '/', $path);
@@ -153,16 +190,23 @@ final class UriMapper
     public function toShadowPath(string $realPath): string
     {
         $norm = self::normalizePath($realPath);
-        if (! str_starts_with($norm, $this->projectRoot . '/')) {
-            return $norm;
+        $rel = self::relativePathIfInside($norm, $this->projectRoot);
+
+        if ($rel !== null) {
+            if (self::isTphpPath($rel)) {
+                $rel = substr($rel, 0, -5) . '.php';
+            }
+
+            return $this->shadowRoot . '/' . $rel;
         }
 
-        $rel = substr($norm, \strlen($this->projectRoot) + 1);
-        if (self::isTphpPath($rel)) {
-            $rel = substr($rel, 0, -5) . '.php';
+        if (self::isTphpPath($norm)) {
+            $hashKey = self::isWindowsPath($norm) ? strtolower($norm) : $norm;
+
+            return $this->shadowRoot . '/_external/' . sha1($hashKey) . '.php';
         }
 
-        return $this->shadowRoot . '/' . $rel;
+        return $norm;
     }
 
     public function toShadowUri(string $realUri): string
@@ -172,11 +216,11 @@ final class UriMapper
             return $realUri;
         }
 
-        if ($path === $this->projectRoot) {
+        if (self::pathsEqual($path, $this->projectRoot)) {
             return $this->shadowRootUri();
         }
 
-        if (! str_starts_with($path, $this->projectRoot . '/')) {
+        if (self::relativePathIfInside($path, $this->projectRoot) === null && ! self::isTphpPath($path)) {
             return $realUri;
         }
 
@@ -193,15 +237,15 @@ final class UriMapper
             return $shadowUri;
         }
 
-        if ($path === $this->shadowRoot) {
+        if (self::pathsEqual($path, $this->shadowRoot)) {
             return self::pathToUri($this->projectRoot, $this->clientUriPrefix);
         }
 
-        if (! str_starts_with($path, $this->shadowRoot . '/')) {
+        $rel = self::relativePathIfInside($path, $this->shadowRoot);
+        if ($rel === null) {
             return $shadowUri;
         }
 
-        $rel = substr($path, \strlen($this->shadowRoot) + 1);
         $realDirect = $this->projectRoot . '/' . $rel;
 
         if (str_ends_with(strtolower($rel), '.php')) {
@@ -212,5 +256,10 @@ final class UriMapper
         }
 
         return self::pathToUri($realDirect, $this->clientUriPrefix);
+    }
+
+    private static function isWindowsPath(string $normPath): bool
+    {
+        return \strlen($normPath) >= 2 && ctype_alpha($normPath[0]) && $normPath[1] === ':';
     }
 }
