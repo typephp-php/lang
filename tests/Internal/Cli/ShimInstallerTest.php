@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use TypePHP\Lang\Internal\Cli\CommandRunner;
 use TypePHP\Lang\Internal\Cli\ShimInstaller;
+use TypePHP\Lang\Internal\Cli\ShimUninstallCommand;
 
 function shimTestCreateDir(): string
 {
@@ -162,6 +164,139 @@ describe('ShimInstaller: Idempotency & No Side Effects (TDD)', function () {
                 ;
             }
         } finally {
+            shimTestRemoveDir($tmpDir);
+        }
+    });
+
+    test('uninstall() idempotently removes TypePHP shims even when TPHP_NO_SHIM=1 while preserving custom binaries, symlinks, and vendor/bin/tphp', function () {
+        $tmpDir = shimTestCreateDir();
+        $fakeHome = $tmpDir . '/home';
+        $fakeUserBin = $fakeHome . '/bin';
+        $fakeLocalBin = $fakeHome . '/.local/bin';
+        $otherBin = $fakeHome . '/other-bin';
+        $fakeRepo = $tmpDir . '/repo';
+        $fakeBin = $fakeRepo . '/bin/tphp';
+        $fakeVendorBin = $fakeRepo . '/vendor/bin/tphp';
+
+        $envKeys = ['HOME', 'USERPROFILE', 'APPDATA', 'PATH', 'TPHP_NO_SHIM'];
+        $envBackup = [];
+        foreach ($envKeys as $key) {
+            $envBackup[$key] = getenv($key);
+        }
+
+        try {
+            mkdir($fakeUserBin, 0777, true);
+            mkdir($fakeLocalBin, 0777, true);
+            mkdir($otherBin, 0777, true);
+            mkdir($fakeRepo . '/bin', 0777, true);
+            mkdir($fakeRepo . '/vendor/bin', 0777, true);
+
+            file_put_contents($fakeBin, "#!/usr/bin/env php\n<?php echo 'ok';\n");
+            file_put_contents($fakeVendorBin, "#!/usr/bin/env php\n<?php // vendor bin\n");
+
+            putenv('HOME=' . $fakeHome);
+            putenv('USERPROFILE=' . $fakeHome);
+            putenv('APPDATA=' . $fakeHome . '/AppData/Roaming');
+            putenv('PATH=' . $fakeUserBin);
+            putenv('TPHP_NO_SHIM=0');
+
+            $installed = ShimInstaller::install($fakeBin);
+            $userShim = $fakeUserBin . '/tphp';
+            $localShim = $fakeLocalBin . '/tphp';
+            expect($installed)->toContain($userShim)
+                ->and($installed)->toContain($localShim)
+            ;
+
+            $customOther = $otherBin . '/tphp';
+            file_put_contents($customOther, "#!/usr/bin/env sh\necho custom\n");
+            file_put_contents($otherBin . '/tphp.bat', "@ECHO OFF\r\necho custom\r\n");
+
+            file_put_contents($localShim . '.bat', "@ECHO OFF\r\nphp \"%~dp0tphp\" %*\r\n");
+
+            putenv('PATH=' . $fakeUserBin . \PATH_SEPARATOR . $otherBin);
+            putenv('TPHP_NO_SHIM=1');
+
+            $removed = ShimInstaller::uninstall($fakeBin);
+
+            expect($removed)->toContain($userShim)
+                ->and($removed)->toContain($localShim)
+                ->and($removed)->toContain($localShim . '.bat')
+                ->and(is_file($userShim))->toBeFalse()
+                ->and(is_file($localShim))->toBeFalse()
+                ->and(is_file($localShim . '.bat'))->toBeFalse()
+                ->and(is_file($customOther))->toBeTrue()
+                ->and(is_file($otherBin . '/tphp.bat'))->toBeTrue()
+                ->and(is_file($fakeBin))->toBeTrue()
+                ->and(is_file($fakeVendorBin))->toBeTrue()
+            ;
+
+            expect(ShimInstaller::uninstall($fakeBin))->toBe([]);
+        } finally {
+            shimTestRestoreEnv($envBackup);
+            shimTestRemoveDir($tmpDir);
+        }
+    });
+
+    test('CLI shim:uninstall executes idempotently, rejects unknown flags, and appears in help output', function () {
+        $tmpDir = shimTestCreateDir();
+        $fakeHome = $tmpDir . '/home';
+        $fakeUserBin = $fakeHome . '/.local/bin';
+        $fakeRepo = $tmpDir . '/repo';
+        $fakeBin = $fakeRepo . '/bin/tphp';
+
+        $envKeys = ['HOME', 'USERPROFILE', 'APPDATA', 'PATH', 'TPHP_NO_SHIM'];
+        $envBackup = [];
+        foreach ($envKeys as $key) {
+            $envBackup[$key] = getenv($key);
+        }
+
+        $out1 = fopen('php://memory', 'r+');
+        $out2 = fopen('php://memory', 'r+');
+        $err = fopen('php://memory', 'r+');
+        $helpOut = fopen('php://memory', 'r+');
+        /** @var resource $out1 */
+        /** @var resource $out2 */
+        /** @var resource $err */
+        /** @var resource $helpOut */
+
+        try {
+            mkdir($fakeUserBin, 0777, true);
+            mkdir($fakeRepo . '/bin', 0777, true);
+            file_put_contents($fakeBin, "#!/usr/bin/env php\n<?php echo 'ok';\n");
+
+            putenv('HOME=' . $fakeHome);
+            putenv('USERPROFILE=' . $fakeHome);
+            putenv('APPDATA=' . $fakeHome . '/AppData/Roaming');
+            putenv('PATH=' . $fakeUserBin);
+            putenv('TPHP_NO_SHIM=0');
+
+            ShimInstaller::install($fakeBin);
+            $shimPath = $fakeUserBin . '/tphp';
+            expect(is_file($shimPath))->toBeTrue();
+
+            $cmd = new ShimUninstallCommand($fakeBin);
+            expect($cmd->execute(['shim:uninstall'], $out1, $err))->toBe(0)
+                ->and(is_file($shimPath))->toBeFalse()
+            ;
+
+            rewind($out1);
+            expect((string) stream_get_contents($out1))->toContain('Removed');
+
+            expect($cmd->execute(['shim:uninstall'], $out2, $err))->toBe(0);
+            rewind($out2);
+            expect((string) stream_get_contents($out2))->toContain('No global `tphp` shims found');
+
+            expect(CommandRunner::run(['shim:uninstall', '--unknown'], $out2, $err))->toBe(1);
+
+            CommandRunner::printHelp($helpOut);
+            rewind($helpOut);
+            expect((string) stream_get_contents($helpOut))->toContain('shim:uninstall');
+        } finally {
+            fclose($out1);
+            fclose($out2);
+            fclose($err);
+            fclose($helpOut);
+            shimTestRestoreEnv($envBackup);
             shimTestRemoveDir($tmpDir);
         }
     });

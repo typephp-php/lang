@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace TypePHP\Lang\Internal\Cli;
 
 /**
- * Installs a cross-platform `tphp` (and `tphp.bat` on Windows) launcher shim into a
- * user-writable directory on the system PATH so `tphp <script.tphp>` works without `vendor/bin/`.
+ * Installs and idempotently uninstalls a cross-platform `tphp` (and `tphp.bat` on Windows)
+ * launcher shim into a user-writable directory on the system PATH so `tphp <script.tphp>`
+ * works without `vendor/bin/`.
  *
  * @internal
  */
@@ -56,7 +57,7 @@ final class ShimInstaller
 
         $repoRoot = \dirname($normalizedBin, 2);
         $isWindows = \DIRECTORY_SEPARATOR === '\\';
-        $targetDirs = self::resolveCandidateBinDirs($isWindows, $repoRoot);
+        $targetDirs = self::resolveCandidateBinDirs($isWindows, $repoRoot, includeExtraHomeDirs: false);
         /** @var list<string> $installed */
         $installed = [];
 
@@ -90,6 +91,80 @@ final class ShimInstaller
     }
 
     /**
+     * Idempotently removes globally installed `tphp` (and `tphp.bat`) shims created by
+     * `ShimInstaller`, leaving non-shim binaries, symlinks, shell rc files, and project
+     * `bin/tphp` / `vendor/bin/tphp` untouched.
+     *
+     * @param list<string>|null $extraDirs Additional directories to inspect
+     *
+     * @return list<string> Removed shim file paths
+     */
+    public static function uninstall(?string $binSourcePath = null, ?array $extraDirs = null): array
+    {
+        $realBin = realpath($binSourcePath ?? (__DIR__ . '/../../../bin/tphp'));
+        $normalizedBin = ($realBin !== false && is_file($realBin))
+            ? str_replace('\\', '/', $realBin)
+            : null;
+        $repoRoot = $normalizedBin !== null ? \dirname($normalizedBin, 2) : '';
+        $isWindows = \DIRECTORY_SEPARATOR === '\\';
+
+        $targetDirs = self::resolveCandidateBinDirs($isWindows, $repoRoot, includeExtraHomeDirs: true);
+        if ($extraDirs !== null) {
+            foreach ($extraDirs as $dir) {
+                $norm = rtrim(str_replace('\\', '/', trim($dir)), '/');
+                if ($norm !== '' && ! \in_array($norm, $targetDirs, true)) {
+                    $targetDirs[] = $norm;
+                }
+            }
+        }
+
+        $expectedWinBat = self::buildWindowsBatShim();
+        /** @var list<string> $removed */
+        $removed = [];
+
+        foreach ($targetDirs as $dir) {
+            if (! is_dir($dir)) {
+                continue;
+            }
+
+            $normDir = rtrim(str_replace('\\', '/', $dir), '/');
+            $unixTarget = $normDir . '/tphp';
+            $unixRemoved = false;
+
+            if (
+                $unixTarget !== $normalizedBin
+                && ! is_link($unixTarget)
+                && is_file($unixTarget)
+                && self::isManagedUnixShim($unixTarget)
+                && @unlink($unixTarget)
+            ) {
+                $removed[] = $unixTarget;
+                $unixRemoved = true;
+            }
+
+            $batTarget = $normDir . '/tphp.bat';
+            if (
+                ! is_link($batTarget)
+                && is_file($batTarget)
+                && @file_get_contents($batTarget) === $expectedWinBat
+                && ($unixRemoved || ! file_exists($unixTarget))
+                && @unlink($batTarget)
+            ) {
+                $removed[] = $batTarget;
+            }
+        }
+
+        return $removed;
+    }
+
+    private static function isManagedUnixShim(string $path): bool
+    {
+        $contents = @file_get_contents($path);
+
+        return \is_string($contents) && str_contains($contents, 'TYPEPHP_GLOBAL_SHIM');
+    }
+
+    /**
      * Writes `$contents` to `$target` only if the file is missing or differs from `$contents`.
      */
     private static function writeIdempotent(string $target, string $contents, bool $executable): bool
@@ -116,8 +191,11 @@ final class ShimInstaller
     /**
      * @return list<string>
      */
-    private static function resolveCandidateBinDirs(bool $isWindows, string $repoRoot): array
-    {
+    private static function resolveCandidateBinDirs(
+        bool $isWindows,
+        string $repoRoot,
+        bool $includeExtraHomeDirs = false,
+    ): array {
         $home = getenv('HOME');
         if (! \is_string($home) || $home === '') {
             $userProfile = getenv('USERPROFILE');
@@ -144,7 +222,7 @@ final class ShimInstaller
 
             if (
                 ($normCwd !== '' && str_starts_with($norm, $normCwd . '/'))
-                || str_starts_with($norm, $repoRoot . '/')
+                || ($repoRoot !== '' && str_starts_with($norm, $repoRoot . '/'))
                 || (
                     str_ends_with($norm, '/vendor/bin')
                     && ! str_contains($norm, '/.config/composer/')
@@ -182,9 +260,13 @@ final class ShimInstaller
                 $normHome . '/.config/composer/vendor/bin',
                 $normHome . '/.composer/vendor/bin',
             ];
+            if ($includeExtraHomeDirs) {
+                $unixDefaults[] = $normHome . '/bin';
+            }
 
             foreach ($unixDefaults as $defDir) {
-                if (! \in_array($defDir, $candidates, true) && (is_dir($defDir) || $defDir === $normHome . '/.local/bin')) {
+                $shouldInclude = is_dir($defDir) || (! $includeExtraHomeDirs && $defDir === $normHome . '/.local/bin');
+                if (! \in_array($defDir, $candidates, true) && $shouldInclude) {
                     $candidates[] = $defDir;
                 }
             }
