@@ -97,68 +97,72 @@ jobs:
       - name: Run Pest test suite
         run: vendor/bin/pest --compact
 
-      - name: Isolate PHP 8.6 pipe crash
+      - name: Isolate PHP 8.6 PipeRunner crash
         if: always() && matrix.os == 'ubuntu-latest' && matrix.php == '8.6'
         run: |
-          php -v
-          php -i | grep -E "opcache\.enable_cli|opcache\.jit" || true
+          echo "=== 1. Dump exact transpiled PipeRunner.php (and test transpile_only) ==="
+          USE_ZEND_ALLOC=0 php -r '
+            require "vendor/autoload.php";
+            $file = str_replace("\\", "/", realpath("tests/Fixtures/Php85/PipeRunner.tphp"));
+            $out = \TypePHP\Lang\Internal\Transpiler\Transpiler::transpile(file_get_contents($file), $file);
+            file_put_contents("/tmp/PipeRunner.php", $out);
+            echo $out, "\n";
+          ' || echo "CRASHED: transpile_only (exit $?)"
 
-          echo "=== 1. Pure PHP (-n, no Composer, no StreamWrapper, no TypePHP) ==="
-          for case in compile_only pipe_trim pipe_user_fn pipe_static_fn pipe_new_box pipe_full pipe_fail; do
-            echo "--- pure:$case ---"
-            USE_ZEND_ALLOC=0 php -n -d zend.assertions=-1 -r '
-              $case = $argv[1];
-              function id(mixed $x): mixed { return $x; }
-              function toPositiveInt(string $raw): int { return (int) $raw; }
-              class Box { public function __construct(public mixed $value) {} }
-              function consumeBox(Box $box): int { return $box->value; }
-              class PipeRepro {
-                public static function runTrim(): string { return " 42 " |> trim(...); }
-                public static function runUserFn(): int { return "42" |> toPositiveInt(...); }
-                public static function runStaticFn(): mixed {
-                  return 42 |> (static fn (mixed ...$a): mixed => id(...$a));
-                }
-                public static function runNewBox(): int {
-                  return (new Box(42)) |> consumeBox(...);
-                }
-                public static function runFull(): int {
-                  $v = " 42 "
-                    |> trim(...)
-                    |> toPositiveInt(...)
-                    |> (static fn (mixed ...$a): mixed => id(...$a));
-                  return (new Box($v)) |> consumeBox(...);
-                }
-                public static function runFail(): int {
-                  return "-7"
-                    |> toPositiveInt(...)
-                    |> (static fn (mixed ...$a): mixed => id(...$a));
-                }
-              }
-              if ($case === "pipe_trim") PipeRepro::runTrim();
-              if ($case === "pipe_user_fn") PipeRepro::runUserFn();
-              if ($case === "pipe_static_fn") PipeRepro::runStaticFn();
-              if ($case === "pipe_new_box") PipeRepro::runNewBox();
-              if ($case === "pipe_full") PipeRepro::runFull();
-              if ($case === "pipe_fail") PipeRepro::runFail();
-              echo "OK:$case\n";
-            ' "$case" || echo "CRASHED: pure:$case (exit $?)"
+          echo "=== 2. Pure php -n require of exact transpiled /tmp/PipeRunner.php ==="
+          USE_ZEND_ALLOC=0 php -n -r 'require "/tmp/PipeRunner.php"; echo "OK:plain_require\n";' \
+            || echo "CRASHED: plain_require (exit $?)"
+
+          echo "=== 3. Bisect differences inside /tmp/PipeRunner.php (pure php -n) ==="
+          php -n -r '
+            $base = file_get_contents("/tmp/PipeRunner.php");
+            $variants = [
+              "no_docblocks" => preg_replace("#/\*\*.*?\*/\s*#s", "", $base),
+              "no_declare_strict" => str_replace("declare(strict_types=1);", "", $base),
+              "no_namespace" => str_replace("namespace TypePHP\\Lang\\Tests\\Fixtures\\Php85;", "", $base),
+              "no_use_function" => str_replace(["use function TypePHP\\Lang\\Tests\\Fixtures\\Fcc\\id;", "id("], ["", "\\TypePHP\\Lang\\Tests\\Fixtures\\Fcc\\id("], $base),
+              "fq_trim" => str_replace("trim(", "\\trim(", $base),
+              "fq_pipe_funcs" => str_replace(["trim(", "toPositiveInt(", "consumeBox("], ["\\trim(", "PipeNs\\toPositiveInt(", "PipeNs\\consumeBox("], $base),
+              "only_runValid" => preg_replace("#\s*public static function failInvalidPipe.*?\n    \}#s", "", $base),
+              "only_failInvalidPipe" => preg_replace("#\s*public static function runValid.*?\n    \}#s", "", $base),
+              "no_static_fn_in_pipe" => preg_replace("#\s*\|> \(static fn.*?\)\)#s", "", $base),
+              "no_pipe_operator" => str_replace("|>", "??", $base),
+              "non_static_fn" => str_replace("static fn", "fn", $base),
+              "no_var_parens" => str_replace("return (/** @var Box<positive-int> */ new Box(\$v)) |> consumeBox(...);", "return new Box(\$v);", $base),
+            ];
+            foreach ($variants as $name => $code) {
+              file_put_contents("/tmp/v_$name.php", $code);
+            }
+          '
+          for f in /tmp/v_*.php; do
+            name=$(basename "$f" .php)
+            echo "--- $name ---"
+            USE_ZEND_ALLOC=0 php -n -r 'require $argv[1]; echo "OK\n";' "$f" \
+              || echo "CRASHED: $name (exit $?)"
           done
 
-          echo "=== 2. Isolate Php85 fixtures (Phase 1 only) ==="
-          for case in funcs_only autoload_only call_run_valid; do
-            echo "--- p1:$case ---"
-            USE_ZEND_ALLOC=0 php -r '
+          echo "=== 4. Test StreamWrapper directly with plain non-pipe file vs PipeRunner.tphp ==="
+          USE_ZEND_ALLOC=0 php -r '
+            require "vendor/autoload.php";
+            $fixtures = str_replace("\\", "/", realpath("tests/Fixtures"));
+            \TypePHP\TypePHP::setConfig(["enabled" => false, "include" => [$fixtures . "/**"], "cache" => false]);
+            \TypePHP\Lang\Lang::boot();
+            require_once $fixtures . "/Php85/PipeRunner.tphp";
+            echo "OK:direct_stream_require\n";
+          ' || echo "CRASHED: direct_stream_require (exit $?)"
+
+          echo "=== 5. Try gdb backtrace on crashing repro ==="
+          sudo apt-get update -qq && sudo apt-get install -y -qq gdb >/dev/null 2>&1 || true
+          if command -v gdb >/dev/null 2>&1; then
+            USE_ZEND_ALLOC=0 gdb -batch -ex "run" -ex "bt 30" --args php -n -r 'require "/tmp/PipeRunner.php";' || true
+            USE_ZEND_ALLOC=0 gdb -batch -ex "run" -ex "bt 30" --args php -r '
               require "vendor/autoload.php";
               $fixtures = str_replace("\\", "/", realpath("tests/Fixtures"));
               \TypePHP\TypePHP::setConfig(["enabled" => false, "include" => [$fixtures . "/**"], "cache" => false]);
               \TypePHP\Lang\Lang::boot();
-              $case = $argv[1];
-              require_once $fixtures . "/Php85/functions.tphp";
-              if ($case === "autoload_only") class_exists(\TypePHP\Lang\Tests\Fixtures\Php85\PipeRunner::class);
-              if ($case === "call_run_valid") \TypePHP\Lang\Tests\Fixtures\Php85\PipeRunner::runValid();
-              echo "OK:$case\n";
-            ' "$case" || echo "CRASHED: p1:$case (exit $?)"
-          done
+              require_once $fixtures . "/Php85/PipeRunner.tphp";
+            ' || true
+          fi
 
       - name: Run Pest test suite (parallel)
         if: matrix.os == 'ubuntu-latest'
