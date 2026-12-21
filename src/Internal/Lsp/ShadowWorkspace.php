@@ -146,8 +146,10 @@ final class ShadowWorkspace
 
             if (file_exists($src)) {
                 self::ensureSymlinkOrCopy($src, $dst);
-            } elseif (is_link($dst) || is_file($dst)) {
+            } elseif (is_link($dst) || is_file($dst) || self::isWindowsDirectoryLink($dst)) {
                 self::removeLinkOrFile($dst);
+            } elseif (\DIRECTORY_SEPARATOR === '\\' && $topEntry === 'vendor') {
+                @rmdir($dst);
             }
         }
     }
@@ -256,9 +258,10 @@ final class ShadowWorkspace
 
     private static function ensureSymlinkOrCopy(string $src, string $dst): void
     {
-        if (is_link($dst)) {
-            $target = @readlink($dst);
-            if ($target !== false && UriMapper::normalizePath($target) === UriMapper::normalizePath($src)) {
+        if (is_link($dst) || self::isWindowsDirectoryLink($dst)) {
+            $rawTarget = is_link($dst) ? @readlink($dst) : @realpath($dst);
+            $expected = is_link($dst) ? $src : (@realpath($src) ?: $src);
+            if ($rawTarget !== false && UriMapper::pathsEqual(self::stripWindowsExtendedPrefix($rawTarget), $expected)) {
                 return;
             }
             self::removeLinkOrFile($dst);
@@ -280,9 +283,91 @@ final class ShadowWorkspace
             return;
         }
 
+        if (is_dir($src)) {
+            if (\DIRECTORY_SEPARATOR === '\\') {
+                if (! file_exists($dst) && ! is_link($dst)) {
+                    @rmdir($dst);
+                }
+                self::createWindowsJunction($src, $dst);
+            }
+
+            return;
+        }
+
         if (is_file($src)) {
             @copy($src, $dst);
         }
+    }
+
+    private static function createWindowsJunction(string $src, string $dst): bool
+    {
+        $winSrc = str_replace('/', '\\', $src);
+        $winDst = str_replace('/', '\\', $dst);
+
+        if (
+            str_contains($winSrc, '"')
+            || str_contains($winDst, '"')
+            || str_contains($winSrc, "\n")
+            || str_contains($winDst, "\n")
+            || str_contains($winSrc, "\r")
+            || str_contains($winDst, "\r")
+        ) {
+            return false;
+        }
+
+        $cmd = 'cmd /d /v:off /s /c "mklink /J "' . $winDst . '" "' . $winSrc . '""';
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+
+        $proc = @proc_open($cmd, $descriptors, $pipes, null, null, ['bypass_shell' => true]);
+        if (! \is_resource($proc)) {
+            return false;
+        }
+
+        fclose($pipes[0]);
+        stream_get_contents($pipes[1]);
+        stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+
+        return proc_close($proc) === 0 && is_dir($dst);
+    }
+
+    private static function isWindowsDirectoryLink(string $path): bool
+    {
+        if (\DIRECTORY_SEPARATOR !== '\\') {
+            return false;
+        }
+
+        if (is_link($path)) {
+            return true;
+        }
+
+        if (! is_dir($path)) {
+            return false;
+        }
+
+        $parentReal = @realpath(\dirname($path));
+        $targetReal = @realpath($path);
+        if ($parentReal === false || $targetReal === false) {
+            return false;
+        }
+
+        $expected = UriMapper::normalizePath($parentReal . '/' . basename($path));
+
+        return ! UriMapper::pathsEqual($targetReal, $expected);
+    }
+
+    private static function stripWindowsExtendedPrefix(string $path): string
+    {
+        if (\DIRECTORY_SEPARATOR === '\\' && str_starts_with($path, '\\\\?\\')) {
+            return substr($path, 4);
+        }
+
+        return $path;
     }
 
     private static function removeLinkOrFile(string $path): void
