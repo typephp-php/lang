@@ -203,51 +203,66 @@ TPHP;
     });
 
     test('TphpAutoloader and ComposerAutoloadMap remain compatible when autoloaders are wrapped like Symfony DebugClassLoader', function () {
-        TphpAutoloader::register();
+        $autoloadPath = realpath(__DIR__ . '/../../../vendor/autoload.php');
+        expect($autoloadPath)->not()->toBeFalse();
 
-        $origFunctions = spl_autoload_functions();
-        $wrapped = [];
-
-        foreach ($origFunctions as $fn) {
-            spl_autoload_unregister($fn);
-        }
+        $tmpDir = createTempAutoloadDir();
 
         try {
-            foreach ($origFunctions as $fn) {
-                $isFinder = \is_array($fn) && method_exists($fn[0], 'findFile');
-                if ($isFinder && \is_string($fn[0])) {
-                    throw new RuntimeException('Autoloader registered as [class-string, method] with findFile() breaks Symfony DebugClassLoader');
-                }
+            mkdir($tmpDir . '/src', 0777, true);
+            $tphpFile = $tmpDir . '/src/WrappedBox.tphp';
+            file_put_contents($tphpFile, "<?php\nnamespace WrappedTest;\nclass WrappedBox<T> { public int \$v = 42; }\n");
 
-                $wrapper = static function (string $class) use ($fn): void {
-                    $fn($class);
-                };
-                $wrapped[] = [$wrapper, $fn];
-                spl_autoload_register($wrapper);
-            }
+            $autoloadVar = var_export(str_replace('\\', '/', (string) $autoloadPath), true);
+            $srcDirVar = var_export($tmpDir . '/src', true);
+            $rootDirVar = var_export($tmpDir, true);
 
-            $foundSelf = TphpAutoloader::findFile(TphpAutoloader::class);
-            expect($foundSelf)->toBeNull();
+            $script = <<<PHP
+require {$autoloadVar};
+\TypePHP\TypePHP::setConfig(['include' => [{$rootDirVar} . '/**'], 'cache' => false]);
+\TypePHP\Lang\Lang::boot();
 
-            $tmpDir = createTempAutoloadDir();
+\$origFunctions = spl_autoload_functions();
+foreach (\$origFunctions as \$fn) {
+    spl_autoload_unregister(\$fn);
+}
 
-            try {
-                mkdir($tmpDir . '/src', 0777, true);
-                $tphpFile = $tmpDir . '/src/WrappedBox.tphp';
-                file_put_contents($tphpFile, "<?php\nnamespace WrappedTest;\nclass WrappedBox<T> {}\n");
+foreach (\$origFunctions as \$fn) {
+    \$isFinder = is_array(\$fn) && method_exists(\$fn[0], 'findFile');
+    if (\$isFinder && is_string(\$fn[0])) {
+        fwrite(STDERR, 'Autoloader registered as [class-string, method] with findFile() breaks Symfony DebugClassLoader');
+        exit(2);
+    }
 
-                Lang::addPsr4('WrappedTest\\', $tmpDir . '/src');
-                expect(TphpAutoloader::findFile('WrappedTest\\WrappedBox'))->toBe($tphpFile);
-            } finally {
-                removeTempDirRecursive($tmpDir);
+    \$wrapper = static function (string \$class) use (\$fn): void {
+        \$fn(\$class);
+    };
+    spl_autoload_register(\$wrapper);
+}
+
+\TypePHP\Lang\Lang::addPsr4('WrappedTest\\\\', {$srcDirVar});
+\$box = new \WrappedTest\WrappedBox();
+echo \$box->v;
+PHP;
+
+            $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+            $proc = proc_open([\PHP_BINARY, '-r', $script], $descriptors, $pipes);
+            expect($proc)->not()->toBeFalse();
+
+            if (\is_resource($proc)) {
+                fclose($pipes[0]);
+                $stdout = (string) stream_get_contents($pipes[1]);
+                $stderr = (string) stream_get_contents($pipes[2]);
+                fclose($pipes[1]);
+                fclose($pipes[2]);
+                $exit = proc_close($proc);
+
+                expect($exit)->toBe(0, $stderr)
+                    ->and($stdout)->toBe('42')
+                ;
             }
         } finally {
-            foreach ($wrapped as [$wrapper]) {
-                spl_autoload_unregister($wrapper);
-            }
-            foreach ($origFunctions as $fn) {
-                spl_autoload_register($fn);
-            }
+            removeTempDirRecursive($tmpDir);
         }
     });
 });
