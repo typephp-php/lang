@@ -97,30 +97,43 @@ jobs:
       - name: Run Pest test suite
         run: vendor/bin/pest --compact
 
-      - name: Isolate TypePHPIntegrationTest on PHP 8.6
+      - name: Bisect first-class callables crash on PHP 8.6
         if: matrix.os == 'ubuntu-latest' && matrix.php == '8.6'
         run: |
-          php -r 'var_dump(["version" => PHP_VERSION, "opcache.enable_cli" => ini_get("opcache.enable_cli"), "opcache.jit" => ini_get("opcache.jit")]);'
-          echo "=== Per-test inside TypePHPIntegrationTest.php ==="
-          for pat in \
-            "reified generics" \
-            "typestate transitions" \
-            "standalone .tphp" \
-            "F-bounded" \
-            "chained new Box" \
-            "PHP 8.4 class property hooks" \
-            "first-class callables" \
-            "file-scoped top-level"; do
-            echo "--- Filter: $pat ---"
-            for i in 1 2 3; do
-              php vendor/pestphp/pest/bin/pest tests/Feature/TypePHPIntegrationTest.php --filter="$pat" --compact || echo "CRASHED/FAILED: $pat run $i (exit $?)"
-            done
+          for m in fcc_run fcc_fail_neg fcc_fail_type fcc_fail_static fcc_fail_complex pipe_valid pipe_fail; do
+            echo "--- $m ---"
+            USE_ZEND_ALLOC=0 php -r '
+              require "vendor/autoload.php";
+              $fixtures = str_replace("\\", "/", realpath("tests/Fixtures"));
+              \TypePHP\TypePHP::setConfig(["include" => [$fixtures . "/**"], "cache" => false]);
+              \TypePHP\Lang\Lang::boot();
+              $mode = $argv[1];
+              require_once $fixtures . "/Fcc/functions.tphp";
+              if ($mode === "fcc_run") { \TypePHP\Lang\Tests\Fixtures\Fcc\FccRunner::run(); }
+              if ($mode === "fcc_fail_neg") { try { \TypePHP\Lang\Tests\Fixtures\Fcc\FccRunner::failDirectFccNegativeInt(); } catch (\Throwable) {} }
+              if ($mode === "fcc_fail_type") { try { \TypePHP\Lang\Tests\Fixtures\Fcc\FccRunner::failDirectFccWrongType(); } catch (\Throwable) {} }
+              if ($mode === "fcc_fail_static") { try { \TypePHP\Lang\Tests\Fixtures\Fcc\FccRunner::failStaticFccEmptyString(); } catch (\Throwable) {} }
+              if ($mode === "fcc_fail_complex") { try { \TypePHP\Lang\Tests\Fixtures\Fcc\FccRunner::failComplexReceiverFccEmptyReturn(); } catch (\Throwable) {} }
+              if ($mode === "pipe_valid") { require_once $fixtures . "/Php85/functions.tphp"; \TypePHP\Lang\Tests\Fixtures\Php85\PipeRunner::runValid(); }
+              if ($mode === "pipe_fail") { require_once $fixtures . "/Php85/functions.tphp"; try { \TypePHP\Lang\Tests\Fixtures\Php85\PipeRunner::failInvalidPipe(); } catch (\Throwable) {} }
+              echo "OK:$mode\n";
+            ' "$m" || echo "CRASHED: $m (exit $?)"
           done
-          echo "=== Full file without opcache.enable_cli / GC ==="
-          php -d opcache.enable_cli=0 vendor/pestphp/pest/bin/pest tests/Feature/TypePHPIntegrationTest.php --compact || echo "FAILED without opcache.enable_cli (exit $?)"
-          php -d zend.enable_gc=0 vendor/pestphp/pest/bin/pest tests/Feature/TypePHPIntegrationTest.php --compact || echo "FAILED without gc (exit $?)"
-          echo "=== Full file with USE_ZEND_ALLOC=0 ==="
-          USE_ZEND_ALLOC=0 php vendor/pestphp/pest/bin/pest tests/Feature/TypePHPIntegrationTest.php --compact || echo "FAILED with USE_ZEND_ALLOC=0 (exit $?)"
+          echo "=== Without TypePHP Phase 2 (Phase 1 only) ==="
+          for m in fcc_run pipe_valid; do
+            echo "--- phase1_only $m ---"
+            USE_ZEND_ALLOC=0 php -r '
+              require "vendor/autoload.php";
+              $fixtures = str_replace("\\", "/", realpath("tests/Fixtures"));
+              \TypePHP\TypePHP::setConfig(["enabled" => false, "include" => [$fixtures . "/**"], "cache" => false]);
+              \TypePHP\Lang\Lang::boot();
+              $mode = $argv[1];
+              require_once $fixtures . "/Fcc/functions.tphp";
+              if ($mode === "fcc_run") { \TypePHP\Lang\Tests\Fixtures\Fcc\FccRunner::run(); }
+              if ($mode === "pipe_valid") { require_once $fixtures . "/Php85/functions.tphp"; \TypePHP\Lang\Tests\Fixtures\Php85\PipeRunner::runValid(); }
+              echo "OK:$mode\n";
+            ' "$m" || echo "CRASHED: phase1_only $m (exit $?)"
+          done
 
       - name: Run Pest test suite (parallel)
         if: matrix.os == 'ubuntu-latest'
