@@ -2608,7 +2608,7 @@ final class Transpiler
     }
 
     /**
-     * Parses `mutates <...>` or `mutates TypeExpr`, strips it, and returns the `@self-out` tag.
+     * Parses `mutates <...>` or `mutates TypeExpr`, strips it, and returns the `@phpstan-self-out` tag.
      *
      * @throws TranspileError
      */
@@ -2635,7 +2635,7 @@ final class Transpiler
             $this->recordUsedFileAliases(implode(', ', $gen['phpDocArgs']));
             $this->replacePreservingLines($stripStart, $gen['endOffset'], '');
             $argsSpan = '<' . implode(', ', $gen['phpDocArgs']) . '>';
-            $prefix = '@self-out self';
+            $prefix = '@phpstan-self-out self';
 
             return new DocblockTag($prefix . $argsSpan, [[
                 'srcStart' => $genStart,
@@ -2652,12 +2652,13 @@ final class Transpiler
 
         $this->recordUsedFileAliases($expr->phpDocType);
         $this->replacePreservingLines($stripStart, $expr->endOffset, '');
+        $prefix = '@phpstan-self-out ';
 
-        return new DocblockTag('@self-out ' . $expr->phpDocType, [[
+        return new DocblockTag($prefix . $expr->phpDocType, [[
             'srcStart' => $expr->startOffset,
             'srcEnd' => $expr->endOffset,
-            'tagRelStart' => 10,
-            'tagRelEnd' => 10 + \strlen($expr->phpDocType),
+            'tagRelStart' => \strlen($prefix),
+            'tagRelEnd' => \strlen($prefix) + \strlen($expr->phpDocType),
         ]]);
     }
 

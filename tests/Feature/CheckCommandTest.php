@@ -833,4 +833,89 @@ NEON;
             checkTestRemoveDir($tmpDir);
         }
     });
+
+    test('live `tphp check` enforces mutates typestates via @phpstan-self-out', function () {
+        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../..'));
+        if (! is_file($repoRoot . '/vendor/phpstan/phpstan/phpstan')) {
+            $this->markTestSkipped('phpstan not installed in vendor/');
+        }
+
+        $tmpDir = checkTestCreateDir('tphp-check-mutates');
+        $shadowDir = checkTestCreateDir('tphp-check-mutates-shadow');
+
+        try {
+            mkdir($tmpDir . '/src', 0777, true);
+            if (! @symlink($repoRoot . '/vendor', $tmpDir . '/vendor') && \DIRECTORY_SEPARATOR === '\\') {
+                $cmd = 'cmd /d /v:off /s /c "mklink /J "' . str_replace('/', '\\', $tmpDir . '/vendor') . '" "' . str_replace('/', '\\', $repoRoot . '/vendor') . '""';
+                $proc = @proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, null, ['bypass_shell' => true]);
+                if (\is_resource($proc)) {
+                    fclose($pipes[0]);
+                    stream_get_contents($pipes[1]);
+                    stream_get_contents($pipes[2]);
+                    fclose($pipes[1]);
+                    fclose($pipes[2]);
+                    proc_close($proc);
+                }
+            }
+
+            file_put_contents($tmpDir . '/phpstan.neon', "parameters:\n    level: max\n    paths:\n        - src\n");
+            file_put_contents($tmpDir . '/src/Session.tphp', <<<'TPHP'
+<?php
+
+namespace LiveMutates;
+
+class Session<TState of 'guest'|'auth' = 'guest'>
+{
+    public function login(): void mutates <'auth'> {}
+
+    public function logout(): void mutates <'guest'> {}
+}
+
+function requireAuth(Session<'auth'> $session): void {}
+
+function demo(): void
+{
+    $s = new Session<'guest'>();
+    $s->login();
+    requireAuth($s);
+
+    $s->logout();
+    requireAuth($s);
+}
+TPHP);
+
+            $out = fopen('php://memory', 'r+');
+            $err = fopen('php://memory', 'r+');
+            /** @var resource $out */
+            /** @var resource $err */
+
+            $exitCode = (new CheckCommand($tmpDir))->execute([
+                'check',
+                '--tool=phpstan',
+                '--format=json',
+                '--shadow-dir=' . $shadowDir,
+                '--fresh',
+            ], $out, $err);
+
+            rewind($out);
+            $payload = json_decode((string) stream_get_contents($out), true);
+            fclose($out);
+            fclose($err);
+
+            expect($exitCode)->toBe(1)
+                ->and($payload['diagnostics'])->toHaveCount(1)
+                ->and($payload['diagnostics'][0]['file'])->toBe('src/Session.tphp')
+                ->and($payload['diagnostics'][0]['line'])->toBe(21)
+            ;
+        } finally {
+            $vendorLink = $tmpDir . '/vendor';
+            if (\DIRECTORY_SEPARATOR === '\\' && is_dir($vendorLink)) {
+                @rmdir($vendorLink);
+            } elseif (is_link($vendorLink)) {
+                @unlink($vendorLink);
+            }
+            checkTestRemoveDir($tmpDir);
+            checkTestRemoveDir($shadowDir);
+        }
+    });
 });

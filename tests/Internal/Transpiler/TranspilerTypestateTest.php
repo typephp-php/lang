@@ -38,11 +38,11 @@ TPHP;
         $php = Transpiler::transpile($tphp, 'src/Session.tphp');
 
         expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
-            ->and($php)->toContain('/** @self-out self<\'guest\'> */ public function logout();')
-            ->and($php)->toContain('/** @self-out self<\'auth\'> */ public function login(): void {}')
-            ->and($php)->toContain('/** @return $this @self-out self<\'auth\'> */ public function prepare(): static')
-            ->and($php)->toContain('/** @template TNew @param TNew $item @self-out self<TState|TNew> */ public function push(mixed $item): void {}')
-            ->and($php)->toContain('/** @self-out ($ok is true ? self<\'auth\'> : self<\'guest\'>) */ public function finish(bool $ok): void {}')
+            ->and($php)->toContain('/** @phpstan-self-out self<\'guest\'> */ public function logout();')
+            ->and($php)->toContain('/** @phpstan-self-out self<\'auth\'> */ public function login(): void {}')
+            ->and($php)->toContain('/** @return $this @phpstan-self-out self<\'auth\'> */ public function prepare(): static')
+            ->and($php)->toContain('/** @template TNew @param TNew $item @phpstan-self-out self<TState|TNew> */ public function push(mixed $item): void {}')
+            ->and($php)->toContain('/** @phpstan-self-out ($ok is true ? self<\'auth\'> : self<\'guest\'>) */ public function finish(bool $ok): void {}')
             ->and($php)->toContain('public function mutates(): bool')
         ;
     });
