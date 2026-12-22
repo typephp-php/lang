@@ -431,6 +431,7 @@ final class ConfigInitCommand
             "{$i1}'lang' => [",
             "{$i2}'paths' => [",
             "{$i3}'src/**',",
+            "{$i3}'app/**',",
             "{$i2}],",
             "{$i2}'out_dir' => 'dist',",
             "{$i2}'hooks' => [",
@@ -543,6 +544,7 @@ return [
     'lang' => [
         'paths' => [
             'src/**',
+            'app/**',
         ],
         'out_dir' => 'dist',
         'hooks' => [

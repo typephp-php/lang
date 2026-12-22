@@ -33,7 +33,7 @@ describe('CLI `tphp config:init` Command', function () {
             $loaded = require $file;
             expect($loaded)->toBeArray()
                 ->and($loaded['enabled'])->toBeTrue()
-                ->and($loaded['lang']['paths'])->toBe(['src/**'])
+                ->and($loaded['lang']['paths'])->toBe(['src/**', 'app/**'])
                 ->and($loaded['lang']['out_dir'])->toBe('dist')
                 ->and($loaded['lang']['hooks']['after_build'])->toBe([])
             ;
@@ -83,7 +83,7 @@ PHP;
             $loaded = require $file;
             expect($loaded['enabled'])->toBeTrue()
                 ->and($loaded['include'])->toBe(['src/**'])
-                ->and($loaded['lang']['paths'])->toBe(['src/**'])
+                ->and($loaded['lang']['paths'])->toBe(['src/**', 'app/**'])
                 ->and($loaded['lang']['out_dir'])->toBe('dist')
             ;
 

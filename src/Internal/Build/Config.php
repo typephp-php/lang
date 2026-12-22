@@ -286,7 +286,7 @@ final class Config
     private static function defaults(): array
     {
         return [
-            'paths' => ['src/**'],
+            'paths' => ['src/**', 'app/**'],
             'exclude' => ['vendor/**'],
             'out_dir' => 'dist',
             'emit_autoload' => true,

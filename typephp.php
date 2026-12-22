@@ -55,6 +55,7 @@ return [
     'lang' => [
         'paths' => [
             'src/**',
+            'app/**',
         ],
         'out_dir' => 'dist',
         'hooks' => [
