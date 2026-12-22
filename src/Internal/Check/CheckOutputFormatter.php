@@ -20,6 +20,7 @@ final class CheckOutputFormatter
 
     /**
      * @param list<CheckDiagnostic> $diagnostics
+     * @param list<string> $targets Explicit CLI target paths passed by the user
      */
     public static function format(
         string $format,
@@ -27,25 +28,26 @@ final class CheckOutputFormatter
         array $diagnostics,
         bool $ok,
         ?string $error = null,
-        int $checkedFiles = 0,
+        array $targets = [],
         int $durationMs = 0,
     ): string {
         return match ($format) {
             'json' => self::formatJson($tool, $diagnostics, $ok, $error),
             'github' => self::formatGithub($diagnostics, $error),
-            default => self::formatText($tool, $diagnostics, $ok, $error, $checkedFiles, $durationMs),
+            default => self::formatText($tool, $diagnostics, $ok, $error, $targets, $durationMs),
         };
     }
 
     /**
      * @param list<CheckDiagnostic> $diagnostics
+     * @param list<string> $targets
      */
     private static function formatText(
         string $tool,
         array $diagnostics,
         bool $ok,
         ?string $error,
-        int $checkedFiles,
+        array $targets,
         int $durationMs,
     ): string {
         $c = [CliFormatter::class, 'color'];
@@ -54,8 +56,8 @@ final class CheckOutputFormatter
         if ($tool !== '') {
             $metaParts[] = $tool;
         }
-        if ($checkedFiles > 0) {
-            $metaParts[] = $checkedFiles . ($checkedFiles === 1 ? ' file' : ' files');
+        if ($targets !== []) {
+            $metaParts[] = implode(', ', $targets);
         }
         if ($durationMs > 0) {
             $metaParts[] = self::formatDuration($durationMs);

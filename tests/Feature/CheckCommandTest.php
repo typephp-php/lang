@@ -130,11 +130,12 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
             ],
         ];
 
-        $text = CheckOutputFormatter::format('text', 'phpstan', $diags, true, checkedFiles: 2, durationMs: 1420);
+        $text = CheckOutputFormatter::format('text', 'phpstan', $diags, true, targets: ['src/'], durationMs: 1420);
         $plain = preg_replace('/\x1b\[[0-9;]*m/', '', $text) ?? $text;
 
         expect($plain)->toContain('Check')
-            ->and($plain)->toContain('phpstan · 2 files · 1.42s')
+            ->and($plain)->toContain('phpstan · src/ · 1.42s')
+            ->and($plain)->not()->toContain('2 files ·')
             ->and($plain)->toContain('╭─')
             ->and($plain)->toContain('╰─')
             ->and($plain)->toContain('src/Alpha.tphp · 1 warning')
@@ -150,10 +151,11 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
             ->and((int) strpos($plain, 'src/Box.tphp:10:5'))->toBeLessThan((int) strpos($plain, 'src/Box.tphp:20'))
         ;
 
-        $cleanText = CheckOutputFormatter::format('text', 'phpstan', [], true, checkedFiles: 4, durationMs: 250);
-        expect($cleanText)->toContain('PASS')
-            ->and($cleanText)->toContain('No errors found.')
-            ->and($cleanText)->toContain('4 files · 250ms')
+        $cleanText = CheckOutputFormatter::format('text', 'phpstan', [], true, durationMs: 250);
+        $cleanPlain = preg_replace('/\x1b\[[0-9;]*m/', '', $cleanText) ?? $cleanText;
+        expect($cleanPlain)->toContain('PASS')
+            ->and($cleanPlain)->toContain('No errors found.')
+            ->and($cleanPlain)->toContain('(phpstan · 250ms)')
         ;
 
         $json = json_decode(CheckOutputFormatter::format('json', 'phpstan', $diags, true), true);

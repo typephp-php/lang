@@ -41,6 +41,12 @@ final class ShadowChecker
         '.tphp-check' => true,
     ];
 
+    private const SKIP_ROOT_DIRS = [
+        'storage' => true,
+        'var' => true,
+        'cache' => true,
+    ];
+
     private const ROOT_CONFIG_FILENAMES = [
         'psalm.xml' => true,
         'psalm.xml.dist' => true,
@@ -422,7 +428,13 @@ final class ShadowChecker
                     return false;
                 }
                 if ($current->isDir()) {
-                    return ! isset(self::SKIP_DIRS[$current->getFilename()]);
+                    $name = $current->getFilename();
+                    if (isset(self::SKIP_DIRS[$name])) {
+                        return false;
+                    }
+                    $parent = UriMapper::normalizePath($current->getPath());
+
+                    return ! (UriMapper::pathsEqual($parent, $projectRoot) && isset(self::SKIP_ROOT_DIRS[$name]));
                 }
 
                 $filename = $current->getFilename();
