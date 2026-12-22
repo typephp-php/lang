@@ -462,6 +462,151 @@ final class AutoloadGenerator
     }
 
     /**
+     * Idempotently removes `$bridgePath` from `$projectRoot/composer.json` under
+     * `"autoload"."files"`, dropping empty `"files"` / `"autoload"` containers while
+     * preserving empty `{}` JSON objects, original indentation, and LF/CRLF line endings.
+     *
+     * @return array{
+     *     status: 'removed'|'not_registered'|'missing_composer'|'invalid_json'|'write_failed',
+     *     composerFile: string,
+     *     entry: string
+     * }
+     */
+    public static function unregisterBridgeFromComposer(string $projectRoot, string $bridgePath): array
+    {
+        $canonicalRoot = self::canonicalizePath($projectRoot);
+        $composerFile = $canonicalRoot . '/composer.json';
+        $canonicalBridge = self::canonicalizePath($bridgePath);
+        $entry = self::relativePath($canonicalRoot, $canonicalBridge) ?? str_replace('\\', '/', $bridgePath);
+
+        if (! is_file($composerFile)) {
+            return [
+                'status' => 'missing_composer',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        $raw = @file_get_contents($composerFile);
+        if (! \is_string($raw) || trim($raw) === '') {
+            return [
+                'status' => 'invalid_json',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        $decoded = json_decode($raw, false);
+        if (! ($decoded instanceof stdClass)) {
+            return [
+                'status' => 'invalid_json',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        $autoload = $decoded->autoload ?? null;
+        if ($autoload === null) {
+            return [
+                'status' => 'not_registered',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        if (! ($autoload instanceof stdClass)) {
+            return [
+                'status' => 'invalid_json',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        $files = $autoload->files ?? null;
+        if ($files === null) {
+            return [
+                'status' => 'not_registered',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        if (! \is_array($files)) {
+            return [
+                'status' => 'invalid_json',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        $isWin = \DIRECTORY_SEPARATOR === '\\';
+        $cmpTarget = $isWin ? strtolower($canonicalBridge) : $canonicalBridge;
+        /** @var list<mixed> $remaining */
+        $remaining = [];
+        $removed = false;
+
+        foreach ($files as $existing) {
+            if (\is_string($existing) && trim($existing) !== '') {
+                $existingCanonical = self::canonicalizePath(self::resolveProjectFile($existing, $canonicalRoot));
+                $cmpExisting = $isWin ? strtolower($existingCanonical) : $existingCanonical;
+
+                if ($cmpExisting === $cmpTarget) {
+                    $removed = true;
+
+                    continue;
+                }
+            }
+
+            $remaining[] = $existing;
+        }
+
+        if (! $removed) {
+            return [
+                'status' => 'not_registered',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        if ($remaining === []) {
+            unset($autoload->files);
+            if (get_object_vars($autoload) === []) {
+                unset($decoded->autoload);
+            }
+        } else {
+            $autoload->files = $remaining;
+        }
+
+        $encoded = json_encode($decoded, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE);
+        if ($encoded === false) {
+            return [
+                'status' => 'write_failed',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        $indent = self::detectJsonIndent($raw);
+        $nl = str_contains($raw, "\r\n") ? "\r\n" : "\n";
+        $trailingNl = str_ends_with($raw, "\n");
+        $formatted = self::applyJsonFormatting($encoded, $indent, $nl, $trailingNl);
+
+        if (@file_put_contents($composerFile, $formatted) === false) {
+            return [
+                'status' => 'write_failed',
+                'composerFile' => $composerFile,
+                'entry' => $entry,
+            ];
+        }
+
+        return [
+            'status' => 'removed',
+            'composerFile' => $composerFile,
+            'entry' => $entry,
+        ];
+    }
+
+    /**
      * Computes a POSIX relative path from `$fromDir` to `$toPath`, or returns `null`
      * when the paths sit on different Windows drive roots.
      */

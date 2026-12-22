@@ -24,6 +24,7 @@ final class CommandRunner
         'shim:uninstall',
         'build',
         'clean',
+        'bridge:remove',
         'cache:warm',
         'cache:clear',
         'cache:rebuild',
@@ -88,6 +89,10 @@ final class CommandRunner
             return (new CleanCommand())->execute($args, $outputStream, $errorStream);
         }
 
+        if ($firstArg === 'bridge:remove') {
+            return (new BridgeRemoveCommand())->execute($args, $outputStream, $errorStream);
+        }
+
         if ($firstArg === 'fmt') {
             return (new FmtCommand())->execute($args, $outputStream, $errorStream);
         }
@@ -145,6 +150,7 @@ final class CommandRunner
         fwrite($outputStream, '  ' . $c('AOT BUILD (.tphp -> .php files)', 'yellow') . "\n");
         fwrite($outputStream, self::formatHelpLine('build', '[--out=dir|--side-by-side] [--force]', 'Compile .tphp to .php (+ --copy-php, --no-autoload, --init-bridge, --strict)'));
         fwrite($outputStream, self::formatHelpLine('clean', '[--out=dir|--side-by-side]', 'Remove AOT-compiled .php files (keeps handwritten .php)'));
+        fwrite($outputStream, self::formatHelpLine('bridge:remove', '[--bridge=path] [--keep-file]', 'Remove tphp_autoload.php from disk and composer.json'));
         fwrite($outputStream, "\n");
 
         fwrite($outputStream, '  ' . $c('JIT TRANSFORM CACHE (TypePHP runtime)', 'yellow') . "\n");
