@@ -188,7 +188,16 @@ final class Builder
                 @mkdir($targetDir, 0775, true);
             }
 
+            clearstatcache(true, $sourceFile);
+            $srcMtimeAfterWrite = @filemtime($sourceFile);
             file_put_contents($targetPhp, $transpiled);
+            if ($srcMtimeAfterWrite !== false) {
+                clearstatcache(true, $targetPhp);
+                $outMtimeAfterWrite = @filemtime($targetPhp);
+                if ($outMtimeAfterWrite !== false && $outMtimeAfterWrite < $srcMtimeAfterWrite) {
+                    @touch($targetPhp, $srcMtimeAfterWrite);
+                }
+            }
             $compiled++;
             $emittedFiles[] = $targetPhp;
             $canonicalTarget = self::canonicalizePath($targetPhp);

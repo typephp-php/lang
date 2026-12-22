@@ -211,13 +211,11 @@ final class AutoloadGenerator
                 '',
                 '$__tphpJitActive = class_exists(\TypePHP\Lang\Internal\Autoload\TphpAutoloader::class, false)',
                 '    && \TypePHP\Lang\Internal\Autoload\TphpAutoloader::isRegistered();',
-                '$__tphpInstalled = class_exists(\TypePHP\Lang\Lang::class, false);',
-                '$__tphpUseDist = getenv(\'TPHP_USE_DIST\') === \'1\';',
                 '$__tphpDistAutoload = ' . $outAutoloadExpr . ';',
                 '',
-                'if ((! $__tphpJitActive || $__tphpUseDist) && is_file($__tphpDistAutoload)) {',
+                'if ((! $__tphpJitActive || getenv(\'TPHP_USE_DIST\') === \'1\') && is_file($__tphpDistAutoload)) {',
                 '    $__tphpLoadTarget = $__tphpDistAutoload;',
-                '    unset($__tphpJitActive, $__tphpInstalled, $__tphpUseDist, $__tphpDistAutoload);',
+                '    unset($__tphpJitActive, $__tphpDistAutoload);',
                 '    require_once $__tphpLoadTarget;',
                 '    unset($__tphpLoadTarget);',
                 '',
@@ -225,10 +223,10 @@ final class AutoloadGenerator
                 '}',
                 '',
                 'if (! $__tphpJitActive) {',
-                '    if (! $__tphpInstalled) {',
+                '    if (! class_exists(\TypePHP\Lang\Lang::class, false)) {',
                 '        throw new \RuntimeException(' . $missingMsg . ');',
                 '    }',
-                '    unset($__tphpJitActive, $__tphpInstalled, $__tphpUseDist, $__tphpDistAutoload);',
+                '    unset($__tphpJitActive, $__tphpDistAutoload);',
                 '',
                 '    return;',
                 '}',
@@ -249,9 +247,9 @@ final class AutoloadGenerator
                 $lines[] = '    }';
                 $lines[] = '}';
                 $lines[] = '';
-                $lines[] = 'unset($__tphpJitActive, $__tphpInstalled, $__tphpUseDist, $__tphpDistAutoload, $__tphpDevFiles, $__tphpDevFile);';
+                $lines[] = 'unset($__tphpJitActive, $__tphpDistAutoload, $__tphpDevFiles, $__tphpDevFile);';
             } else {
-                $lines[] = 'unset($__tphpJitActive, $__tphpInstalled, $__tphpUseDist, $__tphpDistAutoload);';
+                $lines[] = 'unset($__tphpJitActive, $__tphpDistAutoload);';
             }
 
             return implode("\n", $lines) . "\n";

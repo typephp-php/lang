@@ -61,6 +61,7 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
             $handwrittenPhpFile = $tmpDir . '/src/Handwritten.php';
 
             file_put_contents($tphpFile, "<?php\nnamespace App;\nclass Box<T> { public function __construct(public T \$val) {} }\n");
+            @touch($tphpFile, time() - 5);
             file_put_contents($handwrittenPhpFile, "<?php\nnamespace App;\nclass Handwritten {}\n");
 
             $hookCalls = [];
