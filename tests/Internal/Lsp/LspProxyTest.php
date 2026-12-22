@@ -2037,4 +2037,156 @@ TPHP;
             lspTestRemoveDir($outsideDir);
         }
     });
+
+    test('UriMapper strips Windows verbatim extended-length prefixes (//?/, /?/, ///?/, and encoded backslashes) when mapping shadow URIs back to real project files', function () {
+        $winProject = 'C:/wamp64/laravel/Generics';
+        $winShadow = 'C:/Users/ACER/AppData/Local/Temp/tphp-lsp-763b2b97b2ca';
+        $mapper = new UriMapper($winProject, $winShadow);
+        $expectedRealUri = 'file:///C:/wamp64/laravel/Generics/routes/web.php';
+
+        $verbatimUris = [
+            'file:///?/C:/Users/ACER/AppData/Local/Temp/tphp-lsp-763b2b97b2ca/routes/web.php',
+            'file:////?/C:/Users/ACER/AppData/Local/Temp/tphp-lsp-763b2b97b2ca/routes/web.php',
+            'file://///?/C:/Users/ACER/AppData/Local/Temp/tphp-lsp-763b2b97b2ca/routes/web.php',
+            'file:////?/c%3A/Users/ACER/AppData/Local/Temp/tphp-lsp-763b2b97b2ca/routes/web.php',
+            'file://%5C%5C%3F%5CC%3A%5CUsers%5CACER%5CAppData%5CLocal%5CTemp%5Ctphp-lsp-763b2b97b2ca%5Croutes%5Cweb.php',
+        ];
+
+        foreach ($verbatimUris as $shadowUri) {
+            expect($mapper->toRealUri($shadowUri))->toBe($expectedRealUri, "Failed for URI: {$shadowUri}");
+        }
+
+        $spacedMapper = new UriMapper('C:/My App', 'C:/Users/My User/AppData/Local/Temp/tphp-lsp-1234567890ab');
+        expect($spacedMapper->toRealUri('file:////?/c%3A/Users/My%20User/AppData/Local/Temp/tphp-lsp-1234567890ab/routes/web.php'))
+            ->toBe('file:///C:/My%20App/routes/web.php')
+        ;
+    });
+
+    test('ShadowWorkspace canonicalizes sys_get_temp_dir() and ProxyServer remaps verbatim shadow URIs on references and CodeLens', function () {
+        $projectDir = lspTestCreateDir('tphp-verbatim-proj');
+        $shadowDir = lspTestCreateDir('tphp-verbatim-shadow');
+
+        try {
+            $defaultWorkspace = new ShadowWorkspace($projectDir);
+            $realTmp = realpath(sys_get_temp_dir());
+            $expectedTmp = UriMapper::normalizePath($realTmp !== false ? $realTmp : sys_get_temp_dir());
+            expect($defaultWorkspace->uriMapper()->shadowRoot())->toStartWith($expectedTmp . '/tphp-lsp-');
+
+            mkdir($projectDir . '/routes', 0777, true);
+            mkdir($projectDir . '/app/Http/Controllers', 0777, true);
+
+            $webFile = $projectDir . '/routes/web.php';
+            $ctrlFile = $projectDir . '/app/Http/Controllers/HomeController.tphp';
+            $ctrlSrc = "<?php\n\nnamespace App\\Http\\Controllers;\n\nclass HomeController\n{\n    public function users(): void {}\n}\n";
+
+            file_put_contents($webFile, "<?php\n\nuse App\\Http\\Controllers\\HomeController;\n\nRoute::get('/users', [HomeController::class, 'users']);\n");
+            file_put_contents($ctrlFile, $ctrlSrc);
+
+            $workspace = new ShadowWorkspace($projectDir, $shadowDir);
+            /** @var list<array<string, mixed>> $clientInbox */
+            $clientInbox = [];
+
+            $proxy = new ProxyServer(
+                sendToClient: static function (array $msg) use (&$clientInbox): void {
+                    $clientInbox[] = $msg;
+                },
+                sendToUpstream: static function (array $msg): void {
+                },
+                workspace: $workspace,
+            );
+
+            $realWebUri = UriMapper::pathToUri($webFile);
+            $realCtrlUri = UriMapper::pathToUri($ctrlFile);
+            $shadowWebPath = $shadowDir . '/routes/web.php';
+            $upstreamWebUri = \DIRECTORY_SEPARATOR === '\\'
+                ? ('file:////?/' . ltrim($shadowWebPath, '/'))
+                : UriMapper::pathToUri($shadowWebPath);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => ['rootUri' => UriMapper::pathToUri($projectDir)],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => [
+                    'textDocument' => ['uri' => $realCtrlUri, 'languageId' => 'tphp', 'version' => 1, 'text' => $ctrlSrc],
+                ],
+            ]);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 101,
+                'method' => 'textDocument/references',
+                'params' => [
+                    'textDocument' => ['uri' => $realCtrlUri],
+                    'position' => ['line' => 6, 'character' => 20],
+                    'context' => ['includeDeclaration' => false],
+                ],
+            ]);
+
+            $proxy->handleUpstreamMessage([
+                'jsonrpc' => '2.0',
+                'id' => 101,
+                'result' => [
+                    [
+                        'uri' => $upstreamWebUri,
+                        'range' => [
+                            'start' => ['line' => 4, 'character' => 22],
+                            'end' => ['line' => 4, 'character' => 36],
+                        ],
+                    ],
+                ],
+            ]);
+
+            $refsRes = end($clientInbox);
+            expect($refsRes['id'])->toBe(101)
+                ->and($refsRes['result'][0]['uri'])->toBe($realWebUri)
+            ;
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 102,
+                'method' => 'textDocument/codeLens',
+                'params' => ['textDocument' => ['uri' => $realCtrlUri]],
+            ]);
+
+            $proxy->handleUpstreamMessage([
+                'jsonrpc' => '2.0',
+                'id' => 102,
+                'result' => [
+                    [
+                        'range' => ['start' => ['line' => 6, 'character' => 4], 'end' => ['line' => 6, 'character' => 27]],
+                        'command' => [
+                            'title' => '1 reference',
+                            'command' => 'editor.action.showReferences',
+                            'arguments' => [
+                                UriMapper::pathToUri($shadowDir . '/app/Http/Controllers/HomeController.php'),
+                                ['line' => 6, 'character' => 20],
+                                [
+                                    [
+                                        'uri' => $upstreamWebUri,
+                                        'range' => ['start' => ['line' => 4, 'character' => 22], 'end' => ['line' => 4, 'character' => 36]],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ]);
+
+            $lensRes = end($clientInbox);
+            expect($lensRes['id'])->toBe(102)
+                ->and($lensRes['result'][0]['command']['arguments'][0])->toBe($realCtrlUri)
+                ->and($lensRes['result'][0]['command']['arguments'][2][0]['uri'])->toBe($realWebUri)
+            ;
+        } finally {
+            lspTestRemoveDir($shadowDir);
+            lspTestRemoveDir($projectDir);
+        }
+    });
 });

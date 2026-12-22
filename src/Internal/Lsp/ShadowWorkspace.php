@@ -39,9 +39,13 @@ final class ShadowWorkspace
         $realProject = realpath($projectRoot);
         $normProject = UriMapper::normalizePath($realProject !== false ? $realProject : $projectRoot);
 
+        $rawTmp = sys_get_temp_dir();
+        $realTmp = realpath($rawTmp);
+        $normTmp = UriMapper::normalizePath($realTmp !== false ? $realTmp : $rawTmp);
+
         $shadowRoot = $shadowRootOverride !== null && $shadowRootOverride !== ''
             ? UriMapper::normalizePath($shadowRootOverride)
-            : UriMapper::normalizePath(sys_get_temp_dir()) . '/tphp-lsp-' . substr(sha1($normProject), 0, 12);
+            : $normTmp . '/tphp-lsp-' . substr(sha1($normProject), 0, 12);
 
         $this->uriMapper = new UriMapper($normProject, $shadowRoot);
     }

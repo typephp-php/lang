@@ -174,8 +174,14 @@ final class UriMapper
             $rest = substr($rest, 9);
         }
 
-        $decoded = rawurldecode($rest);
-        if (\strlen($decoded) >= 3 && $decoded[0] === '/' && ctype_alpha($decoded[1]) && $decoded[2] === ':') {
+        $decoded = str_replace('\\', '/', rawurldecode($rest));
+        $trimmedLeading = ltrim($decoded, '/');
+        if (str_starts_with($trimmedLeading, '?/')) {
+            $afterPrefix = substr($trimmedLeading, 2);
+            if (\strlen($afterPrefix) >= 2 && ctype_alpha($afterPrefix[0]) && $afterPrefix[1] === ':') {
+                $decoded = $afterPrefix;
+            }
+        } elseif (\strlen($decoded) >= 3 && $decoded[0] === '/' && ctype_alpha($decoded[1]) && $decoded[2] === ':') {
             $decoded = substr($decoded, 1);
         }
 
