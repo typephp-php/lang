@@ -205,6 +205,60 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
                 ->and($brokenRes['diagnostics'][0]['code'])->toBe('duplicate_template_parameter')
             ;
 
+            $missingRes = $checker->check($tmpDir, 'auto', ['src/Box.tphp'], [], $shadowDir);
+            expect($missingRes['ok'])->toBeFalse()
+                ->and($missingRes['exitCode'])->toBe(1)
+                ->and($missingRes['error'])->toBe("Target path 'src/Box.tphp' does not exist.")
+                ->and((string) $missingRes['error'])->not()->toContain('tphp-check-')
+            ;
+
+            $failingAdapter = new class () implements AnalyzerAdapter {
+                public function name(): string
+                {
+                    return 'failing';
+                }
+
+                public function installHint(): string
+                {
+                    return 'install failing';
+                }
+
+                public function hasConfig(string $projectRoot): bool
+                {
+                    return true;
+                }
+
+                public function detectBinary(string $projectRoot): ?string
+                {
+                    return \PHP_BINARY;
+                }
+
+                public function buildCommand(string $binary, array $paths, array $extraArgs): array
+                {
+                    return [$binary, '-r', 'echo getcwd(); exit(1);'];
+                }
+
+                public function parseOutput(string $stdout, string $stderr, int $exitCode): array
+                {
+                    return [
+                        'ok' => false,
+                        'diagnostics' => [],
+                        'error' => 'Failed reading ' . $stdout . '/phpstan.neon',
+                    ];
+                }
+            };
+
+            $scrubbedRes = (new ShadowChecker([$failingAdapter]))->check(
+                projectRoot: $tmpDir,
+                tool: 'failing',
+                paths: [$shadowDir],
+                shadowDirOverride: $shadowDir,
+            );
+            expect($scrubbedRes['ok'])->toBeFalse()
+                ->and($scrubbedRes['error'])->toBe('Failed reading phpstan.neon')
+                ->and((string) $scrubbedRes['error'])->not()->toContain($shadowDir)
+            ;
+
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
             $helpOut = fopen('php://memory', 'r+');

@@ -98,6 +98,17 @@ final class ShadowChecker
         $adapter = $resolved['adapter'];
         $binary = $resolved['binary'];
 
+        $missingPathError = self::validateTargetPaths($paths, $normProject);
+        if ($missingPathError !== null) {
+            return [
+                'ok' => false,
+                'exitCode' => 1,
+                'tool' => $adapter->name(),
+                'diagnostics' => [],
+                'error' => $missingPathError,
+            ];
+        }
+
         $shadowRoot = $this->resolveShadowRoot($normProject, $shadowDirOverride);
         if ($fresh && is_dir($shadowRoot) && self::isSafeShadowDeleteTarget($shadowRoot, $normProject)) {
             self::removeDirRecursive($shadowRoot);
@@ -140,7 +151,7 @@ final class ShadowChecker
                 'exitCode' => 1,
                 'tool' => $adapter->name(),
                 'diagnostics' => [],
-                'error' => $parsed['error'],
+                'error' => self::scrubShadowPaths($parsed['error'], $shadowRoot),
             ];
         }
 
@@ -748,6 +759,58 @@ final class ShadowChecker
             'toolName' => '',
             'error' => "No supported static analyzer found. Install one with: {$hints}",
         ];
+    }
+
+    /**
+     * Verifies all explicit user-supplied target paths exist before syncing or invoking the analyzer.
+     *
+     * @param list<string> $paths
+     */
+    private static function validateTargetPaths(array $paths, string $projectRoot): ?string
+    {
+        foreach ($paths as $raw) {
+            $normRaw = str_replace('\\', '/', trim($raw));
+            if ($normRaw === '') {
+                continue;
+            }
+
+            $abs = self::isAbsolutePath($normRaw) ? $normRaw : ($projectRoot . '/' . ltrim($normRaw, '/'));
+            if (! file_exists($abs)) {
+                return "Target path '{$normRaw}' does not exist.";
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Strips internal temporary shadow directory prefixes from raw analyzer error messages.
+     */
+    private static function scrubShadowPaths(?string $message, string $shadowRoot): ?string
+    {
+        if ($message === null || $message === '') {
+            return $message;
+        }
+
+        $candidates = [UriMapper::normalizePath($shadowRoot)];
+        $realShadow = realpath($shadowRoot);
+        if ($realShadow !== false) {
+            $normReal = UriMapper::normalizePath($realShadow);
+            if (! \in_array($normReal, $candidates, true)) {
+                $candidates[] = $normReal;
+            }
+        }
+
+        $cleaned = $message;
+        foreach ($candidates as $prefix) {
+            $cleaned = str_replace([$prefix . '/', $prefix], ['', '.'], $cleaned);
+            if (\DIRECTORY_SEPARATOR === '\\') {
+                $winPrefix = str_replace('/', '\\', $prefix);
+                $cleaned = str_replace([$winPrefix . '\\', $winPrefix], ['', '.'], $cleaned);
+            }
+        }
+
+        return $cleaned;
     }
 
     /**
