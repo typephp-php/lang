@@ -64,6 +64,7 @@ final class Builder
         ?bool $rewriteRequiresOverride = null,
         ?bool $emitAutoloadOverride = null,
         bool $sideBySide = false,
+        bool $runHooks = true,
     ): array {
         $projectRoot = Config::getProjectRoot();
         $effectiveOutDir = $sideBySide ? null : ($outDirOverride ?? Config::getOutDir());
@@ -265,14 +266,16 @@ final class Builder
             $diagnostics[] = $diag;
         }
 
-        foreach (Config::getAfterBuildHooks() as $hook) {
-            if ($hook instanceof AfterBuildHook) {
-                $hook->afterBuild($emittedFiles, $resolvedOutDir);
-            } elseif (\is_callable($hook)) {
-                $hook($emittedFiles, $resolvedOutDir);
-            } else {
-                $instance = new $hook();
-                $instance->afterBuild($emittedFiles, $resolvedOutDir);
+        if ($runHooks) {
+            foreach (Config::getAfterBuildHooks() as $hook) {
+                if ($hook instanceof AfterBuildHook) {
+                    $hook->afterBuild($emittedFiles, $resolvedOutDir);
+                } elseif (\is_callable($hook)) {
+                    $hook($emittedFiles, $resolvedOutDir);
+                } else {
+                    $instance = new $hook();
+                    $instance->afterBuild($emittedFiles, $resolvedOutDir);
+                }
             }
         }
 

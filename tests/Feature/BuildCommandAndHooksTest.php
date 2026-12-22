@@ -664,4 +664,42 @@ PHP);
             removeBuildDirRecursive($externalDir);
         }
     });
+
+    test('tphp build --no-hooks compiles .tphp files while skipping hooks.after_build', function () {
+        $tmpDir = createTempBuildDir();
+
+        try {
+            mkdir($tmpDir . '/src', 0777, true);
+            file_put_contents($tmpDir . '/src/Box.tphp', "<?php\nnamespace App;\nclass Box<T> {}\n");
+
+            $hookCalls = 0;
+            Config::setProjectRoot($tmpDir);
+            Lang::setConfig([
+                'paths' => ['src/**'],
+                'out_dir' => 'dist',
+                'hooks' => [
+                    'after_build' => [
+                        static function () use (&$hookCalls): void {
+                            $hookCalls++;
+                        },
+                    ],
+                ],
+            ]);
+
+            $out = fopen('php://memory', 'r+');
+            $err = fopen('php://memory', 'r+');
+            /** @var resource $out */
+            /** @var resource $err */
+
+            expect(CommandRunner::run(['build', '--no-hooks'], $out, $err))->toBe(0)
+                ->and(is_file($tmpDir . '/dist/src/Box.php'))->toBeTrue()
+                ->and($hookCalls)->toBe(0)
+            ;
+
+            fclose($out);
+            fclose($err);
+        } finally {
+            removeBuildDirRecursive($tmpDir);
+        }
+    });
 });

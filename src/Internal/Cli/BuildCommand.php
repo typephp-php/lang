@@ -35,6 +35,7 @@ final class BuildCommand
         $bridgeOverride = null;
         $updateComposer = true;
         $strict = false;
+        $runHooks = true;
         $count = \count($args);
 
         for ($i = 0; $i < $count; $i++) {
@@ -79,6 +80,11 @@ final class BuildCommand
             }
             if ($arg === '--strict') {
                 $strict = true;
+
+                continue;
+            }
+            if ($arg === '--no-hooks') {
+                $runHooks = false;
 
                 continue;
             }
@@ -173,6 +179,7 @@ final class BuildCommand
                 copyPhpOverride: $copyPhp,
                 emitAutoloadOverride: $emitAutoload,
                 sideBySide: $sideBySide,
+                runHooks: $runHooks,
             );
         } catch (Throwable $e) {
             $this->writeCliError(
