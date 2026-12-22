@@ -397,4 +397,50 @@ TPHP;
             ->and($warnings[0]['range']['start']['line'])->toBe(6)
         ;
     });
+
+    test('always treats enums as non-generic even if an enum erroneously declares <T> or @template, while allowing generic enum methods', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+enum Status: string
+{
+    case Active = 'active';
+
+    public function identity<T>(T $x): T
+    {
+        return $x;
+    }
+}
+
+enum BadEnum<T>
+{
+    case One;
+}
+
+/**
+ * @template T
+ */
+enum DocEnum
+{
+    case One;
+}
+
+function demo(Status<int> $a, BadEnum<string> $b, DocEnum<bool> $c): void
+{
+    $ok = Status::Active->identity<int>(1);
+}
+TPHP;
+
+        $warnings = GenericArityChecker::check($tphp, 'src/EnumArity.tphp');
+
+        expect($warnings)->toHaveCount(3)
+            ->and($warnings[0]['code'])->toBe('non_generic_type_arguments')
+            ->and($warnings[0]['message'])->toBe("Enum 'Status' is not generic and does not accept type arguments")
+            ->and($warnings[0]['range']['start']['line'])->toBe(25)
+            ->and($warnings[1]['code'])->toBe('non_generic_type_arguments')
+            ->and($warnings[1]['message'])->toBe("Enum 'BadEnum' is not generic and does not accept type arguments")
+            ->and($warnings[2]['code'])->toBe('non_generic_type_arguments')
+            ->and($warnings[2]['message'])->toBe("Enum 'DocEnum' is not generic and does not accept type arguments")
+        ;
+    });
 });

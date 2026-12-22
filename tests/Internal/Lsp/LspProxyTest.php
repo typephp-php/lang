@@ -2189,4 +2189,90 @@ TPHP;
             lspTestRemoveDir($projectDir);
         }
     });
+
+    test('CompletionEnricher and ProxyServer reject generic enum headers cleanly without suggesting variance keywords or leaking templates', function () {
+        $enumVariance = "<?php\nenum Status<co";
+        $enumVarianceLabels = array_column(
+            CompletionEnricher::contextualKeywordCompletions($enumVariance, \strlen($enumVariance), 'co'),
+            'label',
+        );
+        expect($enumVarianceLabels)->not()->toContain('covariant')
+            ->and($enumVarianceLabels)->not()->toContain('contravariant')
+        ;
+
+        $enumBound = "<?php\nenum Status<T o";
+        $enumBoundLabels = array_column(
+            CompletionEnricher::contextualKeywordCompletions($enumBound, \strlen($enumBound), 'o'),
+            'label',
+        );
+        expect($enumBoundLabels)->not()->toContain('of');
+
+        $enumMethodBound = "<?php\nenum Status {\n    public function map<T o";
+        $enumMethodBoundLabels = array_column(
+            CompletionEnricher::contextualKeywordCompletions($enumMethodBound, \strlen($enumMethodBound), 'o'),
+            'label',
+        );
+        expect($enumMethodBoundLabels)->toContain('of');
+
+        $badEnumBody = "<?php\nenum Bad<T>: string\n{\n    type Code = non-empty-string;\n    public function get(): \n}\n";
+        $cursorOffset = CompletionEnricher::utf16PositionToByteOffset($badEnumBody, 4, 27);
+        $localLabels = array_column(CompletionEnricher::localTypeSymbolCompletions($badEnumBody, $cursorOffset), 'label');
+        expect($localLabels)->toContain('Code')
+            ->and($localLabels)->not()->toContain('T')
+        ;
+
+        $projectDir = lspTestCreateDir('tphp-enum-lsp-proj');
+        $shadowDir = lspTestCreateDir('tphp-enum-lsp-shadow');
+
+        try {
+            mkdir($projectDir . '/src', 0777, true);
+            $file = $projectDir . '/src/Status.tphp';
+            $src = "<?php\n\nenum Status<T>: string\n{\n    case Active = 'active';\n}\n";
+            file_put_contents($file, $src);
+
+            $workspace = new ShadowWorkspace($projectDir, $shadowDir);
+            /** @var list<array<string, mixed>> $clientInbox */
+            $clientInbox = [];
+
+            $proxy = new ProxyServer(
+                sendToClient: static function (array $msg) use (&$clientInbox): void {
+                    $clientInbox[] = $msg;
+                },
+                sendToUpstream: static function (array $msg): void {
+                },
+                workspace: $workspace,
+            );
+
+            $uri = UriMapper::pathToUri($file);
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => ['rootUri' => UriMapper::pathToUri($projectDir)],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => [
+                    'textDocument' => ['uri' => $uri, 'languageId' => 'tphp', 'version' => 1, 'text' => $src],
+                ],
+            ]);
+
+            $openDiag = end($clientInbox);
+            expect($openDiag['method'])->toBe('textDocument/publishDiagnostics')
+                ->and($openDiag['params']['uri'])->toBe($uri)
+                ->and($openDiag['params']['diagnostics'])->toHaveCount(1)
+                ->and($openDiag['params']['diagnostics'][0]['severity'])->toBe(1)
+                ->and($openDiag['params']['diagnostics'][0]['source'])->toBe('tphp')
+                ->and($openDiag['params']['diagnostics'][0]['code'])->toBe('tphp_syntax_error')
+                ->and($openDiag['params']['diagnostics'][0]['range']['start']['line'])->toBe(2)
+                ->and($openDiag['params']['diagnostics'][0]['message'])->toContain('Enums cannot declare generic type parameters')
+            ;
+        } finally {
+            lspTestRemoveDir($shadowDir);
+            lspTestRemoveDir($projectDir);
+        }
+    });
 });

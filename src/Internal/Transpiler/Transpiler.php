@@ -1100,7 +1100,8 @@ final class Transpiler
     private function processClassLike(int $declStartOffset, ?PhpToken $existingDoc): void
     {
         $stream = $this->stream;
-        $stream->advance();
+        $kindTok = $stream->advance();
+        $isEnum = $kindTok !== null && $kindTok->id === \T_ENUM;
         $stream->skipTrivia();
 
         $nameTok = $stream->current();
@@ -1137,7 +1138,16 @@ final class Transpiler
         $this->hasThisScope = false;
 
         try {
-            if (self::isGenericOpenToken($stream->rawPeek())) {
+            $openTok = $stream->rawPeek();
+            if ($openTok !== null && self::isGenericOpenToken($openTok)) {
+                if ($isEnum) {
+                    throw new TranspileError(
+                        "Enums cannot declare generic type parameters (`enum {$nameTok->text}<...>` is not allowed because enum cases are singletons)",
+                        $stream->sourceFile(),
+                        $openTok->line,
+                    );
+                }
+
                 $tpl = $this->parseTemplateDeclarationList(allowVariance: true);
                 foreach ($tpl['tags'] as $tag) {
                     $this->headerTags[] = $tag;

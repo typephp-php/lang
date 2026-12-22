@@ -739,4 +739,69 @@ TPHP;
             ->and($php)->toContain('return function ():array{};')
         ;
     });
+
+    test('rejects generic type parameters on enum declarations while allowing generic implements, trait use, and methods', function () {
+        foreach (
+            [
+                "<?php\nenum Status<T> { case Active; }\n",
+                "<?php\nenum Status<T>: string { case Active = 'active'; }\n",
+                "<?php\nenum Status<covariant T of int> { case One; }\n",
+                "<?php\nenum Status<> { case Active; }\n",
+            ] as $badEnum
+        ) {
+            expect(static fn () => Transpiler::transpile($badEnum, 'src/BadEnum.tphp'))
+                ->toThrow(TranspileError::class, 'Enums cannot declare generic type parameters')
+            ;
+        }
+
+        $tolerantSource = <<<'TPHP'
+<?php
+
+enum BadStatus<T>: string
+{
+    case Active = 'active';
+}
+
+class AfterBad<U>
+{
+    public U $value;
+}
+TPHP;
+
+        $res = Lang::transpileWithMap($tolerantSource, 'src/TolerantEnum.tphp', tolerant: true, lspMode: true);
+        expect($res->hasErrors())->toBeTrue()
+            ->and($res->diagnostics)->toHaveCount(1)
+            ->and($res->diagnostics[0]->getLine())->toBe(3)
+            ->and($res->diagnostics[0]->getMessage())->toContain('Enums cannot declare generic type parameters')
+            ->and($res->code)->toContain('@template U')
+        ;
+
+        $validEnum = <<<'TPHP'
+<?php
+
+enum Status: string implements Comparable<Status>
+{
+    use LabelTrait<string>;
+
+    case Active = 'active';
+
+    public function compareTo(Status $other): int
+    {
+        return $this->value <=> $other->value;
+    }
+
+    public function identity<T>(T $value): T
+    {
+        return $value;
+    }
+}
+TPHP;
+
+        $php = Transpiler::transpile($validEnum, 'src/ValidEnum.tphp');
+        expect(substr_count($php, "\n"))->toBe(substr_count($validEnum, "\n"))
+            ->and($php)->toContain('/** @implements Comparable<Status> */ enum Status: string implements Comparable')
+            ->and($php)->toContain('/** @use LabelTrait<string> */ use LabelTrait;')
+            ->and($php)->toContain('/** @template T @param T $value @return T */ public function identity(mixed $value): mixed')
+        ;
+    });
 });

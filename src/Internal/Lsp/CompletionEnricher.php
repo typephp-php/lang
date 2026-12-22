@@ -468,7 +468,7 @@ final class CompletionEnricher
 
             if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && $prev?->id !== \T_DOUBLE_COLON) {
                 $pendingClassLike = true;
-                $pendingClassTemplateOwner = true;
+                $pendingClassTemplateOwner = $tok->id !== \T_ENUM;
                 $pendingMethodHeader = false;
                 $afterMethodSignature = false;
                 $stmtState = 'other';
@@ -798,7 +798,7 @@ final class CompletionEnricher
                 if ($j !== null && TokenStream::isIdentifierLike($tokens[$j])) {
                     $j = self::nextSignificantIndex($tokens, $j + 1, $count);
                 }
-                if ($j !== null && $tokens[$j]->text === '<' && $tokens[$j]->pos < $clampedOffset) {
+                if ($tok->id !== \T_ENUM && $j !== null && $tokens[$j]->text === '<' && $tokens[$j]->pos < $clampedOffset) {
                     $afterAngle = self::collectTemplateParamsFromTokens($tokens, $j, $count, $clampedOffset, $pendingOwnerTemplates);
                     $i = $afterAngle;
                 }

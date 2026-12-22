@@ -1311,11 +1311,15 @@ final class GenericArityChecker extends TphpWalker
                     $lowerFqcn = strtolower($fqcn);
                     $stream->advance();
 
-                    $tplMap = $doc !== null ? self::extractDocblockTemplates($doc->text) : [];
+                    $tplMap = ($kind !== 'enum' && $doc !== null) ? self::extractDocblockTemplates($doc->text) : [];
                     $docMethods = $doc !== null ? self::extractDocblockMethods($doc->text) : [];
 
                     if ($stream->rawPeek()?->text === '<') {
-                        self::mergeTphpTemplatesFromStream($stream, $tplMap);
+                        if ($kind === 'enum') {
+                            TphpSyntax::skipAngles($stream);
+                        } else {
+                            self::mergeTphpTemplatesFromStream($stream, $tplMap);
+                        }
                     }
                     $counts = self::countTemplatesMap($tplMap);
 
@@ -1682,7 +1686,7 @@ final class GenericArityChecker extends TphpWalker
     private static function inspectClassReflectionFallback(ReflectionClass $ref): array
     {
         $doc = $ref->getDocComment();
-        $tplMap = \is_string($doc) ? self::extractDocblockTemplates($doc) : [];
+        $tplMap = (! $ref->isEnum() && \is_string($doc)) ? self::extractDocblockTemplates($doc) : [];
         $counts = self::countTemplatesMap($tplMap);
         $docMethods = \is_string($doc) ? self::extractDocblockMethods($doc) : [];
 
