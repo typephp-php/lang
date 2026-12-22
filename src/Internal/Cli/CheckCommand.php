@@ -177,7 +177,7 @@ final class CheckCommand
             diagnostics: $result['diagnostics'],
             ok: $result['ok'],
             error: $result['error'],
-            targets: $paths,
+            targets: $result['targets'],
             durationMs: $result['durationMs'],
         );
 

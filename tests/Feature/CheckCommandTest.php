@@ -134,7 +134,8 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
         $plain = preg_replace('/\x1b\[[0-9;]*m/', '', $text) ?? $text;
 
         expect($plain)->toContain('Check')
-            ->and($plain)->toContain('phpstan · src/ · 1.42s')
+            ->and($plain)->toContain('phpstan · 1.42s')
+            ->and($plain)->toContain('Paths  src/')
             ->and($plain)->not()->toContain('2 files ·')
             ->and($plain)->toContain('╭─')
             ->and($plain)->toContain('╰─')
@@ -156,6 +157,7 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
         expect($cleanPlain)->toContain('PASS')
             ->and($cleanPlain)->toContain('No errors found.')
             ->and($cleanPlain)->toContain('(phpstan · 250ms)')
+            ->and($cleanPlain)->not()->toContain('Paths  ')
         ;
 
         $json = json_decode(CheckOutputFormatter::format('json', 'phpstan', $diags, true), true);
@@ -216,6 +218,16 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
                 public function parseOutput(string $stdout, string $stderr, int $exitCode): array
                 {
                     return ['ok' => true, 'diagnostics' => [], 'error' => null];
+                }
+
+                public function configuredPaths(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
+                }
+
+                public function prepareConfigContent(string $relativePath, string $content): string
+                {
+                    return $content;
                 }
             };
 
@@ -287,6 +299,16 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
                         'diagnostics' => [],
                         'error' => 'Failed reading ' . $stdout . '/phpstan.neon',
                     ];
+                }
+
+                public function configuredPaths(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
+                }
+
+                public function prepareConfigContent(string $relativePath, string $content): string
+                {
+                    return $content;
                 }
             };
 
@@ -614,6 +636,16 @@ PHP;
                 {
                     return ['ok' => true, 'diagnostics' => [], 'error' => null];
                 }
+
+                public function configuredPaths(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
+                }
+
+                public function prepareConfigContent(string $relativePath, string $content): string
+                {
+                    return $content;
+                }
             };
 
             $checker = new ShadowChecker([$fake]);
@@ -645,6 +677,160 @@ PHP;
         } finally {
             checkTestRemoveDir($tmpDir);
             checkTestRemoveDir($shadowDir);
+        }
+    });
+
+    test('PhpStanAdapter rewrites .tphp suffixes to .php in shadow NEON configs and baselines without altering messages, comments, or unrelated keys', function () {
+        $adapter = new PhpStanAdapter();
+
+        $baseline = "parameters:\r\n\tignoreErrors:\r\n\t\t-\r\n\t\t\tmessage: '#Error in src/Foo\\.tphp#'\r\n\t\t\tidentifier: argument.type\r\n\t\t\tcount: 1\r\n\t\t\tpath: app/Collection/Collection.tphp # note\r\n\t\t-\r\n\t\t\tmessage: '#bar#'\r\n\t\t\tpath: 'app\\Models\\User.TPHP'\r\n";
+        $rewrittenBaseline = $adapter->prepareConfigContent('phpstan-baseline.neon', $baseline);
+
+        expect($rewrittenBaseline)->toContain("\r\n")
+            ->and($rewrittenBaseline)->toContain("message: '#Error in src/Foo\\.tphp#'")
+            ->and($rewrittenBaseline)->toContain('path: app/Collection/Collection.php # note')
+            ->and($rewrittenBaseline)->toContain("path: 'app\\Models\\User.php'")
+        ;
+
+        $neon = <<<'NEON'
+parameters:
+    level: max
+    # path: src/Commented.tphp
+    fileExtensions: [php, tphp]
+    paths: [src/Inline.tphp, 'src/Other.tphp', src/foo.tphp.bak]
+    excludePaths:
+        analyse:
+            - src/Legacy.tphp
+        analyseAndScan:
+            - "src/Gen/*.tphp" # wildcard
+        otherKey:
+            - src/Keep.tphp
+    scanFiles:
+        - src/Scan.tphp
+    bootstrapFiles:
+        - src/Boot.tphp
+NEON;
+
+        $rewrittenNeon = $adapter->prepareConfigContent('phpstan.neon.dist', $neon);
+
+        expect($rewrittenNeon)->toContain('# path: src/Commented.tphp')
+            ->and($rewrittenNeon)->toContain('fileExtensions: [php, tphp]')
+            ->and($rewrittenNeon)->toContain("paths: [src/Inline.php, 'src/Other.php', src/foo.tphp.bak]")
+            ->and($rewrittenNeon)->toContain('- src/Legacy.php')
+            ->and($rewrittenNeon)->toContain('- "src/Gen/*.php" # wildcard')
+            ->and($rewrittenNeon)->toContain('- src/Keep.tphp')
+            ->and($rewrittenNeon)->toContain('- src/Scan.php')
+            ->and($rewrittenNeon)->toContain('- src/Boot.php')
+        ;
+
+        $xml = '<file name="src/Box.tphp"/>';
+        expect($adapter->prepareConfigContent('psalm.xml', $xml))->toBe($xml);
+    });
+
+    test('live `tphp check` honors phpstan.neon.dist and phpstan-baseline.neon entries using native .tphp paths', function () {
+        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../..'));
+        if (! is_file($repoRoot . '/vendor/phpstan/phpstan/phpstan')) {
+            $this->markTestSkipped('phpstan not installed in vendor/');
+        }
+
+        $tmpDir = checkTestCreateDir('tphp-check-baseline');
+        $shadowDir = checkTestCreateDir('tphp-check-baseline-shadow');
+
+        try {
+            mkdir($tmpDir . '/src', 0777, true);
+            if (! @symlink($repoRoot . '/vendor', $tmpDir . '/vendor') && \DIRECTORY_SEPARATOR === '\\') {
+                $cmd = 'cmd /d /v:off /s /c "mklink /J "' . str_replace('/', '\\', $tmpDir . '/vendor') . '" "' . str_replace('/', '\\', $repoRoot . '/vendor') . '""';
+                $proc = @proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, null, ['bypass_shell' => true]);
+                if (\is_resource($proc)) {
+                    fclose($pipes[0]);
+                    stream_get_contents($pipes[1]);
+                    stream_get_contents($pipes[2]);
+                    fclose($pipes[1]);
+                    fclose($pipes[2]);
+                    proc_close($proc);
+                }
+            }
+
+            file_put_contents($tmpDir . '/phpstan.neon.dist', <<<'NEON'
+includes:
+    - phpstan-baseline.neon
+
+parameters:
+    level: max
+    paths:
+        - src
+NEON);
+
+            $baselineRaw = <<<'NEON'
+parameters:
+	ignoreErrors:
+		-
+			message: '#^Function LiveBaseline\\ignoredMismatch\(\) should return int but returns string\.$#'
+			identifier: return.type
+			count: 1
+			path: src/Ignored.tphp
+NEON;
+            file_put_contents($tmpDir . '/phpstan-baseline.neon', $baselineRaw);
+            file_put_contents($tmpDir . '/src/Ignored.tphp', "<?php\n\nnamespace LiveBaseline;\n\nfunction ignoredMismatch(): int\n{\n    return 'baselined';\n}\n");
+            file_put_contents($tmpDir . '/src/Active.tphp', "<?php\n\nnamespace LiveBaseline;\n\nfunction activeMismatch(): int\n{\n    return 'still-reported';\n}\n");
+
+            $out = fopen('php://memory', 'r+');
+            $err = fopen('php://memory', 'r+');
+            /** @var resource $out */
+            /** @var resource $err */
+
+            $exitCode = (new CheckCommand($tmpDir))->execute([
+                'check',
+                '--tool=phpstan',
+                '--format=json',
+                '--shadow-dir=' . $shadowDir,
+                '--fresh',
+            ], $out, $err);
+
+            rewind($out);
+            $payload = json_decode((string) stream_get_contents($out), true);
+            fclose($out);
+            fclose($err);
+
+            expect($exitCode)->toBe(1)
+                ->and($payload['diagnostics'])->toHaveCount(1)
+                ->and($payload['diagnostics'][0]['file'])->toBe('src/Active.tphp')
+                ->and($payload['diagnostics'][0]['line'])->toBe(7)
+                ->and((string) file_get_contents($tmpDir . '/phpstan-baseline.neon'))->toBe($baselineRaw)
+            ;
+        } finally {
+            $vendorLink = $tmpDir . '/vendor';
+            if (\DIRECTORY_SEPARATOR === '\\' && is_dir($vendorLink)) {
+                @rmdir($vendorLink);
+            } elseif (is_link($vendorLink)) {
+                @unlink($vendorLink);
+            }
+            checkTestRemoveDir($tmpDir);
+            checkTestRemoveDir($shadowDir);
+        }
+    });
+
+    test('PhpStanAdapter resolves configured parameters.paths from phpstan.neon, includes, paths! overrides, and --configuration flags', function () {
+        $tmpDir = checkTestCreateDir('tphp-check-paths');
+
+        try {
+            mkdir($tmpDir . '/vendor/pkg', 0777, true);
+            file_put_contents($tmpDir . '/vendor/pkg/ext.neon', "parameters:\n    paths:\n        - should-ignore\n");
+            file_put_contents($tmpDir . '/phpstan.neon.dist', "parameters:\n    paths:\n        - app\n        - tests # unit tests\n");
+            file_put_contents($tmpDir . '/phpstan.neon', "includes:\n    - vendor/pkg/ext.neon\n    - phpstan.neon.dist\nparameters:\n    paths:\n        - 'routes'\n");
+            file_put_contents($tmpDir . '/custom.neon', "parameters:\n    paths!: [src, 'app/Domain']\n");
+
+            $adapter = new PhpStanAdapter();
+
+            expect($adapter->configuredPaths($tmpDir))->toBe(['app', 'tests', 'routes'])
+                ->and($adapter->configuredPaths($tmpDir, ['--configuration=custom.neon']))->toBe(['src', 'app/Domain'])
+                ->and($adapter->configuredPaths($tmpDir, ['-c', 'custom.neon']))->toBe(['src', 'app/Domain'])
+            ;
+
+            file_put_contents($tmpDir . '/phpstan.neon', "includes:\n    - phpstan.neon.dist\nparameters:\n    paths!:\n        - app/Http\n");
+            expect($adapter->configuredPaths($tmpDir))->toBe(['app/Http']);
+        } finally {
+            checkTestRemoveDir($tmpDir);
         }
     });
 });

@@ -45,4 +45,20 @@ interface AnalyzerAdapter
      * @return array{ok: bool, diagnostics: list<CheckDiagnostic>, error: ?string}
      */
     public function parseOutput(string $stdout, string $stderr, int $exitCode): array;
+
+    /**
+     * Allows an analyzer adapter to rewrite mirrored shadow config files (e.g. `.tphp` -> `.php`
+     * paths inside NEON baselines) without modifying the user's real config files on disk.
+     */
+    public function prepareConfigContent(string $relativePath, string $content): string;
+
+    /**
+     * Returns configured analysis target paths (e.g. from `phpstan.neon` `parameters.paths`)
+     * for display when the user did not pass explicit CLI path arguments.
+     *
+     * @param list<string> $extraArgs Raw pass-through CLI flags after `--`
+     *
+     * @return list<string>
+     */
+    public function configuredPaths(string $projectRoot, array $extraArgs = []): array;
 }

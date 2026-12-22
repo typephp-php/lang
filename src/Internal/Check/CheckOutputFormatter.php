@@ -56,20 +56,22 @@ final class CheckOutputFormatter
         if ($tool !== '') {
             $metaParts[] = $tool;
         }
-        if ($targets !== []) {
-            $metaParts[] = implode(', ', $targets);
-        }
         if ($durationMs > 0) {
             $metaParts[] = self::formatDuration($durationMs);
         }
         $meta = $metaParts !== [] ? ('  ' . $c(implode(' · ', $metaParts), 'dim')) : '';
+        $pathsLine = $targets !== []
+            ? ('  ' . $c('Paths', 'dim') . '  ' . implode(', ', $targets) . "\n")
+            : '';
 
         if (! $ok && $error !== null) {
-            return "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Check', 'bold') . $meta . "\n\n"
+            return "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Check', 'bold') . $meta . "\n"
+                . $pathsLine . "\n"
                 . '  ' . $c('✗', 'red') . ' ' . $error . "\n\n";
         }
 
-        $out = "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('Check', 'bold') . $meta . "\n\n";
+        $out = "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('Check', 'bold') . $meta . "\n"
+            . $pathsLine . "\n";
         $rule = '  ' . $c(str_repeat('─', self::RULE_WIDTH), 'dim') . "\n";
 
         if ($diagnostics === []) {

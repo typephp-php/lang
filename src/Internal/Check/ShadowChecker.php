@@ -78,6 +78,7 @@ final class ShadowChecker
      *     exitCode: int,
      *     tool: string,
      *     diagnostics: list<CheckDiagnostic>,
+     *     targets: list<string>,
      *     checkedFiles: int,
      *     durationMs: int,
      *     error: ?string
@@ -105,6 +106,7 @@ final class ShadowChecker
                 'exitCode' => 1,
                 'tool' => $resolved['toolName'],
                 'diagnostics' => [],
+                'targets' => [],
                 'checkedFiles' => 0,
                 'durationMs' => $elapsedMs(),
                 'error' => $resolved['error'] ?? 'Could not resolve static analyzer.',
@@ -114,6 +116,13 @@ final class ShadowChecker
         $adapter = $resolved['adapter'];
         $binary = $resolved['binary'];
 
+        $displayTargets = $paths !== []
+            ? array_values(array_filter(
+                array_map(static fn (string $p): string => str_replace('\\', '/', trim($p)), $paths),
+                static fn (string $p): bool => $p !== '',
+            ))
+            : $adapter->configuredPaths($normProject, $extraArgs);
+
         $missingPathError = self::validateTargetPaths($paths, $normProject);
         if ($missingPathError !== null) {
             return [
@@ -121,6 +130,7 @@ final class ShadowChecker
                 'exitCode' => 1,
                 'tool' => $adapter->name(),
                 'diagnostics' => [],
+                'targets' => $displayTargets,
                 'checkedFiles' => 0,
                 'durationMs' => $elapsedMs(),
                 'error' => $missingPathError,
@@ -138,6 +148,7 @@ final class ShadowChecker
         $normalizedTargetAbsPaths = $this->normalizeTargetPaths($paths, $normProject);
         $syncResult = $this->syncShadowWorkspace(
             $workspace,
+            $adapter,
             $normProject,
             $shadowRoot,
             $normalizedTargetAbsPaths,
@@ -154,6 +165,7 @@ final class ShadowChecker
                 'exitCode' => 1,
                 'tool' => $adapter->name(),
                 'diagnostics' => $syncResult['diagnostics'],
+                'targets' => $displayTargets,
                 'checkedFiles' => $syncResult['checkedFiles'],
                 'durationMs' => $elapsedMs(),
                 'error' => null,
@@ -174,6 +186,7 @@ final class ShadowChecker
                 'exitCode' => 1,
                 'tool' => $adapter->name(),
                 'diagnostics' => [],
+                'targets' => $displayTargets,
                 'checkedFiles' => $syncResult['checkedFiles'],
                 'durationMs' => $elapsedMs(),
                 'error' => 'Failed to start analyzer process: ' . implode(' ', $command),
@@ -191,6 +204,7 @@ final class ShadowChecker
                 'exitCode' => 1,
                 'tool' => $adapter->name(),
                 'diagnostics' => [],
+                'targets' => $displayTargets,
                 'checkedFiles' => $syncResult['checkedFiles'],
                 'durationMs' => $elapsedMs(),
                 'error' => self::scrubShadowPaths($parsed['error'], $shadowRoot),
@@ -207,6 +221,7 @@ final class ShadowChecker
             'exitCode' => $remapped !== [] ? 1 : 0,
             'tool' => $adapter->name(),
             'diagnostics' => $remapped,
+            'targets' => $displayTargets,
             'checkedFiles' => $syncResult['checkedFiles'],
             'durationMs' => $elapsedMs(),
             'error' => null,
@@ -402,6 +417,7 @@ final class ShadowChecker
      */
     private function syncShadowWorkspace(
         ShadowWorkspace $workspace,
+        AnalyzerAdapter $adapter,
         string $projectRoot,
         string $shadowRoot,
         ?array $targetAbsPaths,
@@ -590,7 +606,11 @@ final class ShadowChecker
             }
             $dst = $shadowRoot . '/' . $rel;
             $expectedShadowFiles[$dst] = true;
-            self::copyIfChanged($cfgFile, $dst);
+            self::copyIfChanged(
+                $cfgFile,
+                $dst,
+                static fn (string $content): string => $adapter->prepareConfigContent($rel, $content),
+            );
         }
 
         self::pruneStaleShadowFiles($shadowRoot, $expectedShadowFiles);
@@ -728,16 +748,21 @@ final class ShadowChecker
         }
     }
 
-    private static function copyIfChanged(string $src, string $dst): void
+    /**
+     * @param (callable(string): string)|null $transform
+     */
+    private static function copyIfChanged(string $src, string $dst, ?callable $transform = null): void
     {
         $srcContent = @file_get_contents($src);
         if (! \is_string($srcContent)) {
             return;
         }
 
+        $targetContent = $transform !== null ? $transform($srcContent) : $srcContent;
+
         if (is_link($dst)) {
             @unlink($dst);
-        } elseif (is_file($dst) && @file_get_contents($dst) === $srcContent) {
+        } elseif (is_file($dst) && @file_get_contents($dst) === $targetContent) {
             return;
         }
 
@@ -746,7 +771,7 @@ final class ShadowChecker
             @mkdir($dir, 0775, true);
         }
 
-        @file_put_contents($dst, $srcContent);
+        @file_put_contents($dst, $targetContent);
     }
 
     /**
