@@ -18,6 +18,7 @@ final class CommandRunner
     private const KNOWN_COMMANDS = [
         'run',
         'fmt',
+        'check',
         'lsp',
         'config:init',
         'shim:install',
@@ -97,6 +98,10 @@ final class CommandRunner
             return (new FmtCommand())->execute($args, $outputStream, $errorStream);
         }
 
+        if ($firstArg === 'check') {
+            return (new CheckCommand())->execute($args, $outputStream, $errorStream);
+        }
+
         if ($firstArg === 'run') {
             return (new RunCommand())->execute($args, $outputStream, $errorStream);
         }
@@ -140,6 +145,7 @@ final class CommandRunner
         fwrite($outputStream, '  ' . $c('EXECUTION & TOOLING', 'yellow') . "\n");
         fwrite($outputStream, self::formatHelpLine('run', '<script.tphp>', 'Execute a .tphp or .php script via JIT with TypePHP'));
         fwrite($outputStream, self::formatHelpLine('fmt', '[--check] [--tabs] [paths...]', 'Format .tphp files (PSR-12 + .tphp syntax)'));
+        fwrite($outputStream, self::formatHelpLine('check', '[--tool=phpstan] [--format=text]', 'Run static analysis via multi-line shadow PHP with exact .tphp lines'));
         fwrite($outputStream, self::formatHelpLine('lsp', '[--backend=cmd]', 'Start the .tphp Language Server proxy (stdio)'));
         fwrite($outputStream, self::formatHelpLine('config:init', '', "Create typephp.php or append the 'lang' config section"));
         fwrite($outputStream, self::formatHelpLine('shim:install', '', 'Install global tphp launcher shim on PATH'));

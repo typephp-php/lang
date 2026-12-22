@@ -1,0 +1,990 @@
+<?php
+
+declare(strict_types=1);
+
+namespace TypePHP\Lang\Internal\Check;
+
+use FilesystemIterator;
+use RecursiveCallbackFilterIterator;
+use RecursiveDirectoryIterator;
+use RecursiveIteratorIterator;
+use SplFileInfo;
+use TypePHP\Lang\Exception\TranspileError;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
+use TypePHP\Lang\Internal\Lsp\UriMapper;
+use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
+use TypePHP\Lang\Lang;
+use TypePHP\Lang\SourceMap;
+
+/**
+ * Tool-agnostic orchestrator running any `AnalyzerAdapter` against an isolated `lspMode: true`
+ * shadow workspace (`tphp-check-<hash>`) and remapping findings back to exact `.tphp` paths/lines.
+ *
+ * @phpstan-import-type CheckDiagnostic from AnalyzerAdapter
+ *
+ * @internal
+ */
+final class ShadowChecker
+{
+    private const SKIP_DIRS = [
+        '.git' => true,
+        'vendor' => true,
+        'node_modules' => true,
+        'build' => true,
+        'dist' => true,
+        '.idea' => true,
+        '.vscode' => true,
+        '.phpunit.cache' => true,
+        '.phpstan.cache' => true,
+        '.tphp-lsp' => true,
+        '.tphp-check' => true,
+    ];
+
+    private const ROOT_CONFIG_FILENAMES = [
+        'psalm.xml' => true,
+        'psalm.xml.dist' => true,
+        'mago.toml' => true,
+    ];
+
+    /**
+     * @var list<AnalyzerAdapter>
+     */
+    private readonly array $adapters;
+
+    /**
+     * @param list<AnalyzerAdapter>|null $adapters
+     */
+    public function __construct(?array $adapters = null)
+    {
+        $this->adapters = $adapters ?? [
+            new PhpStanAdapter(),
+        ];
+    }
+
+    /**
+     * @param list<string> $paths User-supplied file/directory paths
+     * @param list<string> $extraArgs Raw pass-through flags forwarded after `--`
+     *
+     * @return array{
+     *     ok: bool,
+     *     exitCode: int,
+     *     tool: string,
+     *     diagnostics: list<CheckDiagnostic>,
+     *     error: ?string
+     * }
+     */
+    public function check(
+        string $projectRoot,
+        string $tool = 'auto',
+        array $paths = [],
+        array $extraArgs = [],
+        ?string $shadowDirOverride = null,
+        bool $fresh = false,
+    ): array {
+        $realProject = realpath($projectRoot);
+        $normProject = UriMapper::normalizePath($realProject !== false ? $realProject : $projectRoot);
+
+        $resolved = $this->resolveAdapter($tool, $normProject);
+        if ($resolved['adapter'] === null || $resolved['binary'] === null) {
+            return [
+                'ok' => false,
+                'exitCode' => 1,
+                'tool' => $resolved['toolName'],
+                'diagnostics' => [],
+                'error' => $resolved['error'] ?? 'Could not resolve static analyzer.',
+            ];
+        }
+
+        $adapter = $resolved['adapter'];
+        $binary = $resolved['binary'];
+
+        $shadowRoot = $this->resolveShadowRoot($normProject, $shadowDirOverride);
+        if ($fresh && is_dir($shadowRoot) && self::isSafeShadowDeleteTarget($shadowRoot, $normProject)) {
+            self::removeDirRecursive($shadowRoot);
+        }
+
+        $workspace = new ShadowWorkspace($normProject, $shadowRoot);
+        $mapper = $workspace->uriMapper();
+
+        $normalizedTargetAbsPaths = $this->normalizeTargetPaths($paths, $normProject);
+        $transpileDiagnostics = $this->syncShadowWorkspace($workspace, $normProject, $shadowRoot, $normalizedTargetAbsPaths);
+
+        if ($transpileDiagnostics !== []) {
+            return [
+                'ok' => true,
+                'exitCode' => 1,
+                'tool' => $adapter->name(),
+                'diagnostics' => $transpileDiagnostics,
+                'error' => null,
+            ];
+        }
+
+        $shadowArgs = $this->mapPathsToShadowArgs($paths, $normProject, $mapper);
+        $command = $adapter->buildCommand($binary, $shadowArgs, $extraArgs);
+        $procResult = $this->runProcess($command, $shadowRoot);
+
+        if ($procResult === null) {
+            return [
+                'ok' => false,
+                'exitCode' => 1,
+                'tool' => $adapter->name(),
+                'diagnostics' => [],
+                'error' => 'Failed to start analyzer process: ' . implode(' ', $command),
+            ];
+        }
+
+        $parsed = $adapter->parseOutput($procResult['stdout'], $procResult['stderr'], $procResult['exitCode']);
+        if (! $parsed['ok']) {
+            return [
+                'ok' => false,
+                'exitCode' => 1,
+                'tool' => $adapter->name(),
+                'diagnostics' => [],
+                'error' => $parsed['error'],
+            ];
+        }
+
+        $remapped = $this->remapDiagnostics($parsed['diagnostics'], $normProject, $shadowRoot);
+
+        return [
+            'ok' => true,
+            'exitCode' => $remapped !== [] ? 1 : 0,
+            'tool' => $adapter->name(),
+            'diagnostics' => $remapped,
+            'error' => null,
+        ];
+    }
+
+    /**
+     * Remaps shadow `.php` paths, lines, and columns back to real `.tphp` / `.php` project paths
+     * using lazy `SourceMap` computation only for `.tphp` files that actually reported diagnostics.
+     *
+     * @param list<CheckDiagnostic> $diagnostics
+     *
+     * @return list<CheckDiagnostic>
+     */
+    public function remapDiagnostics(array $diagnostics, string $projectRoot, string $shadowRoot): array
+    {
+        $normProject = UriMapper::normalizePath($projectRoot);
+        $realShadow = realpath($shadowRoot);
+        $normShadow = UriMapper::normalizePath($realShadow !== false ? $realShadow : $shadowRoot);
+
+        /** @var array<string, array{source: string, code: string, map: SourceMap, genLineStarts: list<int>}|null> $mapCache */
+        $mapCache = [];
+        /** @var list<CheckDiagnostic> $remapped */
+        $remapped = [];
+
+        foreach ($diagnostics as $diag) {
+            $rawFile = $diag['file'];
+            if ($rawFile === '') {
+                $remapped[] = $diag;
+
+                continue;
+            }
+
+            $absFile = self::isAbsolutePath($rawFile) ? $rawFile : ($normShadow . '/' . ltrim($rawFile, '/\\'));
+            $realFile = realpath($absFile);
+            $normFile = UriMapper::normalizePath($realFile !== false ? $realFile : $absFile);
+
+            $rel = UriMapper::relativePathIfInside($normFile, $normShadow);
+            if ($rel === null) {
+                $relProject = UriMapper::relativePathIfInside($normFile, $normProject);
+                $diag['file'] = $relProject ?? $normFile;
+                $remapped[] = $diag;
+
+                continue;
+            }
+
+            if (str_ends_with(strtolower($rel), '.php')) {
+                $tphpRel = substr($rel, 0, -4) . '.tphp';
+                $tphpAbs = $normProject . '/' . $tphpRel;
+
+                if (is_file($tphpAbs)) {
+                    if (! \array_key_exists($tphpAbs, $mapCache)) {
+                        $src = @file_get_contents($tphpAbs);
+                        if (\is_string($src)) {
+                            $res = Lang::transpileWithMap($src, $tphpAbs, tolerant: true, lspMode: true);
+                            $mapCache[$tphpAbs] = [
+                                'source' => $src,
+                                'code' => $res->code,
+                                'map' => $res->sourceMap,
+                                'genLineStarts' => self::computeLineStarts($res->code),
+                            ];
+                        } else {
+                            $mapCache[$tphpAbs] = null;
+                        }
+                    }
+
+                    $entry = $mapCache[$tphpAbs];
+                    $diag['file'] = $tphpRel;
+
+                    if ($entry !== null && $diag['line'] > 0) {
+                        $mappedPos = self::remapSinglePosition(
+                            $entry['map'],
+                            $entry['genLineStarts'],
+                            $entry['code'],
+                            $diag['line'],
+                            $diag['column'],
+                        );
+                        $diag['line'] = $mappedPos['line'];
+                        $diag['column'] = $mappedPos['column'];
+                    }
+
+                    $remapped[] = $diag;
+
+                    continue;
+                }
+            }
+
+            $diag['file'] = $rel;
+            $remapped[] = $diag;
+        }
+
+        return $remapped;
+    }
+
+    /**
+     * @param list<int> $genLineStarts
+     *
+     * @return array{line: int, column: int}
+     */
+    private static function remapSinglePosition(
+        SourceMap $map,
+        array $genLineStarts,
+        string $genCode,
+        int $line1,
+        int $col1,
+    ): array {
+        $genLine0 = max(0, $line1 - 1);
+
+        if ($col1 <= 0) {
+            $relPos = self::findRelocationSourcePosition($map, $genLineStarts, $genCode, $genLine0);
+            if ($relPos !== null) {
+                return [
+                    'line' => $relPos['line'] + 1,
+                    'column' => 0,
+                ];
+            }
+
+            $mapped = $map->toSourcePosition($genLine0, 0, utf16: false);
+
+            return [
+                'line' => $mapped['line'] + 1,
+                'column' => 0,
+            ];
+        }
+
+        $mapped = $map->toSourcePosition($genLine0, $col1 - 1, utf16: false);
+
+        return [
+            'line' => $mapped['line'] + 1,
+            'column' => $mapped['column'] + 1,
+        ];
+    }
+
+    /**
+     * When an analyzer omits columns (PHPStan), checks whether a generated PHPDoc tag line
+     * holds a relocated span and maps directly to that span's original `.tphp` line.
+     *
+     * @param list<int> $genLineStarts
+     *
+     * @return array{line: int, column: int}|null
+     */
+    private static function findRelocationSourcePosition(
+        SourceMap $map,
+        array $genLineStarts,
+        string $genCode,
+        int $genLine0,
+    ): ?array {
+        if (! isset($genLineStarts[$genLine0])) {
+            return null;
+        }
+
+        $lineStart = $genLineStarts[$genLine0];
+        $lineEnd = $genLineStarts[$genLine0 + 1] ?? \strlen($genCode);
+        $lineText = substr($genCode, $lineStart, max(0, $lineEnd - $lineStart));
+        $trimmed = ltrim($lineText, " \t/*");
+
+        if (! str_starts_with($trimmed, '@')) {
+            return null;
+        }
+
+        foreach ($map->relocations() as $rel) {
+            if ($rel['genStart'] >= $lineStart && $rel['genStart'] < $lineEnd) {
+                return $map->toSourcePosition($genLine0, $rel['genStart'] - $lineStart, utf16: false);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Synchronizes composer entries, root/nested analyzer configs, `.stub` files, handwritten `.php`
+     * symlinks, and `lspMode: true` `.tphp` -> `.php` outputs with transitive ancestor invalidation
+     * and orphan pruning. Returns any `TranspileError`s found in checked `.tphp` files.
+     *
+     * @param list<string>|null $targetAbsPaths Null means check all project `.tphp` files
+     *
+     * @return list<CheckDiagnostic>
+     */
+    private function syncShadowWorkspace(
+        ShadowWorkspace $workspace,
+        string $projectRoot,
+        string $shadowRoot,
+        ?array $targetAbsPaths,
+    ): array {
+        if (! is_dir($shadowRoot)) {
+            @mkdir($shadowRoot, 0775, true);
+        }
+
+        $workspace->syncTopLevelComposerEntries();
+
+        /** @var list<string> $tphpFiles */
+        $tphpFiles = [];
+        /** @var list<string> $phpFiles */
+        $phpFiles = [];
+        /** @var list<string> $copyConfigFiles */
+        $copyConfigFiles = [];
+
+        $dirIter = new RecursiveDirectoryIterator($projectRoot, FilesystemIterator::SKIP_DOTS);
+        $filterIter = new RecursiveCallbackFilterIterator(
+            $dirIter,
+            static function (mixed $current) use ($projectRoot): bool {
+                if (! ($current instanceof SplFileInfo)) {
+                    return false;
+                }
+                if ($current->isDir()) {
+                    return ! isset(self::SKIP_DIRS[$current->getFilename()]);
+                }
+
+                $filename = $current->getFilename();
+                $lower = strtolower($filename);
+                $ext = strtolower($current->getExtension());
+
+                if ($ext === 'tphp' || $ext === 'php' || $ext === 'stub') {
+                    return true;
+                }
+
+                if (str_ends_with($lower, '.neon') || str_ends_with($lower, '.neon.dist')) {
+                    return true;
+                }
+
+                $parent = UriMapper::normalizePath($current->getPath());
+
+                return UriMapper::pathsEqual($parent, $projectRoot) && isset(self::ROOT_CONFIG_FILENAMES[$lower]);
+            },
+        );
+
+        foreach (new RecursiveIteratorIterator($filterIter) as $fileInfo) {
+            if (! ($fileInfo instanceof SplFileInfo) || ! $fileInfo->isFile()) {
+                continue;
+            }
+            $real = $fileInfo->getRealPath();
+            $norm = UriMapper::normalizePath($real !== false ? $real : $fileInfo->getPathname());
+            $ext = strtolower($fileInfo->getExtension());
+
+            if ($ext === 'tphp') {
+                $tphpFiles[] = $norm;
+            } elseif ($ext === 'php') {
+                $phpFiles[] = $norm;
+            } else {
+                $copyConfigFiles[] = $norm;
+            }
+        }
+
+        /** @var array<string, true> $expectedShadowFiles */
+        $expectedShadowFiles = [];
+        /** @var array<string, true> $shadowedPhpTargets */
+        $shadowedPhpTargets = [];
+        /** @var array<string, string> $symbolMap */
+        $symbolMap = [];
+        /** @var array<string, list<string>> $fileDirectParents */
+        $fileDirectParents = [];
+        /** @var array<string, list<string>> $externalParentsCache */
+        $externalParentsCache = [];
+
+        foreach ($tphpFiles as $tphpFile) {
+            $rawSrc = @file_get_contents($tphpFile);
+            if (! \is_string($rawSrc) || $rawSrc === '') {
+                continue;
+            }
+            $relations = HierarchySymbolScanner::extractFileRelations($rawSrc);
+            foreach ($relations['declared'] as $fqcn) {
+                $symbolMap[strtolower($fqcn)] = $tphpFile;
+            }
+            if ($relations['parents'] !== []) {
+                $fileDirectParents[$tphpFile] = $relations['parents'];
+            }
+        }
+
+        HierarchySymbolScanner::reset();
+        HierarchySymbolScanner::setSourceOverrides($symbolMap);
+
+        /** @var list<CheckDiagnostic> $transpileErrors */
+        $transpileErrors = [];
+
+        try {
+            foreach ($tphpFiles as $tphpFile) {
+                $shadowPhp = $workspace->uriMapper()->toShadowPath($tphpFile);
+                $shadowedPhpTargets[$shadowPhp] = true;
+                $expectedShadowFiles[$shadowPhp] = true;
+
+                $isCheckedTarget = $targetAbsPaths === null || self::matchesTargetPath($tphpFile, $targetAbsPaths);
+                $maxAncestorMtime = self::resolveMaxAncestorMtime(
+                    $tphpFile,
+                    $fileDirectParents,
+                    $symbolMap,
+                    $externalParentsCache,
+                );
+
+                clearstatcache(true, $tphpFile);
+                clearstatcache(true, $shadowPhp);
+                $srcMtime = @filemtime($tphpFile);
+                $outMtime = is_file($shadowPhp) && ! is_link($shadowPhp) ? @filemtime($shadowPhp) : false;
+                $effectiveMtime = $srcMtime !== false ? max($srcMtime, $maxAncestorMtime) : false;
+                $isFresh = ! $isCheckedTarget && $effectiveMtime !== false && $outMtime !== false && $outMtime >= $effectiveMtime;
+
+                if ($isFresh) {
+                    continue;
+                }
+
+                $source = @file_get_contents($tphpFile);
+                if (! \is_string($source)) {
+                    continue;
+                }
+
+                $result = Lang::transpileWithMap($source, $tphpFile, tolerant: true, lspMode: true);
+                if ($isCheckedTarget && $result->diagnostics !== []) {
+                    $relPath = UriMapper::relativePathIfInside($tphpFile, $projectRoot) ?? $tphpFile;
+                    foreach ($result->diagnostics as $error) {
+                        $transpileErrors[] = self::transpileErrorToDiagnostic($error, $source, $relPath);
+                    }
+
+                    continue;
+                }
+
+                $written = $workspace->writeShadowFile($tphpFile, $result->code);
+                if ($effectiveMtime !== false && $effectiveMtime > 0) {
+                    clearstatcache(true, $written);
+                    $writtenMtime = @filemtime($written);
+                    if ($writtenMtime !== false && $writtenMtime < $effectiveMtime) {
+                        @touch($written, $effectiveMtime);
+                    }
+                }
+            }
+        } finally {
+            HierarchySymbolScanner::setSourceOverrides([]);
+        }
+
+        foreach ($phpFiles as $phpFile) {
+            $shadowPhp = $workspace->uriMapper()->toShadowPath($phpFile);
+            if (isset($shadowedPhpTargets[$shadowPhp])) {
+                continue;
+            }
+            $expectedShadowFiles[$shadowPhp] = true;
+            $workspace->syncPhpFile($phpFile, 2);
+        }
+
+        foreach ($copyConfigFiles as $cfgFile) {
+            $rel = UriMapper::relativePathIfInside($cfgFile, $projectRoot);
+            if ($rel === null) {
+                continue;
+            }
+            $dst = $shadowRoot . '/' . $rel;
+            $expectedShadowFiles[$dst] = true;
+            self::copyIfChanged($cfgFile, $dst);
+        }
+
+        self::pruneStaleShadowFiles($shadowRoot, $expectedShadowFiles);
+
+        return $transpileErrors;
+    }
+
+    /**
+     * @param array<string, list<string>> $fileDirectParents
+     * @param array<string, string> $buildSymbolMap
+     * @param array<string, list<string>> $externalParentsCache
+     */
+    private static function resolveMaxAncestorMtime(
+        string $canonicalSource,
+        array $fileDirectParents,
+        array $buildSymbolMap,
+        array &$externalParentsCache,
+    ): int {
+        $queue = $fileDirectParents[$canonicalSource] ?? [];
+        if ($queue === []) {
+            return 0;
+        }
+
+        /** @var array<string, true> $visitedFiles */
+        $visitedFiles = [$canonicalSource => true];
+        /** @var array<string, true> $visitedFqcns */
+        $visitedFqcns = [];
+        $maxMtime = 0;
+        $qIdx = 0;
+
+        while (isset($queue[$qIdx])) {
+            $parentFqcn = ltrim($queue[$qIdx++], '\\');
+            $lowerFqcn = strtolower($parentFqcn);
+            if ($lowerFqcn === '' || isset($visitedFqcns[$lowerFqcn])) {
+                continue;
+            }
+            $visitedFqcns[$lowerFqcn] = true;
+
+            $parentFile = $buildSymbolMap[$lowerFqcn] ?? HierarchySymbolScanner::locateClassFile($parentFqcn);
+            if ($parentFile === null || ! is_file($parentFile)) {
+                continue;
+            }
+
+            $realParent = realpath($parentFile);
+            $normParent = UriMapper::normalizePath($realParent !== false ? $realParent : $parentFile);
+            if (isset($visitedFiles[$normParent])) {
+                continue;
+            }
+            $visitedFiles[$normParent] = true;
+
+            clearstatcache(true, $normParent);
+            $mtime = @filemtime($normParent);
+            if ($mtime !== false && $mtime > $maxMtime) {
+                $maxMtime = $mtime;
+            }
+
+            if (isset($fileDirectParents[$normParent])) {
+                $grandParents = $fileDirectParents[$normParent];
+            } else {
+                if (! \array_key_exists($normParent, $externalParentsCache)) {
+                    $raw = @file_get_contents($normParent);
+                    $externalParentsCache[$normParent] = \is_string($raw) && $raw !== ''
+                        ? HierarchySymbolScanner::extractFileRelations($raw)['parents']
+                        : [];
+                }
+                $grandParents = $externalParentsCache[$normParent];
+            }
+
+            foreach ($grandParents as $gp) {
+                $queue[] = $gp;
+            }
+        }
+
+        return $maxMtime;
+    }
+
+    /**
+     * @param array<string, true> $expectedShadowFiles
+     */
+    private static function pruneStaleShadowFiles(string $shadowRoot, array $expectedShadowFiles): void
+    {
+        if (! is_dir($shadowRoot)) {
+            return;
+        }
+
+        $topItems = new FilesystemIterator($shadowRoot, FilesystemIterator::SKIP_DOTS);
+        foreach ($topItems as $item) {
+            if (! ($item instanceof SplFileInfo)) {
+                continue;
+            }
+            $name = $item->getFilename();
+            if ($name === 'vendor' || $name === 'composer.json' || $name === 'composer.lock') {
+                continue;
+            }
+
+            if (! $item->isDir() || $item->isLink()) {
+                $norm = UriMapper::normalizePath($item->getPathname());
+                if (! isset($expectedShadowFiles[$norm])) {
+                    @unlink($item->getPathname());
+                }
+
+                continue;
+            }
+
+            $iter = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($item->getPathname(), FilesystemIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::CHILD_FIRST,
+            );
+
+            foreach ($iter as $child) {
+                if (! ($child instanceof SplFileInfo)) {
+                    continue;
+                }
+                if ($child->isDir() && ! $child->isLink()) {
+                    $empty = ! (new FilesystemIterator($child->getPathname(), FilesystemIterator::SKIP_DOTS))->valid();
+                    if ($empty) {
+                        @rmdir($child->getPathname());
+                    }
+
+                    continue;
+                }
+                $norm = UriMapper::normalizePath($child->getPathname());
+                if (! isset($expectedShadowFiles[$norm])) {
+                    @unlink($child->getPathname());
+                }
+            }
+
+            $topEmpty = ! (new FilesystemIterator($item->getPathname(), FilesystemIterator::SKIP_DOTS))->valid();
+            if ($topEmpty) {
+                @rmdir($item->getPathname());
+            }
+        }
+    }
+
+    private static function copyIfChanged(string $src, string $dst): void
+    {
+        $srcContent = @file_get_contents($src);
+        if (! \is_string($srcContent)) {
+            return;
+        }
+
+        if (is_link($dst)) {
+            @unlink($dst);
+        } elseif (is_file($dst) && @file_get_contents($dst) === $srcContent) {
+            return;
+        }
+
+        $dir = \dirname($dst);
+        if (! is_dir($dir)) {
+            @mkdir($dir, 0775, true);
+        }
+
+        @file_put_contents($dst, $srcContent);
+    }
+
+    /**
+     * @return CheckDiagnostic
+     */
+    private static function transpileErrorToDiagnostic(TranspileError $error, string $source, string $relPath): array
+    {
+        if ($error->startOffset >= 0) {
+            $prefix = substr($source, 0, min($error->startOffset, \strlen($source)));
+            $line = substr_count($prefix, "\n") + 1;
+            $lastNl = strrpos($prefix, "\n");
+            $col = ($lastNl !== false ? \strlen($prefix) - $lastNl - 1 : \strlen($prefix)) + 1;
+        } else {
+            $line = $error->sourceLine > 0 ? $error->sourceLine : $error->getLine();
+            $col = 0;
+        }
+
+        return [
+            'file' => $relPath,
+            'line' => max(1, $line),
+            'column' => $col,
+            'severity' => 'error',
+            'code' => $error->errorCode,
+            'source' => 'tphp',
+            'message' => $error->getMessage(),
+        ];
+    }
+
+    /**
+     * @return array{adapter: ?AnalyzerAdapter, binary: ?string, toolName: string, error: ?string}
+     */
+    private function resolveAdapter(string $tool, string $projectRoot): array
+    {
+        $lowerTool = strtolower(trim($tool));
+
+        if ($lowerTool !== '' && $lowerTool !== 'auto') {
+            foreach ($this->adapters as $adapter) {
+                if (strtolower($adapter->name()) !== $lowerTool) {
+                    continue;
+                }
+                $bin = $adapter->detectBinary($projectRoot);
+                if ($bin === null) {
+                    return [
+                        'adapter' => null,
+                        'binary' => null,
+                        'toolName' => $adapter->name(),
+                        'error' => "Could not locate '{$adapter->name()}'. Install it with: {$adapter->installHint()}",
+                    ];
+                }
+
+                return [
+                    'adapter' => $adapter,
+                    'binary' => $bin,
+                    'toolName' => $adapter->name(),
+                    'error' => null,
+                ];
+            }
+
+            $supported = implode(', ', array_map(static fn (AnalyzerAdapter $a): string => $a->name(), $this->adapters));
+
+            return [
+                'adapter' => null,
+                'binary' => null,
+                'toolName' => $lowerTool,
+                'error' => "Unknown analyzer '{$tool}'. Supported tools: {$supported}.",
+            ];
+        }
+
+        foreach ($this->adapters as $adapter) {
+            if ($adapter->hasConfig($projectRoot)) {
+                $bin = $adapter->detectBinary($projectRoot);
+                if ($bin !== null) {
+                    return [
+                        'adapter' => $adapter,
+                        'binary' => $bin,
+                        'toolName' => $adapter->name(),
+                        'error' => null,
+                    ];
+                }
+            }
+        }
+
+        foreach ($this->adapters as $adapter) {
+            $bin = $adapter->detectBinary($projectRoot);
+            if ($bin !== null) {
+                return [
+                    'adapter' => $adapter,
+                    'binary' => $bin,
+                    'toolName' => $adapter->name(),
+                    'error' => null,
+                ];
+            }
+        }
+
+        $hints = implode(' or ', array_map(static fn (AnalyzerAdapter $a): string => $a->installHint(), $this->adapters));
+
+        return [
+            'adapter' => null,
+            'binary' => null,
+            'toolName' => '',
+            'error' => "No supported static analyzer found. Install one with: {$hints}",
+        ];
+    }
+
+    /**
+     * @param list<string> $paths
+     *
+     * @return list<string>|null
+     */
+    private function normalizeTargetPaths(array $paths, string $projectRoot): ?array
+    {
+        if ($paths === []) {
+            return null;
+        }
+
+        /** @var list<string> $resolved */
+        $resolved = [];
+        foreach ($paths as $raw) {
+            $normRaw = str_replace('\\', '/', trim($raw));
+            if ($normRaw === '') {
+                continue;
+            }
+            $abs = self::isAbsolutePath($normRaw) ? $normRaw : ($projectRoot . '/' . ltrim($normRaw, '/'));
+            $real = realpath($abs);
+            $resolved[] = UriMapper::normalizePath($real !== false ? $real : $abs);
+        }
+
+        return $resolved !== [] ? $resolved : null;
+    }
+
+    /**
+     * @param list<string> $targetAbsPaths
+     */
+    private static function matchesTargetPath(string $filePath, array $targetAbsPaths): bool
+    {
+        foreach ($targetAbsPaths as $target) {
+            if (UriMapper::pathsEqual($filePath, $target) || UriMapper::relativePathIfInside($filePath, $target) !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param list<string> $paths
+     *
+     * @return list<string>
+     */
+    private function mapPathsToShadowArgs(array $paths, string $projectRoot, UriMapper $mapper): array
+    {
+        if ($paths === []) {
+            return [];
+        }
+
+        /** @var list<string> $mapped */
+        $mapped = [];
+        $shadowRoot = $mapper->shadowRoot();
+
+        foreach ($paths as $raw) {
+            $normRaw = str_replace('\\', '/', trim($raw));
+            if ($normRaw === '') {
+                continue;
+            }
+            $abs = self::isAbsolutePath($normRaw) ? $normRaw : ($projectRoot . '/' . ltrim($normRaw, '/'));
+            $real = realpath($abs);
+            $normAbs = UriMapper::normalizePath($real !== false ? $real : $abs);
+
+            $relInside = UriMapper::relativePathIfInside($normAbs, $projectRoot);
+            if ($relInside !== null) {
+                $mapped[] = UriMapper::isTphpPath($relInside)
+                    ? (substr($relInside, 0, -5) . '.php')
+                    : $relInside;
+
+                continue;
+            }
+
+            if (UriMapper::pathsEqual($normAbs, $projectRoot)) {
+                $mapped[] = '.';
+
+                continue;
+            }
+
+            $shadowPath = $mapper->toShadowPath($normAbs);
+            $relShadow = UriMapper::relativePathIfInside($shadowPath, $shadowRoot);
+            $mapped[] = $relShadow ?? $shadowPath;
+        }
+
+        return $mapped;
+    }
+
+    /**
+     * @param list<string> $command
+     *
+     * @return array{stdout: string, stderr: string, exitCode: int}|null
+     */
+    private function runProcess(array $command, string $cwd): ?array
+    {
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+
+        $proc = @proc_open($command, $descriptors, $pipes, $cwd);
+        if (! \is_resource($proc)) {
+            return null;
+        }
+
+        fclose($pipes[0]);
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
+
+        $stdout = '';
+        $stderr = '';
+
+        while (true) {
+            $read = [];
+            if (! feof($pipes[1])) {
+                $read[] = $pipes[1];
+            }
+            if (! feof($pipes[2])) {
+                $read[] = $pipes[2];
+            }
+            if ($read === []) {
+                break;
+            }
+
+            $write = null;
+            $except = null;
+            $changed = @stream_select($read, $write, $except, 0, 200_000);
+            if ($changed === false) {
+                break;
+            }
+
+            foreach ($read as $stream) {
+                $chunk = @fread($stream, 65536);
+                if (! \is_string($chunk) || $chunk === '') {
+                    continue;
+                }
+                if ($stream === $pipes[1]) {
+                    $stdout .= $chunk;
+                } else {
+                    $stderr .= $chunk;
+                }
+            }
+        }
+
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exitCode = proc_close($proc);
+
+        return [
+            'stdout' => $stdout,
+            'stderr' => $stderr,
+            'exitCode' => $exitCode,
+        ];
+    }
+
+    private function resolveShadowRoot(string $normProject, ?string $shadowDirOverride): string
+    {
+        if ($shadowDirOverride !== null && trim($shadowDirOverride) !== '') {
+            return UriMapper::normalizePath(trim($shadowDirOverride));
+        }
+
+        $rawTmp = sys_get_temp_dir();
+        $realTmp = realpath($rawTmp);
+        $normTmp = UriMapper::normalizePath($realTmp !== false ? $realTmp : $rawTmp);
+
+        return $normTmp . '/tphp-check-' . substr(sha1($normProject), 0, 12);
+    }
+
+    private static function isSafeShadowDeleteTarget(string $shadowRoot, string $projectRoot): bool
+    {
+        $realShadow = realpath($shadowRoot);
+        $normShadow = UriMapper::normalizePath($realShadow !== false ? $realShadow : $shadowRoot);
+        if ($normShadow === '' || $normShadow === '/' || (\strlen($normShadow) <= 3 && ctype_alpha($normShadow[0]) && $normShadow[1] === ':')) {
+            return false;
+        }
+
+        if (UriMapper::pathsEqual($normShadow, $projectRoot)) {
+            return false;
+        }
+
+        return UriMapper::relativePathIfInside($projectRoot, $normShadow) === null;
+    }
+
+    private static function removeDirRecursive(string $dir): void
+    {
+        $iter = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST,
+        );
+
+        foreach ($iter as $item) {
+            if (! ($item instanceof SplFileInfo)) {
+                continue;
+            }
+            $path = $item->getPathname();
+            $useRmdir = \DIRECTORY_SEPARATOR === '\\'
+                ? ($item->isDir() || ($item->isLink() && ! is_file($path)))
+                : (! $item->isLink() && $item->isDir());
+
+            if ($useRmdir) {
+                @rmdir($path);
+            } else {
+                @unlink($path);
+            }
+        }
+
+        @rmdir($dir);
+    }
+
+    /**
+     * @return list<int>
+     */
+    private static function computeLineStarts(string $text): array
+    {
+        /** @var list<int> $starts */
+        $starts = [0];
+        $offset = 0;
+
+        while (($nlPos = strpos($text, "\n", $offset)) !== false) {
+            $starts[] = $nlPos + 1;
+            $offset = $nlPos + 1;
+        }
+
+        return $starts;
+    }
+
+    private static function isAbsolutePath(string $path): bool
+    {
+        if (str_starts_with($path, '/')) {
+            return true;
+        }
+
+        return \strlen($path) >= 3
+            && ctype_alpha($path[0])
+            && $path[1] === ':'
+            && $path[2] === '/';
+    }
+}
