@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use TypePHP\Lang\Internal\Cli\CommandRunner;
+use TypePHP\Lang\Internal\Cli\ShimInstallCommand;
 use TypePHP\Lang\Internal\Cli\ShimInstaller;
 use TypePHP\Lang\Internal\Cli\ShimUninstallCommand;
 
@@ -294,6 +295,77 @@ describe('ShimInstaller: Idempotency & No Side Effects (TDD)', function () {
         } finally {
             fclose($out1);
             fclose($out2);
+            fclose($err);
+            fclose($helpOut);
+            shimTestRestoreEnv($envBackup);
+            shimTestRemoveDir($tmpDir);
+        }
+    });
+
+    test('CLI shim:install installs idempotently from vendor/typephp/lang even when TPHP_NO_SHIM=1 and prints PATH hints accurately', function () {
+        $tmpDir = shimTestCreateDir();
+        $fakeHome = $tmpDir . '/home';
+        $fakeLocalBin = $fakeHome . '/.local/bin';
+        $projectBin = $tmpDir . '/app/vendor/typephp/lang/bin/tphp';
+
+        $envKeys = ['HOME', 'USERPROFILE', 'APPDATA', 'PATH', 'TPHP_NO_SHIM'];
+        $envBackup = [];
+        foreach ($envKeys as $key) {
+            $envBackup[$key] = getenv($key);
+        }
+
+        $out1 = fopen('php://memory', 'r+');
+        $out2 = fopen('php://memory', 'r+');
+        $out3 = fopen('php://memory', 'r+');
+        $err = fopen('php://memory', 'r+');
+        $helpOut = fopen('php://memory', 'r+');
+        /** @var resource $out1 */
+        /** @var resource $out2 */
+        /** @var resource $out3 */
+        /** @var resource $err */
+        /** @var resource $helpOut */
+
+        try {
+            mkdir(\dirname($projectBin), 0777, true);
+            file_put_contents($projectBin, "#!/usr/bin/env php\n<?php echo 'ok';\n");
+
+            putenv('HOME=' . $fakeHome);
+            putenv('USERPROFILE=' . $fakeHome);
+            putenv('APPDATA=' . $fakeHome . '/AppData/Roaming');
+            putenv('PATH=/usr/bin');
+            putenv('TPHP_NO_SHIM=1');
+
+            $cmd = new ShimInstallCommand($projectBin);
+
+            expect($cmd->execute(['shim:install'], $out1, $err))->toBe(0)
+                ->and(is_file($fakeLocalBin . '/tphp'))->toBeTrue()
+            ;
+
+            rewind($out1);
+            $text1 = (string) stream_get_contents($out1);
+            expect($text1)->toContain('created')
+                ->and($text1)->toContain('Add ')
+                ->and($text1)->toContain('PATH')
+            ;
+
+            putenv('PATH=' . $fakeLocalBin);
+            expect($cmd->execute(['shim:install'], $out2, $err))->toBe(0);
+
+            rewind($out2);
+            $text2 = (string) stream_get_contents($out2);
+            expect($text2)->toContain('already up to date')
+                ->and($text2)->not()->toContain('Add ')
+            ;
+
+            expect(CommandRunner::run(['shim:install', '--unknown'], $out3, $err))->toBe(1);
+
+            CommandRunner::printHelp($helpOut);
+            rewind($helpOut);
+            expect((string) stream_get_contents($helpOut))->toContain('shim:install');
+        } finally {
+            fclose($out1);
+            fclose($out2);
+            fclose($out3);
             fclose($err);
             fclose($helpOut);
             shimTestRestoreEnv($envBackup);

@@ -20,6 +20,7 @@ final class CommandRunner
         'fmt',
         'lsp',
         'config:init',
+        'shim:install',
         'shim:uninstall',
         'build',
         'clean',
@@ -69,6 +70,10 @@ final class CommandRunner
 
         if ($firstArg === 'config:init' || $firstArg === 'init') {
             return (new ConfigInitCommand())->execute($args, $outputStream, $errorStream);
+        }
+
+        if ($firstArg === 'shim:install') {
+            return (new ShimInstallCommand())->execute($args, $outputStream, $errorStream);
         }
 
         if ($firstArg === 'shim:uninstall') {
@@ -132,6 +137,7 @@ final class CommandRunner
         fwrite($outputStream, self::formatHelpLine('fmt', '[--check] [--tabs] [paths...]', 'Format .tphp files (PSR-12 + .tphp syntax)'));
         fwrite($outputStream, self::formatHelpLine('lsp', '[--backend=cmd]', 'Start the .tphp Language Server proxy (stdio)'));
         fwrite($outputStream, self::formatHelpLine('config:init', '', "Create typephp.php or append the 'lang' config section"));
+        fwrite($outputStream, self::formatHelpLine('shim:install', '', 'Install global tphp launcher shim on PATH'));
         fwrite($outputStream, self::formatHelpLine('shim:uninstall', '', 'Remove globally installed tphp launcher shims'));
         fwrite($outputStream, self::formatHelpLine('help', '', 'Display this help menu'));
         fwrite($outputStream, "\n");

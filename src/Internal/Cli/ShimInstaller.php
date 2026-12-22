@@ -39,9 +39,19 @@ final class ShimInstaller
      *
      * @return list<string> Installed shim file paths
      */
-    public static function install(?string $binSourcePath = null): array
+    public static function install(?string $binSourcePath = null, bool $ignoreEnvOptOut = false): array
     {
-        if (filter_var(getenv('TPHP_NO_SHIM'), \FILTER_VALIDATE_BOOLEAN)) {
+        return array_column(self::installWithDetails($binSourcePath, $ignoreEnvOptOut), 'path');
+    }
+
+    /**
+     * Idempotently installs the `tphp` shim and reports per-file status and PATH availability.
+     *
+     * @return list<array{path: string, status: 'created'|'updated'|'unchanged', on_path: bool}>
+     */
+    public static function installWithDetails(?string $binSourcePath = null, bool $ignoreEnvOptOut = false): array
+    {
+        if (! $ignoreEnvOptOut && filter_var(getenv('TPHP_NO_SHIM'), \FILTER_VALIDATE_BOOLEAN)) {
             return [];
         }
 
@@ -58,7 +68,7 @@ final class ShimInstaller
         $repoRoot = \dirname($normalizedBin, 2);
         $isWindows = \DIRECTORY_SEPARATOR === '\\';
         $targetDirs = self::resolveCandidateBinDirs($isWindows, $repoRoot, includeExtraHomeDirs: false);
-        /** @var list<string> $installed */
+        /** @var list<array{path: string, status: 'created'|'updated'|'unchanged', on_path: bool}> $installed */
         $installed = [];
 
         $unixShim = self::buildUnixShim($normalizedBin);
@@ -72,22 +82,67 @@ final class ShimInstaller
                 continue;
             }
 
-            $unixTarget = rtrim(str_replace('\\', '/', $dir), '/') . '/tphp';
-            if ($unixTarget !== $normalizedBin) {
-                if (self::writeIdempotent($unixTarget, $unixShim, executable: ! $isWindows)) {
-                    $installed[] = $unixTarget;
+            $normDir = rtrim(str_replace('\\', '/', $dir), '/');
+            $onPath = self::isDirOnPath($normDir);
+            $unixTarget = $normDir . '/tphp';
+
+            if ($unixTarget !== $normalizedBin && ! is_link($unixTarget)) {
+                $status = self::writeIdempotentStatus($unixTarget, $unixShim, executable: ! $isWindows);
+                if ($status !== null) {
+                    $installed[] = [
+                        'path' => $unixTarget,
+                        'status' => $status,
+                        'on_path' => $onPath,
+                    ];
                 }
             }
 
             if ($isWindows) {
-                $batTarget = rtrim(str_replace('\\', '/', $dir), '/') . '/tphp.bat';
-                if (self::writeIdempotent($batTarget, $windowsBat, executable: false)) {
-                    $installed[] = $batTarget;
+                $batTarget = $normDir . '/tphp.bat';
+                if (! is_link($batTarget)) {
+                    $batStatus = self::writeIdempotentStatus($batTarget, $windowsBat, executable: false);
+                    if ($batStatus !== null) {
+                        $installed[] = [
+                            'path' => $batTarget,
+                            'status' => $batStatus,
+                            'on_path' => $onPath,
+                        ];
+                    }
                 }
             }
         }
 
         return $installed;
+    }
+
+    public static function isDirOnPath(string $directory): bool
+    {
+        $pathEnv = getenv('PATH');
+        if (! \is_string($pathEnv) || $pathEnv === '') {
+            return false;
+        }
+
+        $isWindows = \DIRECTORY_SEPARATOR === '\\';
+        $realTarget = realpath($directory);
+        $normTarget = rtrim(str_replace('\\', '/', $realTarget !== false ? $realTarget : $directory), '/');
+        $cmpTarget = $isWindows ? strtolower($normTarget) : $normTarget;
+
+        foreach (explode(\PATH_SEPARATOR, $pathEnv) as $entry) {
+            $trimmed = trim($entry);
+            if ($trimmed === '') {
+                continue;
+            }
+
+            $realEntry = realpath($trimmed);
+            $normEntry = rtrim(str_replace('\\', '/', $realEntry !== false ? $realEntry : $trimmed), '/');
+            $cmpEntry = $isWindows ? strtolower($normEntry) : $normEntry;
+
+            if ($cmpEntry === $cmpTarget) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -165,27 +220,41 @@ final class ShimInstaller
     }
 
     /**
-     * Writes `$contents` to `$target` only if the file is missing or differs from `$contents`.
+     * Writes `$contents` to `$target` only if missing or changed, returning the write outcome.
+     *
+     * @return 'created'|'updated'|'unchanged'|null
      */
-    private static function writeIdempotent(string $target, string $contents, bool $executable): bool
+    private static function writeIdempotentStatus(string $target, string $contents, bool $executable): ?string
     {
-        if (is_file($target) && @file_get_contents($target) === $contents) {
-            if ($executable && ! is_executable($target)) {
+        if (is_file($target)) {
+            if (@file_get_contents($target) === $contents) {
+                if ($executable && ! is_executable($target)) {
+                    @chmod($target, 0755);
+                }
+
+                return 'unchanged';
+            }
+
+            if (@file_put_contents($target, $contents) === false) {
+                return null;
+            }
+
+            if ($executable) {
                 @chmod($target, 0755);
             }
 
-            return true;
+            return 'updated';
         }
 
         if (@file_put_contents($target, $contents) === false) {
-            return false;
+            return null;
         }
 
         if ($executable) {
             @chmod($target, 0755);
         }
 
-        return true;
+        return 'created';
     }
 
     /**
@@ -233,7 +302,13 @@ final class ShimInstaller
                 continue;
             }
 
-            if ($normHome !== '' && str_starts_with($norm, $normHome . '/') && is_dir($norm) && is_writable($norm)) {
+            $isInsideHome = $normHome !== '' && (
+                $isWindows
+                    ? str_starts_with(strtolower($norm), strtolower($normHome) . '/')
+                    : str_starts_with($norm, $normHome . '/')
+            );
+
+            if ($isInsideHome && is_dir($norm) && is_writable($norm)) {
                 if (! \in_array($norm, $candidates, true)) {
                     $candidates[] = $norm;
                 }
