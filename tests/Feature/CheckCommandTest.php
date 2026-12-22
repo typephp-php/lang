@@ -98,22 +98,49 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
         ;
     });
 
-    test('CheckOutputFormatter emits text, JSON, and properly escaped GitHub Actions annotations', function () {
-        $diags = [[
-            'file' => 'src/Box.tphp',
-            'line' => 10,
-            'column' => 5,
-            'severity' => 'error',
-            'code' => 'argument.type',
-            'source' => 'phpstan',
-            'message' => "Line 1\n100% wrong",
-        ]];
+    test('CheckOutputFormatter emits grouped text, JSON, and properly escaped GitHub Actions annotations', function () {
+        $diags = [
+            [
+                'file' => 'src/Box.tphp',
+                'line' => 20,
+                'column' => 0,
+                'severity' => 'error',
+                'code' => 'return.type',
+                'source' => 'phpstan',
+                'message' => 'Wrong return',
+            ],
+            [
+                'file' => 'src/Box.tphp',
+                'line' => 10,
+                'column' => 5,
+                'severity' => 'error',
+                'code' => 'argument.type',
+                'source' => 'phpstan',
+                'message' => "Line 1\n100% wrong",
+            ],
+            [
+                'file' => 'src/Alpha.tphp',
+                'line' => 3,
+                'column' => 0,
+                'severity' => 'warning',
+                'code' => 'unused',
+                'source' => 'tphp',
+                'message' => 'Unused symbol',
+            ],
+        ];
 
         $text = CheckOutputFormatter::format('text', 'phpstan', $diags, true);
         expect($text)->toContain('Static Analysis (phpstan)')
-            ->and($text)->toContain('src/Box.tphp:10:5')
+            ->and($text)->toContain('src/Alpha.tphp')
+            ->and($text)->toContain('1 warning')
+            ->and($text)->toContain('src/Box.tphp')
+            ->and($text)->toContain('2 errors')
+            ->and($text)->toContain('10:5')
             ->and($text)->toContain('[argument.type]')
-            ->and($text)->toContain('1 error(s)')
+            ->and($text)->toContain('[return.type]')
+            ->and($text)->toContain('Found 2 error(s), 1 warning(s) in 2 file(s).')
+            ->and((int) strpos($text, 'src/Alpha.tphp'))->toBeLessThan((int) strpos($text, 'src/Box.tphp'))
+            ->and((int) strpos($text, '10:5'))->toBeLessThan((int) strpos($text, '20'))
         ;
 
         $json = json_decode(CheckOutputFormatter::format('json', 'phpstan', $diags, true), true);
@@ -122,7 +149,7 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
             ->and($json['diagnostics'])->toBe($diags)
         ;
 
-        $github = CheckOutputFormatter::format('github', 'phpstan', $diags, true);
+        $github = CheckOutputFormatter::format('github', 'phpstan', [$diags[1]], true);
         expect($github)->toBe("::error file=src/Box.tphp,line=10,col=5,title=argument.type::Line 1%0A100%25 wrong\n");
     });
 
@@ -452,6 +479,62 @@ PHP;
             } elseif (\DIRECTORY_SEPARATOR === '\\' && is_dir($vendorLink)) {
                 @rmdir($vendorLink);
             }
+            checkTestRemoveDir($tmpDir);
+            checkTestRemoveDir($shadowDir);
+        }
+    });
+
+    test('ShadowChecker remaps Windows backslash and verbatim paths back to real .tphp files and line numbers', function () {
+        $tmpDir = checkTestCreateDir('tphp-check-win-remap');
+        $shadowDir = checkTestCreateDir('tphp-check-win-shadow');
+
+        try {
+            mkdir($tmpDir . '/app/Collection', 0777, true);
+            $tphpSrc = "<?php\n\nnamespace App\\Collection;\n\nclass Collection<TKey of array-key, TValue>\n{\n    public static function make(): static\n    {\n        return new static();\n    }\n}\n";
+            $tphpFile = $tmpDir . '/app/Collection/Collection.tphp';
+            $shadowPhp = $shadowDir . '/app/Collection/Collection.php';
+            file_put_contents($tphpFile, $tphpSrc);
+
+            $expanded = TypePHP\Lang\Lang::transpileWithMap($tphpSrc, $tphpFile, tolerant: true, lspMode: true)->code;
+            mkdir(\dirname($shadowPhp), 0777, true);
+            file_put_contents($shadowPhp, $expanded);
+
+            $genLines = explode("\n", $expanded);
+            $genNewStaticLine = (int) array_search('        return new static();', $genLines, true) + 1;
+
+            $backslashPath = str_replace('/', '\\', $shadowPhp);
+            $checker = new ShadowChecker();
+            $remapped = $checker->remapDiagnostics(
+                [
+                    [
+                        'file' => $backslashPath,
+                        'line' => $genNewStaticLine,
+                        'column' => 0,
+                        'severity' => 'error',
+                        'code' => 'new.static',
+                        'source' => 'phpstan',
+                        'message' => 'Unsafe usage of new static().',
+                    ],
+                    [
+                        'file' => '\\\\?\\' . $backslashPath,
+                        'line' => $genNewStaticLine,
+                        'column' => 0,
+                        'severity' => 'error',
+                        'code' => 'new.static',
+                        'source' => 'phpstan',
+                        'message' => 'Unsafe usage of new static().',
+                    ],
+                ],
+                $tmpDir,
+                $shadowDir,
+            );
+
+            expect($remapped[0]['file'])->toBe('app/Collection/Collection.tphp')
+                ->and($remapped[0]['line'])->toBe(9)
+                ->and($remapped[1]['file'])->toBe('app/Collection/Collection.tphp')
+                ->and($remapped[1]['line'])->toBe(9)
+            ;
+        } finally {
             checkTestRemoveDir($tmpDir);
             checkTestRemoveDir($shadowDir);
         }

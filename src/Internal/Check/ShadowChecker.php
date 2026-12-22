@@ -193,7 +193,12 @@ final class ShadowChecker
                 continue;
             }
 
-            $absFile = self::isAbsolutePath($rawFile) ? $rawFile : ($normShadow . '/' . ltrim($rawFile, '/\\'));
+            $normRaw = str_replace('\\', '/', $rawFile);
+            if (str_starts_with($normRaw, '//?/')) {
+                $normRaw = substr($normRaw, 4);
+            }
+
+            $absFile = self::isAbsolutePath($normRaw) ? $normRaw : ($normShadow . '/' . ltrim($normRaw, '/'));
             $realFile = realpath($absFile);
             $normFile = UriMapper::normalizePath($realFile !== false ? $realFile : $absFile);
 
@@ -803,10 +808,11 @@ final class ShadowChecker
 
         $cleaned = $message;
         foreach ($candidates as $prefix) {
-            $cleaned = str_replace([$prefix . '/', $prefix], ['', '.'], $cleaned);
             if (\DIRECTORY_SEPARATOR === '\\') {
                 $winPrefix = str_replace('/', '\\', $prefix);
-                $cleaned = str_replace([$winPrefix . '\\', $winPrefix], ['', '.'], $cleaned);
+                $cleaned = str_ireplace([$winPrefix . '\\', $winPrefix, $prefix . '/', $prefix], ['', '.', '', '.'], $cleaned);
+            } else {
+                $cleaned = str_replace([$prefix . '/', $prefix], ['', '.'], $cleaned);
             }
         }
 
@@ -1041,13 +1047,13 @@ final class ShadowChecker
 
     private static function isAbsolutePath(string $path): bool
     {
-        if (str_starts_with($path, '/')) {
+        if (str_starts_with($path, '/') || str_starts_with($path, '\\')) {
             return true;
         }
 
         return \strlen($path) >= 3
             && ctype_alpha($path[0])
             && $path[1] === ':'
-            && $path[2] === '/';
+            && ($path[2] === '/' || $path[2] === '\\');
     }
 }
