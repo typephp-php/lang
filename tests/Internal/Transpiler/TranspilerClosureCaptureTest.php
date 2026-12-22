@@ -5,6 +5,7 @@ declare(strict_types=1);
 use TypePHP\Internal\Io\StreamWrapper;
 use TypePHP\Lang\Exception\TranspileError;
 use TypePHP\Lang\Internal\Formatter\Formatter;
+use TypePHP\Lang\Internal\Lsp\CompletionEnricher;
 use TypePHP\Lang\Internal\Lsp\GenericArityChecker;
 use TypePHP\Lang\Internal\Lsp\UnusedTemplateChecker;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
@@ -170,5 +171,153 @@ TPHP;
         expect(GenericArityChecker::check($src, 'src/ParityFn.tphp'))->toHaveCount(1)
             ->and(UnusedTemplateChecker::check($src))->toHaveCount(1)
         ;
+    });
+
+    test('does not capture shadowed typed local declarations inside multi-line fn closures while still capturing RHS and conditional reads', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function typedLocalsInFn(bool $flag): array
+{
+    $count = 10;
+    $other = 20;
+    $extra = 30;
+    $box = 'outer';
+    $cb = 'outer';
+    $cls = 'outer';
+    $union = 'outer';
+    $prefix = 'v';
+    $rhsSeed = 7;
+    $condVal = 99;
+
+    $shadowed = fn (): array {
+        positive-int $count = 5;
+        int $other, $extra;
+        $other = 6;
+        $extra = 8;
+        Box<int> $box = new Box<int>(1);
+        (int) => int $cb = fn (int $n): int => $n;
+        class-string $cls = \stdClass::class;
+        (int|string) $union = 'ok';
+        positive-int $derived = $rhsSeed + 1;
+
+        return [$prefix, $count, $other, $extra, $box, $cb, $cls, $union, $derived];
+    };
+
+    $selfRead = fn (): int {
+        positive-int $count = $count + 1;
+
+        return $count;
+    };
+
+    $conditional = fn (): int {
+        if ($flag) {
+            positive-int $condVal = 1;
+        }
+
+        return $condVal;
+    };
+
+    $nested = fn (): \Closure {
+        return fn (): int {
+            positive-int $count = 3;
+
+            return $count;
+        };
+    };
+
+    return [$shadowed, $selfRead, $conditional, $nested];
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/TypedLocalFn.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('$shadowed = function () use ($rhsSeed, $prefix): array {')
+            ->and($php)->not()->toContain('use ($count,')
+            ->and($php)->toContain('$selfRead = function () use ($count): int {')
+            ->and($php)->toContain('$conditional = function () use ($flag, $condVal): int {')
+            ->and($php)->toContain("\$nested = function (): \\Closure {\n        return function (): int {")
+            ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
+        ;
+    });
+
+    test('excludes the LHS variable itself when assigning static fn or attributed fn closures while still capturing prior outer variables', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function selfAssignStatic(int $step): array
+{
+    $recursive = static fn (int $n): int {
+        if ($n <= 0) {
+            return 0;
+        }
+
+        return $n + $step + $recursive($n - 1);
+    };
+
+    $attributed = #[MyAttr] static fn (int $n): int {
+        return $n + $step + $attributed($n - 1);
+    };
+
+    $nested = fn (): \Closure {
+        $inner = static fn (): mixed {
+            return [$step, $inner];
+        };
+
+        return $inner;
+    };
+
+    $existing = 42;
+    $existing = static fn (): int {
+        return $existing;
+    };
+
+    return [$recursive, $attributed, $nested, $existing];
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/StaticFnSelf.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('$recursive = static function (int $n) use ($step): int {')
+            ->and($php)->not()->toContain('use ($step, $recursive)')
+            ->and($php)->toContain('$attributed = #[MyAttr] static function (int $n) use ($step): int {')
+            ->and($php)->not()->toContain('use ($step, $attributed)')
+            ->and($php)->toContain('$inner = static function () use ($step): mixed {')
+            ->and($php)->not()->toContain('use ($step, $inner)')
+            ->and($php)->toContain('$existing = static function () use ($existing): int {')
+            ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
+        ;
+
+        $completionSrc = <<<'TPHP'
+<?php
+
+$step = 1;
+$selfFn = static fn () {
+    echo $s
+};
+TPHP;
+
+        $cursorOffset = CompletionEnricher::utf16PositionToByteOffset($completionSrc, 4, 11);
+        $items = CompletionEnricher::shortClosureOuterVariableCompletions($completionSrc, $cursorOffset, 4, 11);
+
+        expect(array_column($items, 'label'))->toBe(['$step']);
+
+        $nestedCompletionSrc = <<<'TPHP'
+<?php
+
+$outer = fn () {
+    $seed = 1;
+    $selfInner = static fn () {
+        echo $s
+    };
+};
+TPHP;
+
+        $nestedOffset = CompletionEnricher::utf16PositionToByteOffset($nestedCompletionSrc, 5, 15);
+        $nestedItems = CompletionEnricher::shortClosureOuterVariableCompletions($nestedCompletionSrc, $nestedOffset, 5, 15);
+
+        expect(array_column($nestedItems, 'label'))->toBe(['$seed']);
     });
 });

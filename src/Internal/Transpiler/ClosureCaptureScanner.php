@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TypePHP\Lang\Internal\Transpiler;
 
 use PhpToken;
+use TypePHP\Lang\Exception\TranspileError;
 
 /**
  * Pure `\PhpToken` variable-capture analyzer for multi-line auto-capturing closures (`fn (...) { ... }`).
@@ -29,6 +30,83 @@ final class ClosureCaptureScanner
         '$_REQUEST' => true,
         '$_ENV' => true,
     ];
+
+    /**
+     * Resolves the exclusive upper token index for outer-variable scanning before a multi-line
+     * `fn (...) { ... }` closure at `$fnIdx`. Steps backward past optional `static` and `#[...]`
+     * attributes so `$f = static fn () { ... }` excludes the uninitialized LHS variable `$f`
+     * while preserving any earlier assignment to `$f` above the statement.
+     */
+    public static function resolveOuterScanEnd(TokenStream $stream, int $fnIdx): int
+    {
+        $declStartIdx = $fnIdx;
+
+        while (true) {
+            $prevIdx = TphpSyntax::previousSignificantIndex($stream, $declStartIdx);
+            if ($prevIdx === null) {
+                break;
+            }
+
+            $prevTok = $stream->tokenAt($prevIdx);
+            if ($prevTok === null) {
+                break;
+            }
+
+            if ($prevTok->id === \T_STATIC) {
+                $declStartIdx = $prevIdx;
+
+                continue;
+            }
+
+            if ($prevTok->text === ']') {
+                $attrOpenIdx = self::findAttributeGroupStartBackwards($stream, $prevIdx);
+                if ($attrOpenIdx !== null) {
+                    $declStartIdx = $attrOpenIdx;
+
+                    continue;
+                }
+            }
+
+            break;
+        }
+
+        $eqIdx = TphpSyntax::previousSignificantIndex($stream, $declStartIdx);
+        if ($eqIdx !== null && $stream->tokenAt($eqIdx)?->text === '=') {
+            $lhsIdx = TphpSyntax::previousSignificantIndex($stream, $eqIdx);
+            if ($lhsIdx !== null && $stream->tokenAt($lhsIdx)?->id === \T_VARIABLE) {
+                return $lhsIdx;
+            }
+        }
+
+        return $declStartIdx;
+    }
+
+    private static function findAttributeGroupStartBackwards(TokenStream $stream, int $closeBracketIdx): ?int
+    {
+        $depth = 1;
+
+        for ($i = $closeBracketIdx - 1; $i >= 0; $i--) {
+            $tok = $stream->tokenAt($i);
+            if ($tok === null) {
+                return null;
+            }
+            if ($tok->text === ']') {
+                $depth++;
+            } elseif ($tok->id === \T_ATTRIBUTE) {
+                $depth--;
+                if ($depth === 0) {
+                    return $i;
+                }
+            } elseif ($tok->text === '[') {
+                $depth--;
+                if ($depth === 0) {
+                    return null;
+                }
+            }
+        }
+
+        return null;
+    }
 
     /**
      * Collects outer variables declared/visible between `$scopeStartIdx` and `$beforeIdx`
@@ -69,7 +147,7 @@ final class ClosureCaptureScanner
                     continue;
                 }
 
-                if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id])) {
+                if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && ! TphpSyntax::startsHyphenatedType($stream)) {
                     $prev = TphpSyntax::previousSignificantToken($stream, $stream->index());
                     if ($prev?->id !== \T_DOUBLE_COLON) {
                         while (! $stream->eof() && $stream->index() < $beforeIdx) {
@@ -204,7 +282,7 @@ final class ClosureCaptureScanner
 
             /** @var array<string, true> $captures */
             $captures = [];
-            self::scanBraceBody($stream, $locals, $captures, isRootClosureBody: true);
+            self::scanBraceBody($stream, $locals, $captures);
 
             /** @var list<string> $filtered */
             $filtered = [];
@@ -228,7 +306,6 @@ final class ClosureCaptureScanner
         TokenStream $stream,
         array &$locals,
         array &$captures,
-        bool $isRootClosureBody,
     ): void {
         if ($stream->current() === null || ! TokenStream::isOpenBrace($stream->current())) {
             return;
@@ -293,7 +370,7 @@ final class ClosureCaptureScanner
                 continue;
             }
 
-            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id])) {
+            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && ! TphpSyntax::startsHyphenatedType($stream)) {
                 $prev = TphpSyntax::previousSignificantToken($stream, $stream->index());
                 if ($prev?->id !== \T_DOUBLE_COLON) {
                     while (! $stream->eof()) {
@@ -312,7 +389,7 @@ final class ClosureCaptureScanner
                 }
             }
 
-            if ($isRootClosureBody && $depth === 0 && $parenDepth === 0 && $bracketDepth === 0) {
+            if ($depth === 0 && $parenDepth === 0 && $bracketDepth === 0) {
                 if ($atStmtStart && $tok->id === \T_GLOBAL) {
                     self::consumeVarDeclListIntoLocals($stream, $locals);
                     $atStmtStart = true;
@@ -357,6 +434,12 @@ final class ClosureCaptureScanner
                 }
             }
 
+            if ($atStmtStart && $parenDepth === 0 && $bracketDepth === 0 && self::tryConsumeTypedLocal($stream, $depth, $locals, $captures)) {
+                $atStmtStart = true;
+
+                continue;
+            }
+
             if ($tok->id === \T_FOREACH) {
                 self::scanForeachHeader($stream, $locals, $captures);
                 $atStmtStart = false;
@@ -392,6 +475,130 @@ final class ClosureCaptureScanner
             $stream->advance();
             $atStmtStart = false;
         }
+    }
+
+    /**
+     * Recognizes initialized (`Type $x = expr;`) and uninitialized (`Type $x, $y;`) `.tphp`
+     * typed local declarations so LHS variables are not misread as outer captures and are
+     * added to `$locals` at root closure depth (`$depth === 0`).
+     *
+     * @param array<string, true> $locals
+     * @param array<string, true> $captures
+     */
+    private static function tryConsumeTypedLocal(
+        TokenStream $stream,
+        int $depth,
+        array &$locals,
+        array &$captures,
+    ): bool {
+        $firstTok = $stream->current();
+        if ($firstTok === null || $firstTok->id === \T_VARIABLE) {
+            return false;
+        }
+
+        if (
+            isset(TphpSyntax::DISALLOWED_LOCAL_TYPE_STARTERS[$firstTok->id])
+            && ! (isset(TphpSyntax::HYPHENATED_KEYWORD_TYPE_STARTERS[$firstTok->id]) && TphpSyntax::startsHyphenatedType($stream))
+        ) {
+            return false;
+        }
+
+        if (
+            $firstTok->id === \T_STRING
+            && $stream->rawPeek(1)?->text === '('
+            && strtolower($firstTok->text) !== 'closure'
+        ) {
+            return false;
+        }
+
+        $startCp = $stream->checkpoint();
+
+        try {
+            $localType = TypeParser::parse($stream, [], [], false, false, true);
+        } catch (TranspileError) {
+            $stream->rollback($startCp);
+
+            return false;
+        }
+
+        if ($localType === null) {
+            $stream->rollback($startCp);
+
+            return false;
+        }
+
+        if (
+            isset(TphpSyntax::CAST_TOKENS[$firstTok->id])
+            && $localType->endOffset === $firstTok->pos + \strlen($firstTok->text)
+        ) {
+            $stream->rollback($startCp);
+
+            return false;
+        }
+
+        $stream->skipTrivia();
+        $varTok = $stream->current();
+        if ($varTok === null || $varTok->id !== \T_VARIABLE || $varTok->text === '$this') {
+            $stream->rollback($startCp);
+
+            return false;
+        }
+
+        $stream->advance();
+        $stream->skipTrivia();
+        $nextText = $stream->currentText();
+
+        if ($nextText === ';' || $nextText === ',') {
+            /** @var list<string> $varNames */
+            $varNames = [$varTok->text];
+
+            while ($stream->currentText() === ',') {
+                $stream->advance();
+                $stream->skipTrivia();
+                $extraVar = $stream->current();
+                if ($extraVar === null || $extraVar->id !== \T_VARIABLE || $extraVar->text === '$this') {
+                    $stream->rollback($startCp);
+
+                    return false;
+                }
+                $varNames[] = $extraVar->text;
+                $stream->advance();
+                $stream->skipTrivia();
+            }
+
+            if ($stream->currentText() !== ';') {
+                $stream->rollback($startCp);
+
+                return false;
+            }
+
+            $stream->advance();
+
+            if ($depth === 0) {
+                foreach ($varNames as $vName) {
+                    if (self::isCapturableVarName($vName)) {
+                        $locals[$vName] = true;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        if ($nextText !== '=') {
+            $stream->rollback($startCp);
+
+            return false;
+        }
+
+        $stream->advance();
+        self::scanExprUntil($stream, ';', $locals, $captures);
+
+        if ($depth === 0 && self::isCapturableVarName($varTok->text)) {
+            $locals[$varTok->text] = true;
+        }
+
+        return true;
     }
 
     /**
@@ -432,7 +639,7 @@ final class ClosureCaptureScanner
         $stream->skipTrivia();
         $next = $stream->current();
         if ($next !== null && TokenStream::isOpenBrace($next)) {
-            self::scanBraceBody($stream, $nestedLocals, $outerCaptures, isRootClosureBody: false);
+            self::scanBraceBody($stream, $nestedLocals, $outerCaptures);
 
             return;
         }

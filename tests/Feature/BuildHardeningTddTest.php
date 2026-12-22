@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Composer\Autoload\ClassLoader;
 use TypePHP\Lang\Internal\Build\AotRequireRewriter;
 use TypePHP\Lang\Internal\Build\AutoloadGenerator;
 use TypePHP\Lang\Internal\Build\Builder;
@@ -472,6 +473,298 @@ PHP);
             fclose($out);
             fclose($err);
         } finally {
+            hardeningRemoveDir($tmpDir);
+        }
+    });
+
+    test('9. incremental build recompiles direct and transitive .tphp subclasses and implementors when an ancestor .tphp changes while skipping unrelated files', function () {
+        $tmpDir = hardeningTempDir();
+        $ns = 'H9Hier_' . bin2hex(random_bytes(3));
+
+        try {
+            mkdir($tmpDir . '/src', 0777, true);
+
+            $baseFile = $tmpDir . '/src/BaseUser.tphp';
+            $midFile = $tmpDir . '/src/User.tphp';
+            $leafFile = $tmpDir . '/src/AdminUser.tphp';
+            $contractFile = $tmpDir . '/src/HandlerContract.tphp';
+            $serviceFile = $tmpDir . '/src/OrderHandler.tphp';
+            $unrelatedFile = $tmpDir . '/src/Unrelated.tphp';
+
+            file_put_contents($baseFile, <<<TPHP
+<?php
+
+namespace {$ns};
+
+class BaseUser
+{
+    public int \$score = 0;
+
+    public function compareTo(BaseUser \$other): int
+    {
+        return \$this->score <=> \$other->score;
+    }
+}
+TPHP);
+
+            file_put_contents($midFile, <<<TPHP
+<?php
+
+namespace {$ns};
+
+class User extends BaseUser
+{
+    public function compareTo(BaseUser \$other): int
+    {
+        return \$this->score <=> \$other->score;
+    }
+}
+TPHP);
+
+            file_put_contents($leafFile, <<<TPHP
+<?php
+
+namespace {$ns};
+
+class AdminUser extends User
+{
+    public int \$score = 1;
+
+    public function compareTo(BaseUser \$other): int
+    {
+        return (\$this->score <=> \$other->score) * 2;
+    }
+}
+TPHP);
+
+            file_put_contents($contractFile, <<<TPHP
+<?php
+
+namespace {$ns};
+
+interface HandlerContract
+{
+    public function handle(string \$payload): void;
+}
+TPHP);
+
+            file_put_contents($serviceFile, <<<TPHP
+<?php
+
+namespace {$ns};
+
+class OrderHandler implements HandlerContract
+{
+    public function handle(string \$payload): void {}
+}
+TPHP);
+
+            file_put_contents($unrelatedFile, <<<TPHP
+<?php
+
+namespace {$ns};
+
+class Unrelated
+{
+    public positive-int \$id = 1;
+}
+TPHP);
+
+            $past = time() - 60;
+            foreach ([$baseFile, $midFile, $leafFile, $contractFile, $serviceFile, $unrelatedFile] as $f) {
+                touch($f, $past);
+            }
+
+            Lang::addPsr4($ns . '\\', $tmpDir . '/src');
+            Config::setProjectRoot($tmpDir);
+            Lang::setConfig([
+                'paths' => ['src/**'],
+                'out_dir' => 'dist',
+            ]);
+
+            $first = Builder::build();
+            expect($first['compiled'])->toBe(6);
+
+            $distLeaf = $tmpDir . '/dist/src/AdminUser.php';
+            $distService = $tmpDir . '/dist/src/OrderHandler.php';
+            $distUnrelated = $tmpDir . '/dist/src/Unrelated.php';
+
+            expect((string) file_get_contents($distLeaf))
+                ->toContain('public int $score = 1;')
+                ->toContain('public function compareTo(BaseUser $other): int')
+                ->and((string) file_get_contents($distService))
+                ->toContain('public function handle(string $payload): void')
+            ;
+
+            foreach (glob($tmpDir . '/dist/src/*.php') ?: [] as $distPhp) {
+                touch($distPhp, $past);
+            }
+            clearstatcache(true, $distUnrelated);
+            $unrelatedMtimeBefore = filemtime($distUnrelated);
+
+            file_put_contents($baseFile, <<<TPHP
+<?php
+
+namespace {$ns};
+
+class BaseUser<T>
+{
+    public T \$score;
+
+    public function compareTo(T \$other): int
+    {
+        return 0;
+    }
+}
+TPHP);
+            file_put_contents($contractFile, <<<TPHP
+<?php
+
+namespace {$ns};
+
+interface HandlerContract<T>
+{
+    public function handle(T \$payload): void;
+}
+TPHP);
+
+            $newer = time() + 10;
+            touch($baseFile, $newer);
+            touch($contractFile, $newer);
+
+            $second = Builder::build();
+
+            clearstatcache(true, $distUnrelated);
+            expect($second['compiled'])->toBe(5)
+                ->and($second['skipped'])->toBe(1)
+                ->and(filemtime($distUnrelated))->toBe($unrelatedMtimeBefore)
+                ->and((string) file_get_contents($distLeaf))
+                ->toContain('/** @var int */ public mixed $score = 1;')
+                ->toContain('/** @param BaseUser $other */ public function compareTo(mixed $other): int')
+                ->and((string) file_get_contents($distService))
+                ->toContain('/** @param string $payload */ public function handle(mixed $payload): void')
+            ;
+
+            $third = Builder::build();
+            expect($third['compiled'])->toBe(0)
+                ->and($third['skipped'])->toBe(6)
+            ;
+
+            $autoload = var_export($tmpDir . '/dist/autoload.php', true);
+            $proc = hardeningRunPhp(<<<PHP
+require {$autoload};
+\$admin = new \\{$ns}\\AdminUser();
+\$handler = new \\{$ns}\\OrderHandler();
+\$handler->handle('ok');
+echo \$admin->score . ':' . \$admin->compareTo(\$admin);
+PHP);
+
+            expect($proc['exit'])->toBe(0, $proc['stderr'])
+                ->and($proc['stdout'])->toBe('1:0')
+            ;
+        } finally {
+            hardeningRemoveDir($tmpDir);
+        }
+    });
+
+    test('10. incremental build recompiles .tphp subclasses when an external plain .php parent file changes', function () {
+        $tmpDir = hardeningTempDir();
+        $ns = 'H10PhpParent_' . bin2hex(random_bytes(3));
+        $tempLoader = new ClassLoader();
+
+        try {
+            mkdir($tmpDir . '/src', 0777, true);
+
+            $phpParent = $tmpDir . '/src/LegacyBase.php';
+            $tphpChild = $tmpDir . '/src/TypedChild.tphp';
+
+            file_put_contents($phpParent, <<<PHP
+<?php
+
+declare(strict_types=1);
+
+namespace {$ns};
+
+class LegacyBase
+{
+    public int \$val = 0;
+}
+PHP);
+
+            file_put_contents($tphpChild, <<<TPHP
+<?php
+
+namespace {$ns};
+
+class TypedChild extends LegacyBase
+{
+    public positive-int \$val = 1;
+}
+TPHP);
+
+            $past = time() - 60;
+            touch($phpParent, $past);
+            touch($tphpChild, $past);
+
+            $tempLoader->addPsr4($ns . '\\', $tmpDir . '/src');
+            $tempLoader->register();
+
+            Lang::addPsr4($ns . '\\', $tmpDir . '/src');
+            Config::setProjectRoot($tmpDir);
+            Lang::setConfig([
+                'paths' => ['src/**'],
+                'out_dir' => 'dist',
+            ]);
+
+            $first = Builder::build();
+            $distChild = $tmpDir . '/dist/src/TypedChild.php';
+
+            expect($first['compiled'])->toBe(1)
+                ->and((string) file_get_contents($distChild))->toContain('/** @var positive-int */ public int $val = 1;')
+            ;
+
+            touch($distChild, $past);
+
+            file_put_contents($phpParent, <<<PHP
+<?php
+
+declare(strict_types=1);
+
+namespace {$ns};
+
+class LegacyBase
+{
+    public \$val = 0;
+}
+PHP);
+            touch($phpParent, time() + 10);
+
+            $second = Builder::build();
+            expect($second['compiled'])->toBe(1)
+                ->and($second['skipped'])->toBe(0)
+                ->and((string) file_get_contents($distChild))->toContain('/** @var positive-int */ public $val = 1;')
+                ->and((string) file_get_contents($distChild))->not()->toContain('public int $val = 1;')
+            ;
+
+            $third = Builder::build();
+            expect($third['compiled'])->toBe(0)
+                ->and($third['skipped'])->toBe(1)
+            ;
+
+            $parentExport = var_export($phpParent, true);
+            $autoloadExport = var_export($tmpDir . '/dist/autoload.php', true);
+            $proc = hardeningRunPhp(<<<PHP
+require {$parentExport};
+require {$autoloadExport};
+\$child = new \\{$ns}\\TypedChild();
+echo \$child->val;
+PHP);
+
+            expect($proc['exit'])->toBe(0, $proc['stderr'])
+                ->and($proc['stdout'])->toBe('1')
+            ;
+        } finally {
+            $tempLoader->unregister();
             hardeningRemoveDir($tmpDir);
         }
     });

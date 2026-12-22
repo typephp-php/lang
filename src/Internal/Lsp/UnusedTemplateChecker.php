@@ -288,13 +288,17 @@ final class UnusedTemplateChecker extends TphpWalker
     {
         for ($i = \count($this->templateScopes) - 1; $i >= 0; $i--) {
             $scope = $this->templateScopes[$i];
+            $matched = false;
             foreach ($scope['params'] as $pIdx => $param) {
                 if ($param['name'] === $name) {
                     $scope['params'][$pIdx]['used'] = true;
-                    $this->templateScopes[$i] = $scope;
-
-                    return;
+                    $matched = true;
                 }
+            }
+            if ($matched) {
+                $this->templateScopes[$i] = $scope;
+
+                return;
             }
         }
     }

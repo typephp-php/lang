@@ -80,19 +80,10 @@ final class ProxyServer
     private int $activeProbeCount = 0;
 
     /**
-     * Post-probe refresh requests (`workspace/inlayHint/refresh`, `workspace/codeLens/refresh`)
-     * to absorb once after restoring from a synthetic `__tphp_type_probe`.
-     *
-     * @var array<string, bool>
+     * Whether to absorb one `workspace/codeLens/refresh` request after restoring
+     * from a synthetic `__tphp_type_probe`.
      */
-    private array $suppressPostProbeRefresh = [];
-
-    /**
-     * Last valid `textDocument/inlayHint` response per real `.tphp` URI.
-     *
-     * @var array<string, array<int|string, mixed>>
-     */
-    private array $lastInlayHints = [];
+    private bool $suppressPostProbeCodeLensRefresh = false;
 
     /**
      * Last valid `textDocument/codeLens` response per real `.tphp` URI.
@@ -330,20 +321,18 @@ final class ProxyServer
 
         if (\array_key_exists('error', $msg)) {
             if (
-                ($pending['method'] === 'textDocument/inlayHint' || $pending['method'] === 'textDocument/codeLens')
+                $pending['method'] === 'textDocument/codeLens'
                 && $pending['realUri'] !== null
+                && isset($this->lastCodeLenses[$pending['realUri']])
                 && self::isTransientUpstreamError($msg['error'])
             ) {
-                $cached = $this->getCachedHintsOrLenses($pending['method'], $pending['realUri']);
-                if ($cached !== null) {
-                    ($this->sendToClient)([
-                        'jsonrpc' => '2.0',
-                        'id' => $id,
-                        'result' => $cached,
-                    ]);
+                ($this->sendToClient)([
+                    'jsonrpc' => '2.0',
+                    'id' => $id,
+                    'result' => $this->lastCodeLenses[$pending['realUri']],
+                ]);
 
-                    return;
-                }
+                return;
             }
 
             ($this->sendToClient)($msg);
@@ -413,7 +402,7 @@ final class ProxyServer
         if ($pending['method'] === 'textDocument/codeLens') {
             $rewritten = $this->transformCodeLensResult($msg['result'] ?? null, $pending['sourceMap']);
             if ($pending['realUri'] !== null) {
-                $rewritten = $this->reconcileHintsOrLensesResponse($pending, $rewritten);
+                $rewritten = $this->reconcileCodeLensResponse($pending, $rewritten);
             }
             $msg['result'] = $rewritten;
             ($this->sendToClient)($msg);
@@ -431,13 +420,7 @@ final class ProxyServer
             return;
         }
 
-        $rewritten = $this->rewritePassthroughResult($msg['result'] ?? null, $pending['sourceMap']);
-
-        if ($pending['method'] === 'textDocument/inlayHint' && $pending['realUri'] !== null) {
-            $rewritten = $this->reconcileHintsOrLensesResponse($pending, $rewritten);
-        }
-
-        $msg['result'] = $rewritten;
+        $msg['result'] = $this->rewritePassthroughResult($msg['result'] ?? null, $pending['sourceMap']);
         ($this->sendToClient)($msg);
     }
 
@@ -879,7 +862,6 @@ final class ProxyServer
         unset(
             $this->documents[$realUri],
             $this->shadowToReal[$doc['shadowUri']],
-            $this->lastInlayHints[$realUri],
             $this->lastCodeLenses[$realUri],
             $this->docHasSyntaxError[$realUri],
         );
@@ -1213,6 +1195,10 @@ final class ProxyServer
             foreach (UnusedTemplateChecker::check($source) as $unusedWarning) {
                 $diagnostics[] = $unusedWarning;
             }
+
+            foreach (TphpStructureChecker::check($source, $realPath, $this->projectRoot(), $this->collectOpenBuffers()) as $structureDiag) {
+                $diagnostics[] = $structureDiag;
+            }
         }
 
         ($this->sendToClient)([
@@ -1324,7 +1310,7 @@ final class ProxyServer
             return true;
         }
 
-        if ($method !== 'workspace/inlayHint/refresh' && $method !== 'workspace/codeLens/refresh') {
+        if ($method !== 'workspace/codeLens/refresh') {
             return false;
         }
 
@@ -1332,8 +1318,8 @@ final class ProxyServer
             return true;
         }
 
-        if ($this->suppressPostProbeRefresh[$method] ?? false) {
-            $this->suppressPostProbeRefresh[$method] = false;
+        if ($this->suppressPostProbeCodeLensRefresh) {
+            $this->suppressPostProbeCodeLensRefresh = false;
 
             return true;
         }
@@ -1344,7 +1330,7 @@ final class ProxyServer
     /**
      * @param PendingRequest $pending
      */
-    private function reconcileHintsOrLensesResponse(array $pending, mixed $rewritten): mixed
+    private function reconcileCodeLensResponse(array $pending, mixed $rewritten): mixed
     {
         $realUri = $pending['realUri'];
         if ($realUri === null || ! isset($this->documents[$realUri])) {
@@ -1352,7 +1338,7 @@ final class ProxyServer
         }
 
         $doc = $this->documents[$realUri];
-        $cached = $this->getCachedHintsOrLenses($pending['method'], $realUri);
+        $cached = $this->lastCodeLenses[$realUri] ?? null;
         $isStale = $pending['docVersion'] !== null && $doc['upstreamVersion'] !== $pending['docVersion'];
         $hasErrors = $doc['result']->diagnostics !== [] || ($this->docHasSyntaxError[$realUri] ?? false);
         $isEmpty = $rewritten === null || (\is_array($rewritten) && $rewritten === []);
@@ -1367,37 +1353,10 @@ final class ProxyServer
             && ! $hasErrors
             && \is_array($rewritten)
         ) {
-            $this->storeCachedHintsOrLenses($pending['method'], $realUri, $rewritten);
+            $this->lastCodeLenses[$realUri] = $rewritten;
         }
 
         return $rewritten;
-    }
-
-    /**
-     * @return array<int|string, mixed>|null
-     */
-    private function getCachedHintsOrLenses(string $method, string $realUri): ?array
-    {
-        if ($method === 'textDocument/inlayHint') {
-            return $this->lastInlayHints[$realUri] ?? null;
-        }
-        if ($method === 'textDocument/codeLens') {
-            return $this->lastCodeLenses[$realUri] ?? null;
-        }
-
-        return null;
-    }
-
-    /**
-     * @param array<int|string, mixed> $items
-     */
-    private function storeCachedHintsOrLenses(string $method, string $realUri, array $items): void
-    {
-        if ($method === 'textDocument/inlayHint') {
-            $this->lastInlayHints[$realUri] = $items;
-        } elseif ($method === 'textDocument/codeLens') {
-            $this->lastCodeLenses[$realUri] = $items;
-        }
     }
 
     private static function isTransientUpstreamError(mixed $error): bool
@@ -2225,10 +2184,7 @@ final class ProxyServer
         $restoreVer = $doc['upstreamVersion'] + 1;
         $doc['upstreamVersion'] = $restoreVer;
         $this->documents[$realUri] = $doc;
-        $this->suppressPostProbeRefresh = [
-            'workspace/inlayHint/refresh' => true,
-            'workspace/codeLens/refresh' => true,
-        ];
+        $this->suppressPostProbeCodeLensRefresh = true;
 
         ($this->sendToUpstream)([
             'jsonrpc' => '2.0',
@@ -2386,7 +2342,7 @@ final class ProxyServer
         }
 
         if (
-            ($method === 'textDocument/inlayHint' || $method === 'textDocument/codeLens')
+            $method === 'textDocument/codeLens'
             && $realUri !== null
             && isset($this->documents[$realUri])
             && ($this->activeProbeCount > 0 || $this->documents[$realUri]['result']->diagnostics !== [])
@@ -2395,7 +2351,7 @@ final class ProxyServer
                 ($this->sendToClient)([
                     'jsonrpc' => '2.0',
                     'id' => $id,
-                    'result' => $this->getCachedHintsOrLenses($method, $realUri) ?? [],
+                    'result' => $this->lastCodeLenses[$realUri] ?? [],
                 ]);
             }
 

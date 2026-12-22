@@ -124,25 +124,72 @@ final class DiagnosticFilter
         $diagnostics = [];
 
         foreach ($errors as $error) {
-            $lineIdx = max(0, ($error->sourceLine > 0 ? $error->sourceLine : $error->getLine()) - 1);
-            $lineText = $lines[$lineIdx] ?? '';
-            $trimmed = ltrim($lineText, " \t");
-            $startCol = \strlen($lineText) - \strlen($trimmed);
-            $endCol = max($startCol + 1, \strlen($lineText));
-
-            $diagnostics[] = [
-                'range' => [
+            if ($error->startOffset >= 0 && $error->endOffset > $error->startOffset) {
+                $startPos = self::byteOffsetToUtf16Position($source, $error->startOffset);
+                $endPos = self::byteOffsetToUtf16Position($source, $error->endOffset);
+                $range = [
+                    'start' => ['line' => $startPos['line'], 'character' => $startPos['column']],
+                    'end' => ['line' => $endPos['line'], 'character' => $endPos['column']],
+                ];
+            } else {
+                $lineIdx = max(0, ($error->sourceLine > 0 ? $error->sourceLine : $error->getLine()) - 1);
+                $lineText = $lines[$lineIdx] ?? '';
+                $trimmed = ltrim($lineText, " \t");
+                $startCol = \strlen($lineText) - \strlen($trimmed);
+                $endCol = max($startCol + 1, \strlen($lineText));
+                $range = [
                     'start' => ['line' => $lineIdx, 'character' => $startCol],
                     'end' => ['line' => $lineIdx, 'character' => $endCol],
-                ],
+                ];
+            }
+
+            $diagnostics[] = [
+                'range' => $range,
                 'severity' => 1,
                 'source' => 'tphp',
-                'code' => 'tphp_syntax_error',
+                'code' => $error->errorCode,
                 'message' => $error->getMessage(),
             ];
         }
 
         return $diagnostics;
+    }
+
+    /**
+     * @return array{line: int, column: int}
+     */
+    private static function byteOffsetToUtf16Position(string $source, int $byteOffset): array
+    {
+        $clamped = max(0, min($byteOffset, \strlen($source)));
+        $prefix = substr($source, 0, $clamped);
+        $line = substr_count($prefix, "\n");
+        $lastNl = strrpos($prefix, "\n");
+        $lineStart = $lastNl !== false ? $lastNl + 1 : 0;
+
+        $pos = $lineStart;
+        $units = 0;
+
+        while ($pos < $clamped) {
+            $byte = \ord($source[$pos]);
+            if ($byte < 0x80) {
+                $pos += 1;
+                $units += 1;
+            } elseif (($byte & 0xE0) === 0xC0) {
+                $pos += 2;
+                $units += 1;
+            } elseif (($byte & 0xF0) === 0xE0) {
+                $pos += 3;
+                $units += 1;
+            } elseif (($byte & 0xF8) === 0xF0) {
+                $pos += 4;
+                $units += 2;
+            } else {
+                $pos += 1;
+                $units += 1;
+            }
+        }
+
+        return ['line' => $line, 'column' => $units];
     }
 
     /**
@@ -178,6 +225,10 @@ final class DiagnosticFilter
 
         foreach (UnusedTemplateChecker::check($source) as $unusedWarning) {
             $merged[] = $unusedWarning;
+        }
+
+        foreach (TphpStructureChecker::check($source, $filePath, $projectRoot, $openBuffers) as $structureDiag) {
+            $merged[] = $structureDiag;
         }
 
         foreach ($upstreamDiagnostics as $diag) {

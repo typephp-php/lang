@@ -50,6 +50,31 @@ abstract class TphpWalker
      */
     protected array $diagnostics = [];
 
+    private const COMPOUND_ASSIGN_TOKENS = [
+        \T_COALESCE_EQUAL => true,
+        \T_PLUS_EQUAL => true,
+        \T_MINUS_EQUAL => true,
+        \T_MUL_EQUAL => true,
+        \T_DIV_EQUAL => true,
+        \T_MOD_EQUAL => true,
+        \T_CONCAT_EQUAL => true,
+        \T_AND_EQUAL => true,
+        \T_OR_EQUAL => true,
+        \T_XOR_EQUAL => true,
+        \T_SL_EQUAL => true,
+        \T_SR_EQUAL => true,
+        \T_POW_EQUAL => true,
+    ];
+
+    /**
+     * @var 'function'|'closure'|'arrow'
+     */
+    protected string $callableKind = 'function';
+
+    protected int $lastMemberOpIdx = -1;
+
+    protected bool $inBracelessControl = false;
+
     /**
      * Lazily computed line start byte offsets (only allocated if diagnostics are emitted).
      *
@@ -160,6 +185,25 @@ abstract class TphpWalker
     {
     }
 
+    /**
+     * @param list<array{
+     *     importedName: string,
+     *     importedStart: int,
+     *     importedEnd: int,
+     *     localName: string,
+     *     localStart: int,
+     *     localEnd: int
+     * }> $entries
+     * @param 'class'|'method'|'function'|null $sourceKind
+     */
+    protected function onImportTypeStatement(
+        array $entries,
+        ?string $sourceKind,
+        ?string $rawTarget,
+        ?string $memberName,
+    ): void {
+    }
+
     protected function onTypeExpression(TypeExpression $expr): void
     {
     }
@@ -189,9 +233,50 @@ abstract class TphpWalker
     {
     }
 
+    protected function onEnterNestedBlock(): void
+    {
+    }
+
+    protected function onExitNestedBlock(): void
+    {
+    }
+
+    protected function onStatementEnd(): void
+    {
+    }
+
+    protected function onParameterDeclared(string $varName, ?TypeExpression $type): void
+    {
+    }
+
+    /**
+     * @param list<string> $varNames
+     */
+    protected function onTypedLocalDeclared(array $varNames, TypeExpression $type, bool $hasInitializer): void
+    {
+    }
+
+    protected function onVariableAssigned(string $varName, int $rhsStartIdx, bool $isConditional): void
+    {
+    }
+
+    protected function onVariableInvalidated(string $varName): void
+    {
+    }
+
+    /**
+     * @param list<string> $byValueVars
+     */
+    protected function onCallableUseCapture(array $byValueVars): void
+    {
+    }
+
     protected function scanBlock(bool $stopAtCloseBrace): void
     {
         $stream = $this->stream;
+        $prevBraceless = $this->inBracelessControl;
+        $this->inBracelessControl = false;
+
         $atStatementStart = true;
         $expectingCaseColon = false;
         $caseParenDepth = 0;
@@ -199,277 +284,365 @@ abstract class TphpWalker
         $caseTernaryDepth = 0;
         $expectingControlParen = false;
         $controlParenDepth = 0;
+        $expectingForeachParen = false;
+        $foreachParenDepth = 0;
+        $inForeachAs = false;
 
-        while (! $stream->eof()) {
-            $this->skipTrivia();
-            $tok = $stream->current();
-            if ($tok === null) {
-                break;
-            }
+        try {
+            while (! $stream->eof()) {
+                $this->skipTrivia();
+                $tok = $stream->current();
+                if ($tok === null) {
+                    break;
+                }
 
-            if ($stopAtCloseBrace && TokenStream::isCloseBrace($tok)) {
-                $stream->advance();
+                if ($stopAtCloseBrace && TokenStream::isCloseBrace($tok)) {
+                    $this->onStatementEnd();
+                    $stream->advance();
 
-                return;
-            }
+                    return;
+                }
 
-            if ($tok->id === \T_ATTRIBUTE) {
-                $stream->skipAttributeGroups();
+                if ($tok->id === \T_ATTRIBUTE) {
+                    $stream->skipAttributeGroups();
 
-                continue;
-            }
+                    continue;
+                }
 
-            if ($this->scopeKind === 'file' && $tok->id === \T_NAMESPACE) {
-                $parsedNs = HierarchySymbolScanner::tryConsumeNamespaceDeclaration($stream);
-                if ($parsedNs !== null) {
-                    $this->onNamespaceDeclaration($parsedNs);
+                if ($this->scopeKind === 'file' && $tok->id === \T_NAMESPACE) {
+                    $parsedNs = HierarchySymbolScanner::tryConsumeNamespaceDeclaration($stream);
+                    if ($parsedNs !== null) {
+                        $this->onNamespaceDeclaration($parsedNs);
+                        $atStatementStart = true;
+
+                        $stream->skipTrivia();
+                        $afterNs = $stream->current();
+                        if ($afterNs !== null && TokenStream::isOpenBrace($afterNs)) {
+                            $stream->advance();
+                            $this->scanBlock(stopAtCloseBrace: true);
+                            $this->onBracedNamespaceExit();
+                        }
+
+                        continue;
+                    }
+                }
+
+                if ($this->scopeKind === 'file' && $tok->id === \T_USE && $this->onFileUse()) {
                     $atStatementStart = true;
 
-                    $stream->skipTrivia();
-                    $afterNs = $stream->current();
-                    if ($afterNs !== null && TokenStream::isOpenBrace($afterNs)) {
-                        $stream->advance();
+                    continue;
+                }
+
+                if (TokenStream::isOpenBrace($tok)) {
+                    $expectingCaseColon = false;
+                    $caseParenDepth = 0;
+                    $caseBracketDepth = 0;
+                    $caseTernaryDepth = 0;
+                    $this->inBracelessControl = false;
+                    $this->onStatementEnd();
+                    $this->onEnterNestedBlock();
+                    $stream->advance();
+
+                    try {
                         $this->scanBlock(stopAtCloseBrace: true);
-                        $this->onBracedNamespaceExit();
+                    } finally {
+                        $this->onExitNestedBlock();
                     }
 
+                    $atStatementStart = true;
+
                     continue;
                 }
-            }
 
-            if ($this->scopeKind === 'file' && $tok->id === \T_USE && $this->onFileUse()) {
-                $atStatementStart = true;
+                if ($tok->text === ';' || $tok->id === \T_OPEN_TAG || $tok->id === \T_CLOSE_TAG) {
+                    $expectingCaseColon = false;
+                    $caseParenDepth = 0;
+                    $caseBracketDepth = 0;
+                    $caseTernaryDepth = 0;
+                    $this->inBracelessControl = false;
+                    $this->onStatementEnd();
+                    $stream->advance();
+                    $atStatementStart = true;
 
-                continue;
-            }
+                    continue;
+                }
 
-            if (TokenStream::isOpenBrace($tok)) {
-                $expectingCaseColon = false;
-                $caseParenDepth = 0;
-                $caseBracketDepth = 0;
-                $caseTernaryDepth = 0;
-                $stream->advance();
-                $this->scanBlock(stopAtCloseBrace: true);
-                $atStatementStart = true;
-
-                continue;
-            }
-
-            if ($tok->text === ';' || $tok->id === \T_OPEN_TAG || $tok->id === \T_CLOSE_TAG) {
-                $expectingCaseColon = false;
-                $caseParenDepth = 0;
-                $caseBracketDepth = 0;
-                $caseTernaryDepth = 0;
-                $stream->advance();
-                $atStatementStart = true;
-
-                continue;
-            }
-
-            if ($tok->id === \T_CASE || $tok->id === \T_DEFAULT) {
-                $expectingCaseColon = true;
-                $caseParenDepth = 0;
-                $caseBracketDepth = 0;
-                $caseTernaryDepth = 0;
-                $stream->advance();
-                $atStatementStart = false;
-
-                continue;
-            }
-
-            if ($expectingCaseColon) {
-                if ($tok->text === '(') {
-                    $caseParenDepth++;
+                if ($tok->id === \T_CASE || $tok->id === \T_DEFAULT) {
+                    $expectingCaseColon = true;
+                    $caseParenDepth = 0;
+                    $caseBracketDepth = 0;
+                    $caseTernaryDepth = 0;
                     $stream->advance();
                     $atStatementStart = false;
 
                     continue;
                 }
-                if ($tok->text === ')' && $caseParenDepth > 0) {
-                    $caseParenDepth--;
-                    $stream->advance();
-                    $atStatementStart = false;
 
-                    continue;
-                }
-                if ($tok->text === '[') {
-                    $caseBracketDepth++;
-                    $stream->advance();
-                    $atStatementStart = false;
-
-                    continue;
-                }
-                if ($tok->text === ']' && $caseBracketDepth > 0) {
-                    $caseBracketDepth--;
-                    $stream->advance();
-                    $atStatementStart = false;
-
-                    continue;
-                }
-                if ($tok->text === '?' && $caseParenDepth === 0 && $caseBracketDepth === 0) {
-                    $caseTernaryDepth++;
-                    $stream->advance();
-                    $atStatementStart = false;
-
-                    continue;
-                }
-                if ($tok->text === ':') {
-                    if ($caseParenDepth === 0 && $caseBracketDepth === 0 && $caseTernaryDepth === 0) {
-                        $expectingCaseColon = false;
+                if ($expectingCaseColon) {
+                    if ($tok->text === '(') {
+                        $caseParenDepth++;
                         $stream->advance();
+                        $atStatementStart = false;
+
+                        continue;
+                    }
+                    if ($tok->text === ')' && $caseParenDepth > 0) {
+                        $caseParenDepth--;
+                        $stream->advance();
+                        $atStatementStart = false;
+
+                        continue;
+                    }
+                    if ($tok->text === '[') {
+                        $caseBracketDepth++;
+                        $stream->advance();
+                        $atStatementStart = false;
+
+                        continue;
+                    }
+                    if ($tok->text === ']' && $caseBracketDepth > 0) {
+                        $caseBracketDepth--;
+                        $stream->advance();
+                        $atStatementStart = false;
+
+                        continue;
+                    }
+                    if ($tok->text === '?' && $caseParenDepth === 0 && $caseBracketDepth === 0) {
+                        $caseTernaryDepth++;
+                        $stream->advance();
+                        $atStatementStart = false;
+
+                        continue;
+                    }
+                    if ($tok->text === ':') {
+                        if ($caseParenDepth === 0 && $caseBracketDepth === 0 && $caseTernaryDepth === 0) {
+                            $expectingCaseColon = false;
+                            $stream->advance();
+                            $atStatementStart = true;
+
+                            continue;
+                        }
+                        if ($caseParenDepth === 0 && $caseBracketDepth === 0 && $caseTernaryDepth > 0) {
+                            $caseTernaryDepth--;
+                        }
+                        $stream->advance();
+                        $atStatementStart = false;
+
+                        continue;
+                    }
+                }
+
+                if ($atStatementStart && ($tok->id === \T_ELSE || $tok->id === \T_DO)) {
+                    $stream->advance();
+                    $this->skipTrivia();
+                    if ($tok->id === \T_ELSE && $stream->currentText() === ':') {
+                        $stream->advance();
+                    } else {
+                        $afterCtrl = $stream->current();
+                        if ($afterCtrl !== null && ! TokenStream::isOpenBrace($afterCtrl) && $afterCtrl->id !== \T_IF) {
+                            $this->inBracelessControl = true;
+                        }
+                    }
+                    $atStatementStart = true;
+
+                    continue;
+                }
+
+                if (
+                    $atStatementStart
+                    && ($tok->id === \T_IF || $tok->id === \T_ELSEIF || $tok->id === \T_WHILE || $tok->id === \T_FOR || $tok->id === \T_FOREACH)
+                ) {
+                    $expectingControlParen = true;
+                    $expectingForeachParen = $tok->id === \T_FOREACH;
+                    $stream->advance();
+                    $atStatementStart = false;
+
+                    continue;
+                }
+
+                if ($tok->id === \T_CATCH) {
+                    $this->invalidateCatchVariable();
+                    $stream->advance();
+                    $atStatementStart = false;
+
+                    continue;
+                }
+
+                if ($expectingControlParen) {
+                    $expectingControlParen = false;
+                    $wasForeach = $expectingForeachParen;
+                    $expectingForeachParen = false;
+                    if ($tok->text === '(') {
+                        $controlParenDepth = 1;
+                        if ($wasForeach) {
+                            $foreachParenDepth = 1;
+                            $inForeachAs = false;
+                        }
+                        $stream->advance();
+                        $atStatementStart = false;
+
+                        continue;
+                    }
+                } elseif ($controlParenDepth > 0) {
+                    if ($tok->text === '(') {
+                        $controlParenDepth++;
+                        if ($foreachParenDepth > 0) {
+                            $foreachParenDepth++;
+                        }
+                        $stream->advance();
+                        $atStatementStart = false;
+
+                        continue;
+                    }
+                    if ($tok->text === ')') {
+                        $controlParenDepth--;
+                        if ($foreachParenDepth > 0) {
+                            $foreachParenDepth--;
+                            if ($foreachParenDepth === 0) {
+                                $inForeachAs = false;
+                            }
+                        }
+                        $stream->advance();
+                        if ($controlParenDepth === 0) {
+                            $this->skipTrivia();
+                            if ($stream->currentText() === ':') {
+                                $stream->advance();
+                            } else {
+                                $afterCtrl = $stream->current();
+                                if ($afterCtrl !== null && ! TokenStream::isOpenBrace($afterCtrl)) {
+                                    $this->inBracelessControl = true;
+                                }
+                            }
+                            $atStatementStart = true;
+                        } else {
+                            $atStatementStart = false;
+                        }
+
+                        continue;
+                    }
+                    if ($foreachParenDepth === 1 && $tok->id === \T_AS) {
+                        $inForeachAs = true;
+                    } elseif ($inForeachAs && $tok->id === \T_VARIABLE) {
+                        $this->onVariableInvalidated($tok->text);
+                    }
+                }
+
+                if ($atStatementStart && $tok->id === \T_STRING) {
+                    $lower = strtolower($tok->text);
+                    if ($lower === 'type' && TphpSyntax::isTypeAliasDeclarationStart($stream)) {
+                        $this->processTypeAlias();
                         $atStatementStart = true;
 
                         continue;
                     }
-                    if ($caseParenDepth === 0 && $caseBracketDepth === 0 && $caseTernaryDepth > 0) {
-                        $caseTernaryDepth--;
-                    }
-                    $stream->advance();
-                    $atStatementStart = false;
-
-                    continue;
-                }
-            }
-
-            if ($atStatementStart && ($tok->id === \T_ELSE || $tok->id === \T_DO)) {
-                $stream->advance();
-                $this->skipTrivia();
-                if ($tok->id === \T_ELSE && $stream->currentText() === ':') {
-                    $stream->advance();
-                }
-                $atStatementStart = true;
-
-                continue;
-            }
-
-            if (
-                $atStatementStart
-                && ($tok->id === \T_IF || $tok->id === \T_ELSEIF || $tok->id === \T_WHILE || $tok->id === \T_FOR || $tok->id === \T_FOREACH)
-            ) {
-                $expectingControlParen = true;
-                $stream->advance();
-                $atStatementStart = false;
-
-                continue;
-            }
-
-            if ($expectingControlParen) {
-                $expectingControlParen = false;
-                if ($tok->text === '(') {
-                    $controlParenDepth = 1;
-                    $stream->advance();
-                    $atStatementStart = false;
-
-                    continue;
-                }
-            } elseif ($controlParenDepth > 0) {
-                if ($tok->text === '(') {
-                    $controlParenDepth++;
-                    $stream->advance();
-                    $atStatementStart = false;
-
-                    continue;
-                }
-                if ($tok->text === ')') {
-                    $controlParenDepth--;
-                    $stream->advance();
-                    if ($controlParenDepth === 0) {
-                        $this->skipTrivia();
-                        if ($stream->currentText() === ':') {
-                            $stream->advance();
-                        }
+                    if ($lower === 'import' && TphpSyntax::isImportTypeStart($stream)) {
+                        $this->processImportType();
                         $atStatementStart = true;
-                    } else {
-                        $atStatementStart = false;
+
+                        continue;
                     }
-
-                    continue;
                 }
-            }
 
-            if ($atStatementStart && $tok->id === \T_STRING) {
-                $lower = strtolower($tok->text);
-                if ($lower === 'type' && TphpSyntax::isTypeAliasDeclarationStart($stream)) {
-                    $this->processTypeAlias();
+                if ($atStatementStart && $this->scopeKind === 'classlike' && $tok->id === \T_USE) {
+                    $this->processTraitUse();
                     $atStatementStart = true;
 
                     continue;
                 }
-                if ($lower === 'import' && TphpSyntax::isImportTypeStart($stream)) {
-                    $this->processImportType();
-                    $atStatementStart = true;
 
-                    continue;
-                }
-            }
-
-            if ($atStatementStart && $this->scopeKind === 'classlike' && $tok->id === \T_USE) {
-                $this->processTraitUse();
-                $atStatementStart = true;
-
-                continue;
-            }
-
-            if ($tok->id === \T_NEW && TphpSyntax::isAnonymousClassAfterNew($stream)) {
-                $this->processAnonymousClass();
-                $atStatementStart = false;
-
-                continue;
-            }
-
-            if ($tok->text === '<' && $this->tryProcessShorthandGenericArrow()) {
-                $atStatementStart = false;
-
-                continue;
-            }
-
-            if (
-                $tok->id === \T_STATIC
-                && ! TphpSyntax::startsHyphenatedType($stream)
-                && $stream->peekSignificant(1)?->text === '<'
-            ) {
-                $cp = $stream->checkpoint();
-                $stream->advance();
-                $stream->skipTrivia();
-                if ($this->tryProcessShorthandGenericArrow()) {
+                if ($tok->id === \T_NEW && TphpSyntax::isAnonymousClassAfterNew($stream)) {
+                    $this->processAnonymousClass();
                     $atStatementStart = false;
 
                     continue;
                 }
-                $stream->rollback($cp);
-            }
 
-            if (
-                ! TphpSyntax::startsHyphenatedType($stream)
-                && (
-                    TphpSyntax::isModifierToken($tok)
-                    || isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id])
-                    || $tok->id === \T_FUNCTION
-                    || $tok->id === \T_FN
-                    || $tok->id === \T_CONST
-                )
-            ) {
-                if ($this->tryProcessDeclaration()) {
-                    $atStatementStart = true;
+                if ($tok->text === '<' && $this->tryProcessShorthandGenericArrow()) {
+                    $atStatementStart = false;
 
                     continue;
                 }
-            }
 
-            if ($atStatementStart && $this->scopeKind !== 'classlike' && $this->tryProcessTypedLocal()) {
+                if (
+                    $tok->id === \T_STATIC
+                    && ! TphpSyntax::startsHyphenatedType($stream)
+                    && $stream->peekSignificant(1)?->text === '<'
+                ) {
+                    $cp = $stream->checkpoint();
+                    $stream->advance();
+                    $stream->skipTrivia();
+                    if ($this->tryProcessShorthandGenericArrow()) {
+                        $atStatementStart = false;
+
+                        continue;
+                    }
+                    $stream->rollback($cp);
+                }
+
+                if (
+                    ! TphpSyntax::startsHyphenatedType($stream)
+                    && (
+                        TphpSyntax::isModifierToken($tok)
+                        || isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id])
+                        || $tok->id === \T_FUNCTION
+                        || $tok->id === \T_FN
+                        || $tok->id === \T_CONST
+                    )
+                ) {
+                    if ($this->tryProcessDeclaration()) {
+                        $atStatementStart = true;
+
+                        continue;
+                    }
+                }
+
+                if ($atStatementStart && $this->scopeKind !== 'classlike' && $this->tryProcessTypedLocal()) {
+                    $atStatementStart = false;
+
+                    continue;
+                }
+
+                if ($atStatementStart && $this->scopeKind !== 'classlike' && ($tok->text === '[' || $tok->id === \T_LIST)) {
+                    $this->invalidateDestructuringAssignmentTargets();
+                }
+
+                if (! $inForeachAs && $tok->id === \T_VARIABLE && $tok->text !== '$this') {
+                    $prevSig = TphpSyntax::previousSignificantToken($stream, $stream->index());
+                    if (
+                        $prevSig === null
+                        || (
+                            $prevSig->id !== \T_OBJECT_OPERATOR
+                            && $prevSig->id !== \T_NULLSAFE_OBJECT_OPERATOR
+                            && $prevSig->id !== \T_DOUBLE_COLON
+                        )
+                    ) {
+                        $nextSig = $stream->peekSignificant(1);
+                        if ($nextSig !== null && $nextSig->text === '=') {
+                            $rhsIdx = $this->findSignificantIndexAfter($stream->index(), 2);
+                            if ($rhsIdx !== null) {
+                                $this->onVariableAssigned($tok->text, $rhsIdx, $this->inBracelessControl);
+                            } else {
+                                $this->onVariableInvalidated($tok->text);
+                            }
+                        } elseif ($nextSig !== null && isset(self::COMPOUND_ASSIGN_TOKENS[$nextSig->id])) {
+                            $this->onVariableInvalidated($tok->text);
+                        }
+                    }
+                }
+
+                if ($this->tryProcessExpressionToken()) {
+                    $atStatementStart = false;
+
+                    continue;
+                }
+
+                $stream->advance();
                 $atStatementStart = false;
-
-                continue;
             }
 
-            if ($this->tryProcessExpressionToken()) {
-                $atStatementStart = false;
-
-                continue;
-            }
-
-            $stream->advance();
-            $atStatementStart = false;
+            $this->onStatementEnd();
+        } finally {
+            $this->inBracelessControl = $prevBraceless;
         }
     }
 
@@ -941,6 +1114,8 @@ abstract class TphpWalker
 
         $prevScopeKind = $this->scopeKind;
         $prevTemplates = $this->templates;
+        $prevCallableKind = $this->callableKind;
+        $this->callableKind = 'function';
         $this->scopeKind = 'callable';
         $this->onEnterCallable($isStatic, $existingDoc);
 
@@ -983,6 +1158,7 @@ abstract class TphpWalker
             $this->onExitCallable();
             $this->scopeKind = $prevScopeKind;
             $this->templates = $prevTemplates;
+            $this->callableKind = $prevCallableKind;
         }
     }
 
@@ -999,6 +1175,8 @@ abstract class TphpWalker
 
         $prevScopeKind = $this->scopeKind;
         $prevTemplates = $this->templates;
+        $prevCallableKind = $this->callableKind;
+        $this->callableKind = 'closure';
         $this->scopeKind = 'callable';
         $this->onEnterCallable(false, $existingDoc);
 
@@ -1022,7 +1200,10 @@ abstract class TphpWalker
             if ($stream->currentId() === \T_USE) {
                 $stream->advance();
                 $stream->skipTrivia();
-                $stream->skipBalanced('(', ')');
+                $byValueVars = $this->consumeClosureUseCaptures();
+                if ($byValueVars !== []) {
+                    $this->onCallableUseCapture($byValueVars);
+                }
             }
 
             $stream->skipTrivia();
@@ -1040,6 +1221,7 @@ abstract class TphpWalker
             $this->onExitCallable();
             $this->scopeKind = $prevScopeKind;
             $this->templates = $prevTemplates;
+            $this->callableKind = $prevCallableKind;
         }
     }
 
@@ -1056,6 +1238,8 @@ abstract class TphpWalker
 
         $prevScopeKind = $this->scopeKind;
         $prevTemplates = $this->templates;
+        $prevCallableKind = $this->callableKind;
+        $this->callableKind = 'arrow';
         $this->scopeKind = 'callable';
         $this->onEnterCallable(false, $existingDoc);
 
@@ -1091,6 +1275,7 @@ abstract class TphpWalker
             $this->onExitCallable();
             $this->scopeKind = $prevScopeKind;
             $this->templates = $prevTemplates;
+            $this->callableKind = $prevCallableKind;
         }
     }
 
@@ -1154,6 +1339,8 @@ abstract class TphpWalker
         }
 
         $prevScopeKind = $this->scopeKind;
+        $prevCallableKind = $this->callableKind;
+        $this->callableKind = 'arrow';
         $this->scopeKind = 'callable';
         $this->onEnterCallable(false, null);
         $this->onTemplateEntriesCommitted('callable', $entries);
@@ -1172,6 +1359,7 @@ abstract class TphpWalker
             $this->onExitCallable();
             $this->scopeKind = $prevScopeKind;
             $this->templates = $prevTemplates;
+            $this->callableKind = $prevCallableKind;
         }
     }
 
@@ -1237,13 +1425,20 @@ abstract class TphpWalker
 
         /** @var list<string> $localNames */
         $localNames = [];
+        /** @var list<array{importedName: string, importedStart: int, importedEnd: int, localName: string, localStart: int, localEnd: int}> $entries */
+        $entries = [];
 
         if ($stream->currentText() === '{') {
             $stream->advance();
             while (! $stream->eof() && $stream->currentText() !== '}') {
                 $t = $stream->current();
                 if ($t !== null && TokenStream::isIdentifierLike($t)) {
-                    $localName = $t->text;
+                    $importedName = $t->text;
+                    $importedStart = $t->pos;
+                    $importedEnd = $importedStart + \strlen($importedName);
+                    $localName = $importedName;
+                    $localStart = $importedStart;
+                    $localEnd = $importedEnd;
                     $stream->advance();
                     $stream->skipTrivia();
                     if ($stream->currentId() === \T_AS) {
@@ -1252,19 +1447,37 @@ abstract class TphpWalker
                         $as = $stream->current();
                         if ($as !== null && TokenStream::isIdentifierLike($as)) {
                             $localName = $as->text;
+                            $localStart = $as->pos;
+                            $localEnd = $localStart + \strlen($localName);
                             $stream->advance();
                         }
                     }
                     $localNames[] = $localName;
+                    $entries[] = [
+                        'importedName' => $importedName,
+                        'importedStart' => $importedStart,
+                        'importedEnd' => $importedEnd,
+                        'localName' => $localName,
+                        'localStart' => $localStart,
+                        'localEnd' => $localEnd,
+                    ];
 
                     continue;
                 }
                 $stream->advance();
             }
+            if ($stream->currentText() === '}') {
+                $stream->advance();
+            }
         } else {
             $t = $stream->current();
             if ($t !== null && TokenStream::isIdentifierLike($t)) {
-                $localName = $t->text;
+                $importedName = $t->text;
+                $importedStart = $t->pos;
+                $importedEnd = $importedStart + \strlen($importedName);
+                $localName = $importedName;
+                $localStart = $importedStart;
+                $localEnd = $importedEnd;
                 $stream->advance();
                 $stream->skipTrivia();
                 if ($stream->currentId() === \T_AS) {
@@ -1273,10 +1486,59 @@ abstract class TphpWalker
                     $as = $stream->current();
                     if ($as !== null && TokenStream::isIdentifierLike($as)) {
                         $localName = $as->text;
+                        $localStart = $as->pos;
+                        $localEnd = $localStart + \strlen($localName);
                         $stream->advance();
                     }
                 }
                 $localNames[] = $localName;
+                $entries[] = [
+                    'importedName' => $importedName,
+                    'importedStart' => $importedStart,
+                    'importedEnd' => $importedEnd,
+                    'localName' => $localName,
+                    'localStart' => $localStart,
+                    'localEnd' => $localEnd,
+                ];
+            }
+        }
+
+        $sourceKind = null;
+        $rawTarget = null;
+        $memberName = null;
+
+        $stream->skipTrivia();
+        $fromTok = $stream->current();
+        if ($fromTok !== null && strtolower($fromTok->text) === 'from') {
+            $stream->advance();
+            $stream->skipTrivia();
+
+            if ($stream->currentId() === \T_FUNCTION) {
+                $stream->advance();
+                $stream->skipTrivia();
+                $fnTok = $stream->current();
+                if ($fnTok !== null && (TokenStream::isNameToken($fnTok) || TokenStream::isIdentifierLike($fnTok))) {
+                    $sourceKind = 'function';
+                    $rawTarget = $fnTok->text;
+                    $stream->advance();
+                }
+            } else {
+                $targetTok = $stream->current();
+                if ($targetTok !== null && (TokenStream::isNameToken($targetTok) || TokenStream::isIdentifierLike($targetTok))) {
+                    $sourceKind = 'class';
+                    $rawTarget = $targetTok->text;
+                    $stream->advance();
+
+                    if ($stream->rawPeek()?->id === \T_DOUBLE_COLON) {
+                        $stream->advance();
+                        $mTok = $stream->current();
+                        if ($mTok !== null && TokenStream::isIdentifierLike($mTok)) {
+                            $sourceKind = 'method';
+                            $memberName = $mTok->text;
+                            $stream->advance();
+                        }
+                    }
+                }
             }
         }
 
@@ -1289,6 +1551,10 @@ abstract class TphpWalker
 
         if ($localNames !== []) {
             $this->onImportTypeNames($localNames);
+        }
+
+        if ($entries !== []) {
+            $this->onImportTypeStatement($entries, $sourceKind, $rawTarget, $memberName);
         }
     }
 
@@ -1339,9 +1605,10 @@ abstract class TphpWalker
                 }
             }
 
+            $paramType = null;
             $curr = $stream->current();
             if ($curr !== null && $curr->id !== \T_VARIABLE && $curr->text !== '&' && $curr->id !== \T_ELLIPSIS) {
-                $this->parseAndInspectType($isPromoted, false);
+                $paramType = $this->parseAndInspectType($isPromoted, false);
                 $stream->skipTrivia();
             }
 
@@ -1353,7 +1620,9 @@ abstract class TphpWalker
                 $stream->advance();
                 $stream->skipTrivia();
             }
-            if ($stream->currentId() === \T_VARIABLE) {
+            $varTok = $stream->current();
+            if ($varTok !== null && $varTok->id === \T_VARIABLE) {
+                $this->onParameterDeclared($varTok->text, $paramType);
                 $stream->advance();
             }
 
@@ -1755,12 +2024,14 @@ abstract class TphpWalker
             $afterCp = $stream->checkpoint();
             $this->onTypeExpression($localType);
             $stream->rollback($afterCp);
+            $this->onTypedLocalDeclared([$varTok->text], $localType, false);
 
             return true;
         }
 
         if ($nextText === ',') {
             $afterVarsCp = $stream->checkpoint();
+            $varNames = [$varTok->text];
             while ($stream->currentText() === ',') {
                 $stream->advance();
                 $stream->skipTrivia();
@@ -1770,6 +2041,7 @@ abstract class TphpWalker
 
                     return false;
                 }
+                $varNames[] = $extraVar->text;
                 $stream->advance();
                 $stream->skipTrivia();
             }
@@ -1783,6 +2055,7 @@ abstract class TphpWalker
             $stream->rollback($afterVarsCp);
             $this->onTypeExpression($localType);
             $stream->rollback($afterVarsCp);
+            $this->onTypedLocalDeclared($varNames, $localType, false);
 
             return true;
         }
@@ -1797,6 +2070,7 @@ abstract class TphpWalker
         $afterEqCp = $stream->checkpoint();
         $this->onTypeExpression($localType);
         $stream->rollback($afterEqCp);
+        $this->onTypedLocalDeclared([$varTok->text], $localType, true);
 
         return true;
     }
@@ -1945,6 +2219,7 @@ abstract class TphpWalker
             }
         }
 
+        $this->lastMemberOpIdx = $opIdx;
         $this->onGenericArgs(
             $opTok->id === \T_DOUBLE_COLON ? 'static_call' : 'member_call',
             $rawClass,
@@ -2377,5 +2652,161 @@ abstract class TphpWalker
         }
 
         return ['line' => $low, 'column' => $units];
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function consumeClosureUseCaptures(): array
+    {
+        $stream = $this->stream;
+        if ($stream->currentText() !== '(') {
+            return [];
+        }
+
+        $stream->advance();
+        $depth = 1;
+        /** @var list<string> $byValueVars */
+        $byValueVars = [];
+        $sawAmp = false;
+
+        while (! $stream->eof()) {
+            $t = $stream->current();
+            if ($t === null) {
+                break;
+            }
+            if ($t->text === '(') {
+                $depth++;
+            } elseif ($t->text === ')') {
+                $depth--;
+                if ($depth === 0) {
+                    $stream->advance();
+
+                    break;
+                }
+            } elseif ($depth === 1 && ! TokenStream::isTrivia($t)) {
+                if ($t->text === ',') {
+                    $sawAmp = false;
+                } elseif ($t->text === '&') {
+                    $sawAmp = true;
+                } elseif ($t->id === \T_VARIABLE) {
+                    if (! $sawAmp) {
+                        $byValueVars[] = $t->text;
+                    }
+                    $sawAmp = false;
+                }
+            }
+            $stream->advance();
+        }
+
+        return $byValueVars;
+    }
+
+    private function invalidateCatchVariable(): void
+    {
+        $stream = $this->stream;
+        $cp = $stream->checkpoint();
+
+        try {
+            $stream->advance();
+            $stream->skipTrivia();
+            if ($stream->currentText() !== '(') {
+                return;
+            }
+            $stream->advance();
+            $depth = 1;
+            while (! $stream->eof() && $depth > 0) {
+                $t = $stream->current();
+                if ($t === null) {
+                    return;
+                }
+                if ($t->text === '(') {
+                    $depth++;
+                } elseif ($t->text === ')') {
+                    $depth--;
+                } elseif ($depth === 1 && $t->id === \T_VARIABLE) {
+                    $this->onVariableInvalidated($t->text);
+                }
+                $stream->advance();
+            }
+        } finally {
+            $stream->rollback($cp);
+        }
+    }
+
+    private function invalidateDestructuringAssignmentTargets(): void
+    {
+        $stream = $this->stream;
+        $cp = $stream->checkpoint();
+
+        try {
+            $first = $stream->current();
+            if ($first === null) {
+                return;
+            }
+            $isList = $first->id === \T_LIST;
+            if ($isList) {
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($stream->currentText() !== '(') {
+                    return;
+                }
+            }
+
+            $openChar = $isList ? '(' : '[';
+            $closeChar = $isList ? ')' : ']';
+            $stream->advance();
+            $depth = 1;
+            /** @var list<string> $targets */
+            $targets = [];
+
+            while (! $stream->eof()) {
+                $t = $stream->current();
+                if ($t === null) {
+                    return;
+                }
+                if ($t->text === $openChar) {
+                    $depth++;
+                } elseif ($t->text === $closeChar) {
+                    $depth--;
+                    if ($depth === 0) {
+                        $stream->advance();
+
+                        break;
+                    }
+                } elseif ($t->id === \T_VARIABLE && $stream->peekSignificant(1)?->id !== \T_DOUBLE_ARROW) {
+                    $targets[] = $t->text;
+                }
+                $stream->advance();
+            }
+
+            $stream->skipTrivia();
+            if ($stream->currentText() === '=') {
+                foreach ($targets as $varName) {
+                    $this->onVariableInvalidated($varName);
+                }
+            }
+        } finally {
+            $stream->rollback($cp);
+        }
+    }
+
+    private function findSignificantIndexAfter(int $fromIdx, int $nth): ?int
+    {
+        $count = $this->stream->count();
+        $seen = 0;
+
+        for ($i = $fromIdx + 1; $i < $count; $i++) {
+            $t = $this->stream->tokenAt($i);
+            if ($t === null || TokenStream::isTrivia($t)) {
+                continue;
+            }
+            $seen++;
+            if ($seen === $nth) {
+                return $i;
+            }
+        }
+
+        return null;
     }
 }

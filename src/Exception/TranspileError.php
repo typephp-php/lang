@@ -16,6 +16,9 @@ final class TranspileError extends ParseError
         string $message,
         public readonly string $sourceFile = '',
         public readonly int $sourceLine = 0,
+        public readonly string $errorCode = 'tphp_syntax_error',
+        public readonly int $startOffset = -1,
+        public readonly int $endOffset = -1,
     ) {
         parent::__construct($message);
 

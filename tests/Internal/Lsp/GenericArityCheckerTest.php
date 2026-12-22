@@ -284,7 +284,7 @@ class Caller<T> implements Iterator<int, T>
         $vs = VendorCollection::single<string>('x');
         $mg = MagicFacade::anything<int>(1);
         $idVal = phpId<int>(42);
-        $dyn = $this->ok<int>($map, $nums, $bounded, $cls, $cb, $p1, $p2, $remote, $col);
+        $dyn = $unknownObj->ok<int>($map, $nums, $bounded, $cls, $cb, $p1, $p2, $remote, $col); $genericOk = $this->genericOk<int>(42); $magicVal = (new MagicInstance())->anything<int>(1);
         $unknown = new UnresolvedClass<int>();
         $selfOk = new self<int>();
         $cmp = (1 < 2 && 3 > 1) || ($bounded <> ($nums));
@@ -296,11 +296,24 @@ class Caller<T> implements Iterator<int, T>
         $y = phpPlain<int>(1);
     }
 
+    public function genericOk<R>(R $value): R
+    {
+        return $value;
+    }
+
     public function current(): mixed { return null; }
     public function key(): mixed { return 0; }
     public function next(): void {}
     public function rewind(): void {}
     public function valid(): bool { return false; }
+}
+
+class MagicInstance
+{
+    public function __call(string $name, array $args): mixed
+    {
+        return null;
+    }
 }
 TPHP;
 
@@ -442,5 +455,258 @@ TPHP;
             ->and($warnings[2]['code'])->toBe('non_generic_type_arguments')
             ->and($warnings[2]['message'])->toBe("Enum 'DocEnum' is not generic and does not accept type arguments")
         ;
+    });
+
+    test('allows static methods on generic classes to bind class templates while warning on non-generic instance methods', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+class Box<T>
+{
+    public static function pick(T $a, T $b): T
+    {
+        return $a;
+    }
+
+    public static function plain(int $a): int
+    {
+        return $a;
+    }
+
+    public static function combine<U>(T $a, U $b): array
+    {
+        return [$a, $b];
+    }
+
+    public function insert(T $a): T
+    {
+        return $a;
+    }
+
+    public function map<R>((T) => R $fn): R
+    {
+        return $fn($this);
+    }
+
+    public function selfCall(): void
+    {
+        $this->insert<int>('a');
+        $this->map<string>(fn (mixed $x): string => '');
+    }
+}
+
+class MagicInstance
+{
+    public function __call(string $name, array $args): mixed
+    {
+        return null;
+    }
+}
+
+function demo(Box<int> $typedParam, mixed $unknown, bool $cond): void
+{
+    Box::pick<string>(1, 'b');
+    Box::pick<string, int>(1, 'b');
+    Box::plain<string>(1);
+    Box::combine<string, int>('a', 1);
+    Box::combine<string, int, bool>('a', 1);
+
+    try {
+        $box = new Box(1);
+        $box->insert<int>('a');
+        $box->map<string>(fn (mixed $x): string => '');
+        $box->map<string, int>(fn (mixed $x): string => '');
+    } catch (\TypeError $e) {
+    }
+
+    $typedParam->insert<int>('a');
+    (new Box(1))->insert<int>('a');
+
+    $unknown->insert<int>('a');
+    $magic = new MagicInstance();
+    $magic->anything<int>('a');
+
+    $maybe = new MagicInstance();
+    if ($cond) {
+        $maybe = new Box(1);
+    }
+    $maybe->insert<int>('a');
+}
+TPHP;
+
+        $warnings = GenericArityChecker::check($tphp, 'src/StaticVsInstance.tphp');
+
+        $lines = explode("\n", $tphp);
+        $lineOf = static function (string $needle) use ($lines): int {
+            foreach ($lines as $idx => $text) {
+                if (str_contains($text, $needle)) {
+                    return $idx;
+                }
+            }
+
+            throw new RuntimeException("Needle not found: {$needle}");
+        };
+
+        expect($warnings)->toHaveCount(8)
+            ->and($warnings[0]['code'])->toBe('non_generic_type_arguments')
+            ->and($warnings[0]['message'])->toContain('Box::insert()')
+            ->and($warnings[0]['range']['start']['line'])->toBe($lineOf('$this->insert<int>'))
+            ->and($warnings[1]['code'])->toBe('invalid_type_argument_count')
+            ->and($warnings[1]['message'])->toContain('at most 1')
+            ->and($warnings[1]['range']['start']['line'])->toBe($lineOf('Box::pick<string, int>'))
+            ->and($warnings[2]['code'])->toBe('non_generic_type_arguments')
+            ->and($warnings[2]['message'])->toContain('Box::plain()')
+            ->and($warnings[2]['range']['start']['line'])->toBe($lineOf('Box::plain<string>'))
+            ->and($warnings[3]['code'])->toBe('invalid_type_argument_count')
+            ->and($warnings[3]['message'])->toContain('at most 2')
+            ->and($warnings[3]['range']['start']['line'])->toBe($lineOf('Box::combine<string, int, bool>'))
+            ->and($warnings[4]['code'])->toBe('non_generic_type_arguments')
+            ->and($warnings[4]['message'])->toContain('Box::insert()')
+            ->and($warnings[4]['range']['start']['line'])->toBe($lineOf('$box->insert<int>'))
+            ->and($warnings[5]['code'])->toBe('invalid_type_argument_count')
+            ->and($warnings[5]['message'])->toContain('at most 1')
+            ->and($warnings[5]['range']['start']['line'])->toBe($lineOf('$box->map<string, int>'))
+            ->and($warnings[6]['code'])->toBe('non_generic_type_arguments')
+            ->and($warnings[6]['message'])->toContain('Box::insert()')
+            ->and($warnings[6]['range']['start']['line'])->toBe($lineOf('$typedParam->insert<int>'))
+            ->and($warnings[7]['code'])->toBe('non_generic_type_arguments')
+            ->and($warnings[7]['message'])->toContain('Box::insert()')
+            ->and($warnings[7]['range']['start']['line'])->toBe($lineOf('(new Box(1))->insert<int>'))
+        ;
+    });
+
+    test('resolves unloaded vendor symbols via vendor/composer/installed.json through ComposerProjectIndex', function () {
+        $tmpDir = arityTestCreateDir('tphp-arity-vendor');
+
+        try {
+            mkdir($tmpDir . '/src', 0777, true);
+            mkdir($tmpDir . '/vendor/composer', 0777, true);
+            mkdir($tmpDir . '/vendor/acme/client/src', 0777, true);
+
+            file_put_contents($tmpDir . '/composer.json', (string) json_encode([
+                'autoload' => ['psr-4' => ['App\\' => 'src/']],
+            ]));
+
+            file_put_contents($tmpDir . '/vendor/composer/installed.json', (string) json_encode([
+                'packages' => [
+                    [
+                        'name' => 'acme/client',
+                        'install-path' => '../acme/client',
+                        'autoload' => [
+                            'psr-4' => ['Acme\\Client\\' => 'src/'],
+                        ],
+                    ],
+                ],
+            ]));
+
+            file_put_contents($tmpDir . '/vendor/acme/client/src/PlainClient.php', <<<'PHP'
+<?php
+
+namespace Acme\Client;
+
+class PlainClient
+{
+    public function send(string $payload): void {}
+}
+PHP);
+
+            file_put_contents($tmpDir . '/vendor/acme/client/src/Result.php', <<<'PHP'
+<?php
+
+namespace Acme\Client;
+
+/**
+ * @template T
+ */
+class Result
+{
+    /**
+     * @param T $value
+     * @return Result<T>
+     */
+    public static function ok(mixed $value): self
+    {
+        return new self();
+    }
+
+    /**
+     * @template R
+     * @param callable(T): R $fn
+     * @return Result<R>
+     */
+    public function map(callable $fn): self
+    {
+        return $this;
+    }
+
+    /**
+     * @return T
+     */
+    public function unwrap(): mixed
+    {
+        return null;
+    }
+}
+PHP);
+
+            $callerTphp = <<<'TPHP'
+<?php
+
+namespace App;
+
+use Acme\Client\PlainClient;
+use Acme\Client\Result;
+
+function callVendor(): void
+{
+    $validRes = Result::ok<int>(1);
+    $mapped = $validRes->map<string>(fn (int $n): string => (string) $n);
+    $validNew = new Result<int>();
+
+    $badClient = new PlainClient<int>();
+    $client = new PlainClient();
+    $client->send<string>('hi');
+    $tooMany = new Result<int, string>();
+    $validRes->unwrap<int>();
+    $validRes->map<string, int>(fn (int $n): string => (string) $n);
+}
+TPHP;
+
+            $callerPath = $tmpDir . '/src/Consumer.tphp';
+            file_put_contents($callerPath, $callerTphp);
+
+            $warnings = GenericArityChecker::check($callerTphp, $callerPath, $tmpDir);
+
+            $lines = explode("\n", $callerTphp);
+            $lineOf = static function (string $needle) use ($lines): int {
+                foreach ($lines as $idx => $text) {
+                    if (str_contains($text, $needle)) {
+                        return $idx;
+                    }
+                }
+
+                throw new RuntimeException("Needle not found: {$needle}");
+            };
+
+            expect($warnings)->toHaveCount(5)
+                ->and($warnings[0]['code'])->toBe('non_generic_type_arguments')
+                ->and($warnings[0]['message'])->toContain('PlainClient')
+                ->and($warnings[0]['range']['start']['line'])->toBe($lineOf('new PlainClient<int>()'))
+                ->and($warnings[1]['code'])->toBe('non_generic_type_arguments')
+                ->and($warnings[1]['message'])->toContain('PlainClient::send()')
+                ->and($warnings[1]['range']['start']['line'])->toBe($lineOf('$client->send<string>'))
+                ->and($warnings[2]['code'])->toBe('invalid_type_argument_count')
+                ->and($warnings[2]['message'])->toContain('at most 1')
+                ->and($warnings[2]['range']['start']['line'])->toBe($lineOf('new Result<int, string>()'))
+                ->and($warnings[3]['code'])->toBe('non_generic_type_arguments')
+                ->and($warnings[3]['message'])->toContain('Result::unwrap()')
+                ->and($warnings[3]['range']['start']['line'])->toBe($lineOf('$validRes->unwrap<int>()'))
+                ->and($warnings[4]['code'])->toBe('invalid_type_argument_count')
+                ->and($warnings[4]['message'])->toContain('at most 1')
+                ->and($warnings[4]['range']['start']['line'])->toBe($lineOf('$validRes->map<string, int>'))
+            ;
+        } finally {
+            arityTestRemoveDir($tmpDir);
+        }
     });
 });

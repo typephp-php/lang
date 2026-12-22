@@ -32,9 +32,30 @@ final class HierarchySymbolScanner
      */
     private static array $diskFileCache = [];
 
+    /**
+     * Temporary lowercased FQCN => canonical `.tphp` source path overrides used during `Builder::build()`
+     * so child files always read authoritative `.tphp` parents even before parents are emitted side-by-side.
+     *
+     * @var array<string, string>
+     */
+    private static array $sourceOverrides = [];
+
     public static function reset(): void
     {
         self::$diskFileCache = [];
+    }
+
+    /**
+     * @param array<string, string> $overrides Lowercased FQCN => canonical source file path
+     */
+    public static function setSourceOverrides(array $overrides): void
+    {
+        self::$sourceOverrides = $overrides;
+    }
+
+    public static function locateClassFile(string $fqcn): ?string
+    {
+        return self::findClassFileNoAutoload($fqcn);
     }
 
     /**
@@ -284,6 +305,13 @@ final class HierarchySymbolScanner
             return $fileClasses[$lowerFqcn];
         }
 
+        if (isset(self::$sourceOverrides[$lowerFqcn])) {
+            $scanned = self::scanDiskFile(self::$sourceOverrides[$lowerFqcn]);
+            if (isset($scanned[$lowerFqcn])) {
+                return $scanned[$lowerFqcn];
+            }
+        }
+
         if (class_exists($fqcn, false) || interface_exists($fqcn, false) || trait_exists($fqcn, false)) {
             return self::inspectLoadedReflection($fqcn);
         }
@@ -302,6 +330,221 @@ final class HierarchySymbolScanner
         $scanned = self::scanDiskFile($diskPath);
 
         return $scanned[$lowerFqcn] ?? null;
+    }
+
+    /**
+     * Extracts all named classlike FQCNs declared in `$source` and all resolved parent FQCNs
+     * referenced via `extends`, `implements`, or class-body trait `use` (including anonymous classes).
+     *
+     * @return array{declared: list<string>, parents: list<string>}
+     */
+    public static function extractFileRelations(string $source): array
+    {
+        if (
+            $source === ''
+            || (
+                stripos($source, 'class') === false
+                && stripos($source, 'interface') === false
+                && stripos($source, 'trait') === false
+                && stripos($source, 'enum') === false
+            )
+        ) {
+            return ['declared' => [], 'parents' => []];
+        }
+
+        $stream = TokenStream::fromSource($source);
+        $namespace = '';
+        /** @var array<string, string> $useImports */
+        $useImports = [];
+        /** @var array<string, true> $declared */
+        $declared = [];
+        /** @var array<string, true> $parents */
+        $parents = [];
+
+        $braceDepth = 0;
+        $inBracedNamespace = false;
+        /** @var list<int> $classBodyDepths */
+        $classBodyDepths = [];
+
+        while (! $stream->eof()) {
+            $stream->skipTrivia();
+            $tok = $stream->current();
+            if ($tok === null) {
+                break;
+            }
+
+            if ($tok->id === \T_ATTRIBUTE) {
+                $stream->skipAttributeGroups();
+
+                continue;
+            }
+
+            if ($braceDepth === 0 && $tok->id === \T_NAMESPACE) {
+                $parsedNs = self::tryConsumeNamespaceDeclaration($stream);
+                if ($parsedNs !== null) {
+                    $namespace = $parsedNs;
+                    $useImports = [];
+                    $stream->skipTrivia();
+                    $afterNs = $stream->current();
+                    if ($afterNs !== null && TokenStream::isOpenBrace($afterNs)) {
+                        $inBracedNamespace = true;
+                        $braceDepth++;
+                        $stream->advance();
+                    }
+
+                    continue;
+                }
+            }
+
+            if ($classBodyDepths === [] && $tok->id === \T_USE) {
+                TphpSyntax::consumeFileUseImports($stream, $useImports);
+
+                continue;
+            }
+
+            if (
+                $classBodyDepths !== []
+                && $braceDepth === $classBodyDepths[\count($classBodyDepths) - 1]
+                && $tok->id === \T_USE
+            ) {
+                $stream->advance();
+                while (! $stream->eof()) {
+                    $stream->skipTrivia();
+                    $tTok = $stream->current();
+                    if ($tTok === null || ! TokenStream::isNameToken($tTok)) {
+                        break;
+                    }
+                    $parents[self::resolveName($tTok->text, $namespace, $useImports)] = true;
+                    $stream->advance();
+                    if ($stream->rawPeek()?->text === '<') {
+                        TphpSyntax::skipAngles($stream);
+                    }
+                    $stream->skipTrivia();
+                    if ($stream->currentText() === ',') {
+                        $stream->advance();
+
+                        continue;
+                    }
+
+                    break;
+                }
+                $stream->skipTrivia();
+                $afterUse = $stream->current();
+                if ($afterUse !== null && TokenStream::isOpenBrace($afterUse)) {
+                    $stream->skipBalanced('{', '}');
+                } elseif ($stream->currentText() === ';') {
+                    $stream->advance();
+                }
+
+                continue;
+            }
+
+            if (
+                isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id])
+                && ! TphpSyntax::startsHyphenatedType($stream)
+                && TphpSyntax::previousSignificantToken($stream, $stream->index())?->id !== \T_DOUBLE_COLON
+            ) {
+                $isClassKeyword = $tok->id === \T_CLASS;
+                $stream->advance();
+                $stream->skipTrivia();
+
+                if ($isClassKeyword && $stream->currentText() === '(') {
+                    $stream->skipBalanced('(', ')');
+                    $stream->skipTrivia();
+                }
+
+                $nameTok = $stream->current();
+                if (
+                    $nameTok !== null
+                    && TokenStream::isIdentifierLike($nameTok)
+                    && $nameTok->id !== \T_EXTENDS
+                    && $nameTok->id !== \T_IMPLEMENTS
+                ) {
+                    $fqcn = $namespace !== '' ? ($namespace . '\\' . $nameTok->text) : $nameTok->text;
+                    $declared[$fqcn] = true;
+                    $stream->advance();
+                }
+
+                while (! $stream->eof()) {
+                    $stream->skipTrivia();
+                    $c = $stream->current();
+                    if ($c === null) {
+                        break;
+                    }
+                    if (TokenStream::isOpenBrace($c)) {
+                        $braceDepth++;
+                        $classBodyDepths[] = $braceDepth;
+                        $stream->advance();
+
+                        break;
+                    }
+                    if ($c->text === '<') {
+                        TphpSyntax::skipAngles($stream);
+
+                        continue;
+                    }
+                    if ($c->id === \T_EXTENDS || $c->id === \T_IMPLEMENTS) {
+                        $stream->advance();
+                        while (! $stream->eof()) {
+                            $stream->skipTrivia();
+                            $pTok = $stream->current();
+                            if ($pTok === null || ! TokenStream::isNameToken($pTok)) {
+                                break;
+                            }
+                            $parents[self::resolveName($pTok->text, $namespace, $useImports)] = true;
+                            $stream->advance();
+                            if ($stream->rawPeek()?->text === '<') {
+                                TphpSyntax::skipAngles($stream);
+                            }
+                            $stream->skipTrivia();
+                            if ($stream->currentText() === ',') {
+                                $stream->advance();
+
+                                continue;
+                            }
+
+                            break;
+                        }
+
+                        continue;
+                    }
+                    $stream->advance();
+                }
+
+                continue;
+            }
+
+            if (TokenStream::isOpenBrace($tok)) {
+                $braceDepth++;
+                $stream->advance();
+
+                continue;
+            }
+
+            if (TokenStream::isCloseBrace($tok)) {
+                if ($classBodyDepths !== [] && $braceDepth === $classBodyDepths[\count($classBodyDepths) - 1]) {
+                    array_pop($classBodyDepths);
+                }
+                if ($braceDepth > 0) {
+                    $braceDepth--;
+                }
+                if ($inBracedNamespace && $braceDepth === 0) {
+                    $inBracedNamespace = false;
+                    $namespace = '';
+                    $useImports = [];
+                }
+                $stream->advance();
+
+                continue;
+            }
+
+            $stream->advance();
+        }
+
+        return [
+            'declared' => array_keys($declared),
+            'parents' => array_keys($parents),
+        ];
     }
 
     /**

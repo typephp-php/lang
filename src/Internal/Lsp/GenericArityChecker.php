@@ -4,13 +4,11 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Internal\Lsp;
 
-use Composer\Autoload\ClassLoader;
 use PhpToken;
 use ReflectionClass;
 use ReflectionFunction;
+use ReflectionNamedType;
 use TypePHP\Lang\Exception\TranspileError;
-use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
-use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
@@ -21,11 +19,18 @@ use TypePHP\Lang\Internal\Transpiler\TypeParser;
  * Conservative, 100% regex-free Tier A LSP linter warning when `<...>` type arguments are passed
  * to non-generic userland symbols or exceed/miss declared template counts.
  *
- * Bails out silently on PHP internal classes/functions, unresolved symbols, dynamic instance/variable
- * calls (`$obj->m<T>()`, `$fn<T>()`), `__callStatic`, `@method`, scoped aliases, and built-in types
- * to guarantee zero false positives.
+ * Static methods inside generic classes inherit their declaring class's template slots when they
+ * reference an unshadowed class template, whereas instance methods only accept their own method-level
+ * `<...>` / `@template` parameters. Bails out silently on PHP internal classes/functions, unresolved
+ * receivers/symbols, `__call` / `__callStatic`, `@method`, scoped aliases, and built-in types to
+ * guarantee zero false positives.
  *
- * @phpstan-type FuncSymbolMeta array{minTemplates: int, maxTemplates: int}
+ * @phpstan-type FuncSymbolMeta array{
+ *     minTemplates: int,
+ *     maxTemplates: int,
+ *     isStatic: bool,
+ *     returnClass: ?string
+ * }
  * @phpstan-type ClassSymbolMeta array{
  *     kind: 'class'|'interface'|'trait'|'enum',
  *     minTemplates: int,
@@ -34,7 +39,9 @@ use TypePHP\Lang\Internal\Transpiler\TypeParser;
  *     extendsParent: ?string,
  *     parents: list<string>,
  *     methods: array<string, FuncSymbolMeta>,
+ *     properties: array<string, string>,
  *     docMethods: array<string, true>,
+ *     hasMagicCall: bool,
  *     hasMagicCallStatic: bool
  * }
  * @phpstan-type FileSymbols array{
@@ -52,6 +59,21 @@ final class GenericArityChecker extends TphpWalker
         \T_INTERFACE => 'interface',
         \T_TRAIT => 'trait',
         \T_ENUM => 'enum',
+    ];
+
+    private const NON_TEMPLATE_REF_PREV_TOKENS = [
+        \T_OBJECT_OPERATOR => true,
+        \T_NULLSAFE_OBJECT_OPERATOR => true,
+        \T_DOUBLE_COLON => true,
+        \T_FUNCTION => true,
+        \T_CONST => true,
+        \T_CLASS => true,
+        \T_INTERFACE => true,
+        \T_TRAIT => true,
+        \T_ENUM => true,
+        \T_NAMESPACE => true,
+        \T_AS => true,
+        \T_USE => true,
     ];
 
     private const BUILTIN_TYPE_CONSTRUCTORS = [
@@ -129,17 +151,6 @@ final class GenericArityChecker extends TphpWalker
     private static array $diskSymbolsCache = [];
 
     /**
-     * @var array<string, array{
-     *     mtime: int,
-     *     psr4: array<string, list<string>>,
-     *     fallback: list<string>,
-     *     classmap: list<string>,
-     *     files: list<string>
-     * }>
-     */
-    private static array $composerCache = [];
-
-    /**
      * @var FileSymbols
      */
     private readonly array $sameFileSymbols;
@@ -180,12 +191,41 @@ final class GenericArityChecker extends TphpWalker
     private array $scopeAliases = [];
 
     /**
-     * @var list<array{classFqcn: ?string, classExtends: ?string, aliases: ScopeAliases, dummy: array<string, string>}>
+     * @var array<string, ?string>
+     */
+    private array $localVarTypes = [];
+
+    /**
+     * @var list<array{var: string, type: ?string}>
+     */
+    private array $pendingVarUpdates = [];
+
+    /**
+     * @var list<array<string, ?string>>
+     */
+    private array $varBlockStack = [];
+
+    /**
+     * @var list<array{
+     *     classFqcn: ?string,
+     *     classExtends: ?string,
+     *     aliases: ScopeAliases,
+     *     dummy: array<string, string>,
+     *     localVars: array<string, ?string>,
+     *     pendingUpdates: list<array{var: string, type: ?string}>,
+     *     varBlocks: list<array<string, ?string>>
+     * }>
      */
     private array $classStateStack = [];
 
     /**
-     * @var list<array{aliases: ScopeAliases, dummy: array<string, string>}>
+     * @var list<array{
+     *     aliases: ScopeAliases,
+     *     dummy: array<string, string>,
+     *     localVars: array<string, ?string>,
+     *     pendingUpdates: list<array{var: string, type: ?string}>,
+     *     varBlocks: list<array<string, ?string>>
+     * }>
      */
     private array $callableStateStack = [];
 
@@ -218,7 +258,7 @@ final class GenericArityChecker extends TphpWalker
     public static function reset(): void
     {
         self::$diskSymbolsCache = [];
-        self::$composerCache = [];
+        ComposerProjectIndex::reset();
     }
 
     /**
@@ -252,12 +292,18 @@ final class GenericArityChecker extends TphpWalker
         $this->functionImports = [];
         $this->scopeAliases = [];
         $this->dummyAliasNatives = [];
+        $this->localVarTypes = [];
+        $this->pendingVarUpdates = [];
+        $this->varBlockStack = [];
     }
 
     protected function onBracedNamespaceExit(): void
     {
         $this->scopeAliases = [];
         $this->dummyAliasNatives = [];
+        $this->localVarTypes = [];
+        $this->pendingVarUpdates = [];
+        $this->varBlockStack = [];
     }
 
     protected function onFileUse(): bool
@@ -274,9 +320,15 @@ final class GenericArityChecker extends TphpWalker
             'classExtends' => $this->currentClassExtends,
             'aliases' => $this->scopeAliases,
             'dummy' => $this->dummyAliasNatives,
+            'localVars' => $this->localVarTypes,
+            'pendingUpdates' => $this->pendingVarUpdates,
+            'varBlocks' => $this->varBlockStack,
         ];
         $this->currentClassFqcn = $this->namespace !== '' ? $this->namespace . '\\' . $name : $name;
         $this->currentClassExtends = null;
+        $this->localVarTypes = [];
+        $this->pendingVarUpdates = [];
+        $this->varBlockStack = [];
     }
 
     protected function onClassLikeParent(bool $isExtends, string $rawParentName): void
@@ -303,6 +355,9 @@ final class GenericArityChecker extends TphpWalker
             $this->currentClassExtends = $saved['classExtends'];
             $this->scopeAliases = $saved['aliases'];
             $this->dummyAliasNatives = $saved['dummy'];
+            $this->localVarTypes = $saved['localVars'];
+            $this->pendingVarUpdates = $saved['pendingUpdates'];
+            $this->varBlockStack = $saved['varBlocks'];
         }
     }
 
@@ -313,9 +368,15 @@ final class GenericArityChecker extends TphpWalker
             'classExtends' => $this->currentClassExtends,
             'aliases' => $this->scopeAliases,
             'dummy' => $this->dummyAliasNatives,
+            'localVars' => $this->localVarTypes,
+            'pendingUpdates' => $this->pendingVarUpdates,
+            'varBlocks' => $this->varBlockStack,
         ];
         $this->currentClassFqcn = null;
         $this->currentClassExtends = null;
+        $this->localVarTypes = [];
+        $this->pendingVarUpdates = [];
+        $this->varBlockStack = [];
     }
 
     protected function onBeforeAnonymousClassBody(): void
@@ -333,7 +394,30 @@ final class GenericArityChecker extends TphpWalker
         $this->callableStateStack[] = [
             'aliases' => $this->scopeAliases,
             'dummy' => $this->dummyAliasNatives,
+            'localVars' => $this->localVarTypes,
+            'pendingUpdates' => $this->pendingVarUpdates,
+            'varBlocks' => $this->varBlockStack,
         ];
+        $this->pendingVarUpdates = [];
+        $this->varBlockStack = [];
+
+        if ($this->callableKind !== 'arrow') {
+            $this->localVarTypes = [];
+        }
+    }
+
+    protected function onCallableUseCapture(array $byValueVars): void
+    {
+        if ($this->callableStateStack === []) {
+            return;
+        }
+
+        $outerVars = $this->callableStateStack[\count($this->callableStateStack) - 1]['localVars'];
+        foreach ($byValueVars as $varName) {
+            if (! \array_key_exists($varName, $this->localVarTypes) && isset($outerVars[$varName])) {
+                $this->localVarTypes[$varName] = $outerVars[$varName];
+            }
+        }
     }
 
     protected function onBeforeCallableSignature(): void
@@ -349,7 +433,96 @@ final class GenericArityChecker extends TphpWalker
         if ($saved !== null) {
             $this->scopeAliases = $saved['aliases'];
             $this->dummyAliasNatives = $saved['dummy'];
+            $this->localVarTypes = $saved['localVars'];
+            $this->pendingVarUpdates = $saved['pendingUpdates'];
+            $this->varBlockStack = $saved['varBlocks'];
         }
+    }
+
+    protected function onEnterNestedBlock(): void
+    {
+        $this->flushPendingVarUpdates();
+        $this->varBlockStack[] = $this->localVarTypes;
+    }
+
+    protected function onExitNestedBlock(): void
+    {
+        $this->flushPendingVarUpdates();
+        $before = array_pop($this->varBlockStack);
+        if ($before === null) {
+            return;
+        }
+
+        /** @var array<string, ?string> $merged */
+        $merged = [];
+        foreach ($before as $var => $beforeType) {
+            if (\array_key_exists($var, $this->localVarTypes) && $this->localVarTypes[$var] === $beforeType) {
+                $merged[$var] = $beforeType;
+            } else {
+                $merged[$var] = null;
+            }
+        }
+        foreach ($this->localVarTypes as $var => $_) {
+            if (! \array_key_exists($var, $merged)) {
+                $merged[$var] = null;
+            }
+        }
+
+        $this->localVarTypes = $merged;
+    }
+
+    protected function onStatementEnd(): void
+    {
+        $this->flushPendingVarUpdates();
+    }
+
+    protected function onParameterDeclared(string $varName, ?TypeExpression $type): void
+    {
+        $this->localVarTypes[$varName] = $type !== null
+            ? $this->resolveSingleClassInCurrentScope($type->phpDocType)
+            : null;
+    }
+
+    protected function onTypedLocalDeclared(array $varNames, TypeExpression $type, bool $hasInitializer): void
+    {
+        $resolved = $this->inBracelessControl
+            ? null
+            : $this->resolveSingleClassInCurrentScope($type->phpDocType);
+
+        if ($hasInitializer) {
+            foreach ($varNames as $varName) {
+                $this->pendingVarUpdates[] = ['var' => $varName, 'type' => $resolved];
+            }
+
+            return;
+        }
+
+        foreach ($varNames as $varName) {
+            $this->localVarTypes[$varName] = $resolved;
+        }
+    }
+
+    protected function onVariableAssigned(string $varName, int $rhsStartIdx, bool $isConditional): void
+    {
+        $resolved = $isConditional ? null : $this->resolveRhsClassFqcn($rhsStartIdx);
+        $this->pendingVarUpdates[] = ['var' => $varName, 'type' => $resolved];
+    }
+
+    protected function onVariableInvalidated(string $varName): void
+    {
+        $this->localVarTypes[$varName] = null;
+    }
+
+    private function flushPendingVarUpdates(): void
+    {
+        if ($this->pendingVarUpdates === []) {
+            return;
+        }
+
+        foreach ($this->pendingVarUpdates as $update) {
+            $this->localVarTypes[$update['var']] = $update['type'];
+        }
+        $this->pendingVarUpdates = [];
     }
 
     protected function onTemplateEntriesCommitted(string $ownerKind, array $entries): void
@@ -410,6 +583,8 @@ final class GenericArityChecker extends TphpWalker
             $this->checkClasslikeArity($rawTarget, $argCount, $genStart, $genEnd);
         } elseif ($context === 'static_call' && $rawTarget !== null && $memberName !== null) {
             $this->checkStaticMethodArity($rawTarget, $memberName, $argCount, $genStart, $genEnd);
+        } elseif ($context === 'member_call' && $memberName !== null && $this->lastMemberOpIdx >= 0) {
+            $this->checkInstanceMethodArity($this->lastMemberOpIdx, $memberName, $argCount, $genStart, $genEnd);
         } elseif ($context === 'direct_call' && $rawTarget !== null) {
             $this->checkFunctionArity($rawTarget, $argCount, $genStart, $genEnd);
         }
@@ -696,7 +871,7 @@ final class GenericArityChecker extends TphpWalker
             return;
         }
 
-        $methodMeta = $this->resolveStaticMethodMeta($fqcn, $methodName);
+        $methodMeta = $this->resolveMethodMeta($fqcn, $methodName, isStaticCall: true);
         if ($methodMeta === null) {
             return;
         }
@@ -704,6 +879,35 @@ final class GenericArityChecker extends TphpWalker
         $this->emitArityDiagnostic(
             'Method',
             $rawClassName . '::' . $methodName . '()',
+            $methodMeta['minTemplates'],
+            $methodMeta['maxTemplates'],
+            $argCount,
+            $genStartOffset,
+            $genEndOffset,
+            checkMin: false,
+        );
+    }
+
+    private function checkInstanceMethodArity(
+        int $opIdx,
+        string $methodName,
+        int $argCount,
+        int $genStartOffset,
+        int $genEndOffset,
+    ): void {
+        $receiverFqcn = $this->resolveReceiverClassBefore($opIdx);
+        if ($receiverFqcn === null) {
+            return;
+        }
+
+        $methodMeta = $this->resolveMethodMeta($receiverFqcn, $methodName, isStaticCall: false);
+        if ($methodMeta === null) {
+            return;
+        }
+
+        $this->emitArityDiagnostic(
+            'Method',
+            TphpSyntax::shortName($receiverFqcn) . '::' . $methodName . '()',
             $methodMeta['minTemplates'],
             $methodMeta['maxTemplates'],
             $argCount,
@@ -834,7 +1038,9 @@ final class GenericArityChecker extends TphpWalker
                     'extendsParent' => null,
                     'parents' => [],
                     'methods' => [],
+                    'properties' => [],
                     'docMethods' => [],
+                    'hasMagicCall' => false,
                     'hasMagicCallStatic' => false,
                 ];
             }
@@ -868,7 +1074,7 @@ final class GenericArityChecker extends TphpWalker
     /**
      * @return FuncSymbolMeta|null
      */
-    private function resolveStaticMethodMeta(string $fqcn, string $methodName): ?array
+    private function resolveMethodMeta(string $fqcn, string $methodName, bool $isStaticCall): ?array
     {
         $methodLower = strtolower($methodName);
         /** @var array<string, true> $visited */
@@ -892,7 +1098,8 @@ final class GenericArityChecker extends TphpWalker
                 continue;
             }
 
-            if ($meta['hasMagicCallStatic'] || isset($meta['docMethods'][$methodLower])) {
+            $hasMagic = $isStaticCall ? $meta['hasMagicCallStatic'] : $meta['hasMagicCall'];
+            if ($hasMagic || isset($meta['docMethods'][$methodLower])) {
                 return null;
             }
 
@@ -909,20 +1116,446 @@ final class GenericArityChecker extends TphpWalker
             return null;
         }
 
-        $bestMin = 0;
-        $bestMax = 0;
+        $best = $foundDeclarations[0];
         foreach ($foundDeclarations as $decl) {
-            if ($decl['maxTemplates'] > $bestMax) {
-                $bestMax = $decl['maxTemplates'];
-                $bestMin = $decl['minTemplates'];
+            if ($decl['maxTemplates'] > $best['maxTemplates']) {
+                $best = $decl;
             }
         }
 
-        if ($bestMax > 0) {
-            return ['minTemplates' => $bestMin, 'maxTemplates' => $bestMax];
+        return $best;
+    }
+
+    private function resolveMethodReturnClass(string $receiverFqcn, string $methodName): ?string
+    {
+        $methodLower = strtolower($methodName);
+        /** @var array<string, true> $visited */
+        $visited = [];
+        $queue = [ltrim($receiverFqcn, '\\')];
+        $qIdx = 0;
+
+        while (isset($queue[$qIdx])) {
+            $curFqcn = $queue[$qIdx++];
+            $lower = strtolower($curFqcn);
+            if ($curFqcn === '' || isset($visited[$lower])) {
+                continue;
+            }
+            $visited[$lower] = true;
+
+            $meta = $this->resolveClassMeta($curFqcn);
+            if ($meta === null || $meta['isInternal']) {
+                continue;
+            }
+
+            if (isset($meta['methods'][$methodLower]) && $meta['methods'][$methodLower]['returnClass'] !== null) {
+                $ret = $meta['methods'][$methodLower]['returnClass'];
+
+                return $ret === '$self' ? ltrim($receiverFqcn, '\\') : $ret;
+            }
+
+            foreach ($meta['parents'] as $parent) {
+                $queue[] = $parent;
+            }
         }
 
-        return ['minTemplates' => 0, 'maxTemplates' => 0];
+        return null;
+    }
+
+    private function resolvePropertyClass(string $receiverFqcn, string $propName): ?string
+    {
+        /** @var array<string, true> $visited */
+        $visited = [];
+        $queue = [ltrim($receiverFqcn, '\\')];
+        $qIdx = 0;
+
+        while (isset($queue[$qIdx])) {
+            $curFqcn = $queue[$qIdx++];
+            $lower = strtolower($curFqcn);
+            if ($curFqcn === '' || isset($visited[$lower])) {
+                continue;
+            }
+            $visited[$lower] = true;
+
+            $meta = $this->resolveClassMeta($curFqcn);
+            if ($meta === null || $meta['isInternal']) {
+                continue;
+            }
+
+            if (isset($meta['properties'][$propName])) {
+                $prop = $meta['properties'][$propName];
+
+                return $prop === '$self' ? ltrim($receiverFqcn, '\\') : $prop;
+            }
+
+            foreach ($meta['parents'] as $parent) {
+                $queue[] = $parent;
+            }
+        }
+
+        return null;
+    }
+
+    private function resolveFunctionReturnClass(string $rawName): ?string
+    {
+        $meta = $this->resolveFunctionMeta($rawName);
+        if ($meta === null || $meta['returnClass'] === null || $meta['returnClass'] === '$self') {
+            return null;
+        }
+
+        return $meta['returnClass'];
+    }
+
+    private function resolveRhsClassFqcn(int $rhsStartIdx): ?string
+    {
+        $count = $this->stream->count();
+        $paren = 0;
+        $bracket = 0;
+        $brace = 0;
+        $endIdx = $rhsStartIdx;
+
+        for ($i = $rhsStartIdx; $i < $count; $i++) {
+            $t = $this->stream->tokenAt($i);
+            if ($t === null) {
+                break;
+            }
+            if ($paren === 0 && $bracket === 0 && $brace === 0) {
+                if ($t->text === ';' || $t->text === ',' || $t->text === ')' || $t->text === ']' || TokenStream::isCloseBrace($t)) {
+                    break;
+                }
+            }
+            if ($t->text === '(') {
+                $paren++;
+            } elseif ($t->text === ')' && $paren > 0) {
+                $paren--;
+            } elseif ($t->text === '[') {
+                $bracket++;
+            } elseif ($t->text === ']' && $bracket > 0) {
+                $bracket--;
+            } elseif (TokenStream::isOpenBrace($t)) {
+                $brace++;
+            } elseif (TokenStream::isCloseBrace($t) && $brace > 0) {
+                $brace--;
+            }
+            $endIdx = $i + 1;
+        }
+
+        return $this->resolveExpressionSpanClass($rhsStartIdx, $endIdx);
+    }
+
+    private function resolveExpressionSpanClass(int $startIdx, int $endExclusiveIdx, int $depth = 0): ?string
+    {
+        if ($depth > 16) {
+            return null;
+        }
+
+        while ($startIdx < $endExclusiveIdx) {
+            $t = $this->stream->tokenAt($startIdx);
+            if ($t === null || ! TokenStream::isTrivia($t)) {
+                break;
+            }
+            $startIdx++;
+        }
+
+        while ($endExclusiveIdx > $startIdx) {
+            $t = $this->stream->tokenAt($endExclusiveIdx - 1);
+            if ($t === null || ! TokenStream::isTrivia($t)) {
+                break;
+            }
+            $endExclusiveIdx--;
+        }
+
+        if ($startIdx >= $endExclusiveIdx) {
+            return null;
+        }
+
+        $prevNonTrivia = null;
+        for ($i = $startIdx; $i < $endExclusiveIdx; $i++) {
+            $tok = $this->stream->tokenAt($i);
+            if ($tok === null || TokenStream::isTrivia($tok)) {
+                continue;
+            }
+
+            if ($tok->text === '(') {
+                $pDepth = 1;
+                $j = $i + 1;
+                while ($j < $endExclusiveIdx && $pDepth > 0) {
+                    $inner = $this->stream->tokenAt($j);
+                    if ($inner !== null) {
+                        if ($inner->text === '(') {
+                            $pDepth++;
+                        } elseif ($inner->text === ')') {
+                            $pDepth--;
+                        }
+                    }
+                    $j++;
+                }
+                if ($pDepth !== 0) {
+                    return null;
+                }
+                $prevNonTrivia = $this->stream->tokenAt($j - 1);
+                $i = $j - 1;
+
+                continue;
+            }
+
+            if ($tok->text === '<') {
+                $aDepth = 1;
+                $j = $i + 1;
+                while ($j < $endExclusiveIdx && $aDepth > 0) {
+                    $inner = $this->stream->tokenAt($j);
+                    if ($inner !== null) {
+                        if ($inner->id === \T_BOOLEAN_AND || $inner->id === \T_BOOLEAN_OR || ($inner->id === \T_VARIABLE && $inner->text !== '$this')) {
+                            return null;
+                        }
+                        if ($inner->text === '<') {
+                            $aDepth++;
+                        } elseif ($inner->id === \T_SR) {
+                            $aDepth -= 2;
+                        } elseif ($inner->text === '>') {
+                            $aDepth--;
+                        }
+                    }
+                    $j++;
+                }
+                if ($aDepth !== 0) {
+                    return null;
+                }
+                $prevNonTrivia = $this->stream->tokenAt($j - 1);
+                $i = $j - 1;
+
+                continue;
+            }
+
+            $isLeadingNewOrClone = $i === $startIdx && ($tok->id === \T_NEW || $tok->id === \T_CLONE);
+            $isMemberOp = $tok->id === \T_OBJECT_OPERATOR
+                || $tok->id === \T_NULLSAFE_OBJECT_OPERATOR
+                || $tok->id === \T_DOUBLE_COLON;
+            $afterMemberOp = $prevNonTrivia !== null && (
+                $prevNonTrivia->id === \T_OBJECT_OPERATOR
+                || $prevNonTrivia->id === \T_NULLSAFE_OBJECT_OPERATOR
+                || $prevNonTrivia->id === \T_DOUBLE_COLON
+            );
+            $isAllowedVar = $tok->id === \T_VARIABLE && ($i === $startIdx || $prevNonTrivia?->id === \T_CLONE);
+            $isAllowedIdent = TokenStream::isNameToken($tok)
+                || $tok->id === \T_STATIC
+                || ($afterMemberOp && TokenStream::isIdentifierLike($tok));
+
+            if (! $isLeadingNewOrClone && ! $isMemberOp && ! $isAllowedVar && ! $isAllowedIdent) {
+                return null;
+            }
+
+            $prevNonTrivia = $tok;
+        }
+
+        return $this->resolveReceiverClassBefore($endExclusiveIdx, $depth + 1);
+    }
+
+    private function resolveReceiverClassBefore(int $opIdx, int $depth = 0): ?string
+    {
+        if ($depth > 16) {
+            return null;
+        }
+
+        $prevIdx = TphpSyntax::previousSignificantIndex($this->stream, $opIdx);
+        if ($prevIdx === null) {
+            return null;
+        }
+
+        $prevTok = $this->stream->tokenAt($prevIdx);
+        if ($prevTok === null) {
+            return null;
+        }
+
+        if ($prevTok->id === \T_VARIABLE) {
+            $beforeVar = TphpSyntax::previousSignificantToken($this->stream, $prevIdx);
+            if (
+                $beforeVar !== null
+                && (
+                    $beforeVar->id === \T_OBJECT_OPERATOR
+                    || $beforeVar->id === \T_NULLSAFE_OBJECT_OPERATOR
+                    || $beforeVar->id === \T_DOUBLE_COLON
+                )
+            ) {
+                return null;
+            }
+
+            if ($prevTok->text === '$this') {
+                return $this->currentClassFqcn;
+            }
+
+            return $this->localVarTypes[$prevTok->text] ?? null;
+        }
+
+        if ($prevTok->text === ')') {
+            $openParenIdx = $this->findMatchingOpenParenBackwards($prevIdx);
+            if ($openParenIdx === null) {
+                return null;
+            }
+
+            $beforeOpenIdx = TphpSyntax::previousSignificantIndex($this->stream, $openParenIdx);
+            $beforeOpenTok = $beforeOpenIdx !== null ? $this->stream->tokenAt($beforeOpenIdx) : null;
+
+            $targetIdx = null;
+            if ($beforeOpenIdx !== null && $beforeOpenTok !== null && ($beforeOpenTok->text === '>' || $beforeOpenTok->id === \T_SR)) {
+                $openAngleIdx = $this->skipAnglesBackwards($beforeOpenIdx);
+                if ($openAngleIdx !== null) {
+                    $candIdx = TphpSyntax::previousSignificantIndex($this->stream, $openAngleIdx);
+                    $candTok = $candIdx !== null ? $this->stream->tokenAt($candIdx) : null;
+                    if ($candIdx !== null && $candTok !== null && (TokenStream::isNameToken($candTok) || TokenStream::isIdentifierLike($candTok))) {
+                        $targetIdx = $candIdx;
+                    }
+                }
+            } elseif ($beforeOpenIdx !== null && $beforeOpenTok !== null) {
+                $beforeTargetTok = TphpSyntax::previousSignificantToken($this->stream, $beforeOpenIdx);
+                $isMemberName = $beforeTargetTok !== null && (
+                    $beforeTargetTok->id === \T_OBJECT_OPERATOR
+                    || $beforeTargetTok->id === \T_NULLSAFE_OBJECT_OPERATOR
+                    || $beforeTargetTok->id === \T_DOUBLE_COLON
+                );
+                if (TokenStream::isNameToken($beforeOpenTok) || ($isMemberName && TokenStream::isIdentifierLike($beforeOpenTok))) {
+                    $targetIdx = $beforeOpenIdx;
+                }
+            }
+
+            if ($targetIdx === null) {
+                return $this->resolveExpressionSpanClass($openParenIdx + 1, $prevIdx, $depth + 1);
+            }
+
+            $targetTok = $this->stream->tokenAt($targetIdx);
+            if ($targetTok === null) {
+                return null;
+            }
+
+            $beforeTargetIdx = TphpSyntax::previousSignificantIndex($this->stream, $targetIdx);
+            $beforeTargetTok = $beforeTargetIdx !== null ? $this->stream->tokenAt($beforeTargetIdx) : null;
+
+            if ($beforeTargetTok?->id === \T_NEW) {
+                return TokenStream::isNameToken($targetTok) ? $this->resolveClassName($targetTok->text) : null;
+            }
+
+            if ($beforeTargetIdx !== null && $beforeTargetTok?->id === \T_DOUBLE_COLON) {
+                $clsIdx = TphpSyntax::previousSignificantIndex($this->stream, $beforeTargetIdx);
+                $clsTok = $clsIdx !== null ? $this->stream->tokenAt($clsIdx) : null;
+                if ($clsTok !== null && TokenStream::isNameToken($clsTok)) {
+                    $clsFqcn = $this->resolveClassName($clsTok->text);
+
+                    return $clsFqcn !== null ? $this->resolveMethodReturnClass($clsFqcn, $targetTok->text) : null;
+                }
+
+                return null;
+            }
+
+            if (
+                $beforeTargetIdx !== null
+                && ($beforeTargetTok?->id === \T_OBJECT_OPERATOR || $beforeTargetTok?->id === \T_NULLSAFE_OBJECT_OPERATOR)
+            ) {
+                $recvFqcn = $this->resolveReceiverClassBefore($beforeTargetIdx, $depth + 1);
+
+                return $recvFqcn !== null ? $this->resolveMethodReturnClass($recvFqcn, $targetTok->text) : null;
+            }
+
+            if (TokenStream::isNameToken($targetTok)) {
+                return $this->resolveFunctionReturnClass($targetTok->text);
+            }
+
+            return null;
+        }
+
+        if ($prevTok->text === '>' || $prevTok->id === \T_SR) {
+            $openAngleIdx = $this->skipAnglesBackwards($prevIdx);
+            if ($openAngleIdx === null) {
+                return null;
+            }
+            $clsIdx = TphpSyntax::previousSignificantIndex($this->stream, $openAngleIdx);
+            $clsTok = $clsIdx !== null ? $this->stream->tokenAt($clsIdx) : null;
+            $beforeCls = $clsIdx !== null ? TphpSyntax::previousSignificantToken($this->stream, $clsIdx) : null;
+
+            if ($beforeCls?->id === \T_NEW && $clsTok !== null && TokenStream::isNameToken($clsTok)) {
+                return $this->resolveClassName($clsTok->text);
+            }
+
+            return null;
+        }
+
+        if (TokenStream::isNameToken($prevTok) || TokenStream::isIdentifierLike($prevTok)) {
+            $beforeIdx = TphpSyntax::previousSignificantIndex($this->stream, $prevIdx);
+            $beforeTok = $beforeIdx !== null ? $this->stream->tokenAt($beforeIdx) : null;
+
+            if ($beforeTok?->id === \T_NEW && TokenStream::isNameToken($prevTok)) {
+                return $this->resolveClassName($prevTok->text);
+            }
+
+            if ($beforeIdx !== null && ($beforeTok?->id === \T_OBJECT_OPERATOR || $beforeTok?->id === \T_NULLSAFE_OBJECT_OPERATOR)) {
+                $recvFqcn = $this->resolveReceiverClassBefore($beforeIdx, $depth + 1);
+
+                return $recvFqcn !== null ? $this->resolvePropertyClass($recvFqcn, $prevTok->text) : null;
+            }
+
+            if ($beforeIdx !== null && $beforeTok?->id === \T_DOUBLE_COLON) {
+                $clsIdx = TphpSyntax::previousSignificantIndex($this->stream, $beforeIdx);
+                $clsTok = $clsIdx !== null ? $this->stream->tokenAt($clsIdx) : null;
+                if ($clsTok !== null && TokenStream::isNameToken($clsTok)) {
+                    $clsFqcn = $this->resolveClassName($clsTok->text);
+                    if ($clsFqcn !== null) {
+                        $meta = $this->resolveClassMeta($clsFqcn);
+                        if ($meta !== null && $meta['kind'] === 'enum') {
+                            return $clsFqcn;
+                        }
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function findMatchingOpenParenBackwards(int $closeParenIdx): ?int
+    {
+        $depth = 1;
+        for ($i = $closeParenIdx - 1; $i >= 0; $i--) {
+            $t = $this->stream->tokenAt($i);
+            if ($t === null) {
+                return null;
+            }
+            if ($t->text === ')') {
+                $depth++;
+            } elseif ($t->text === '(') {
+                $depth--;
+                if ($depth === 0) {
+                    return $i;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function skipAnglesBackwards(int $closeAngleIdx): ?int
+    {
+        $closeTok = $this->stream->tokenAt($closeAngleIdx);
+        if ($closeTok === null) {
+            return null;
+        }
+
+        $depth = $closeTok->id === \T_SR ? 2 : 1;
+        for ($i = $closeAngleIdx - 1; $i >= 0; $i--) {
+            $t = $this->stream->tokenAt($i);
+            if ($t === null) {
+                return null;
+            }
+            if ($t->id === \T_SR) {
+                $depth += 2;
+            } elseif ($t->text === '>') {
+                $depth++;
+            } elseif ($t->text === '<') {
+                $depth--;
+                if ($depth === 0) {
+                    return $i;
+                }
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -975,8 +1608,14 @@ final class GenericArityChecker extends TphpWalker
 
                 $doc = $rf->getDocComment();
                 $tpls = \is_string($doc) ? self::extractDocblockTemplates($doc) : [];
+                $counts = self::countTemplatesMap($tpls);
 
-                return self::countTemplatesMap($tpls);
+                return [
+                    'minTemplates' => $counts['minTemplates'],
+                    'maxTemplates' => $counts['maxTemplates'],
+                    'isStatic' => false,
+                    'returnClass' => self::reflectionTypeToClass($rf->getReturnType(), null, null),
+                ];
             }
 
             $projectFn = $this->findFunctionInProjectFiles($lowerCand);
@@ -990,62 +1629,17 @@ final class GenericArityChecker extends TphpWalker
 
     private function findClassFile(string $fqcn): ?string
     {
+        $located = ComposerProjectIndex::locateClassFile($fqcn, $this->normalizedProjectRoot);
+        if ($located !== null) {
+            return $located;
+        }
+
         if ($this->normalizedProjectRoot !== null) {
-            $composer = self::getProjectComposerInfo($this->normalizedProjectRoot);
-            $relative = str_replace('\\', '/', $fqcn);
-
-            foreach ($composer['psr4'] as $prefix => $dirs) {
-                if (! str_starts_with($fqcn, $prefix)) {
-                    continue;
-                }
-                $relSub = str_replace('\\', '/', substr($fqcn, \strlen($prefix)));
-                foreach ($dirs as $dir) {
-                    $base = $dir . '/' . $relSub;
-                    if (is_file($base . '.tphp')) {
-                        return $base . '.tphp';
-                    }
-                    if (is_file($base . '.php')) {
-                        return $base . '.php';
-                    }
-                }
-            }
-
-            foreach ($composer['fallback'] as $dir) {
-                $base = $dir . '/' . $relative;
-                if (is_file($base . '.tphp')) {
-                    return $base . '.tphp';
-                }
-                if (is_file($base . '.php')) {
-                    return $base . '.php';
-                }
-            }
-
             $lowerFqcn = strtolower($fqcn);
-            foreach ($composer['classmap'] as $scanTarget) {
-                $tphpMap = ClassMapScanner::scanPath($scanTarget);
-                if (isset($tphpMap[$lowerFqcn])) {
-                    return $tphpMap[$lowerFqcn];
-                }
-            }
-
-            foreach ($composer['files'] as $autoloadFile) {
+            foreach (ComposerProjectIndex::listAutoloadFiles($this->normalizedProjectRoot) as $autoloadFile) {
                 $symbols = $this->loadFileSymbols($autoloadFile);
                 if (isset($symbols['classes'][$lowerFqcn])) {
                     return $autoloadFile;
-                }
-            }
-        }
-
-        $tphpFile = TphpAutoloader::findFile($fqcn);
-        if ($tphpFile !== null && is_file($tphpFile)) {
-            return $tphpFile;
-        }
-
-        foreach (spl_autoload_functions() as $autoloader) {
-            if (\is_array($autoloader) && $autoloader[0] instanceof ClassLoader) {
-                $phpFile = $autoloader[0]->findFile($fqcn);
-                if (\is_string($phpFile) && $phpFile !== '' && is_file($phpFile)) {
-                    return $phpFile;
                 }
             }
         }
@@ -1062,8 +1656,7 @@ final class GenericArityChecker extends TphpWalker
             return null;
         }
 
-        $composer = self::getProjectComposerInfo($this->normalizedProjectRoot);
-        foreach ($composer['files'] as $file) {
+        foreach (ComposerProjectIndex::listAutoloadFiles($this->normalizedProjectRoot) as $file) {
             $symbols = $this->loadFileSymbols($file);
             if (isset($symbols['functions'][$lowerFqcn])) {
                 return $symbols['functions'][$lowerFqcn];
@@ -1116,126 +1709,6 @@ final class GenericArityChecker extends TphpWalker
         self::$diskSymbolsCache[$norm] = ['mtime' => $mtimeInt, 'symbols' => $symbols];
 
         return $symbols;
-    }
-
-    /**
-     * @return array{
-     *     mtime: int,
-     *     psr4: array<string, list<string>>,
-     *     fallback: list<string>,
-     *     classmap: list<string>,
-     *     files: list<string>
-     * }
-     */
-    private static function getProjectComposerInfo(string $projectRoot): array
-    {
-        $composerFile = $projectRoot . '/composer.json';
-        clearstatcache(true, $composerFile);
-        $mtime = is_file($composerFile) ? (@filemtime($composerFile) ?: 0) : -1;
-
-        if (isset(self::$composerCache[$projectRoot]) && self::$composerCache[$projectRoot]['mtime'] === $mtime) {
-            return self::$composerCache[$projectRoot];
-        }
-
-        /** @var array<string, list<string>> $psr4 */
-        $psr4 = [];
-        /** @var list<string> $fallback */
-        $fallback = [];
-        /** @var list<string> $classmap */
-        $classmap = [];
-        /** @var list<string> $files */
-        $files = [];
-
-        if (is_file($composerFile)) {
-            $raw = @file_get_contents($composerFile);
-            $decoded = \is_string($raw) ? json_decode($raw, true) : null;
-            if (\is_array($decoded)) {
-                foreach (['autoload', 'autoload-dev'] as $section) {
-                    $sectionData = $decoded[$section] ?? null;
-                    if (! \is_array($sectionData)) {
-                        continue;
-                    }
-
-                    $rawPsr4 = $sectionData['psr-4'] ?? null;
-                    if (\is_array($rawPsr4)) {
-                        foreach ($rawPsr4 as $prefix => $paths) {
-                            if (! \is_string($prefix)) {
-                                continue;
-                            }
-                            $pathList = \is_array($paths) ? $paths : [$paths];
-                            foreach ($pathList as $p) {
-                                if (! \is_string($p) || trim($p) === '') {
-                                    continue;
-                                }
-                                $absDir = self::resolveProjectRelativePath($projectRoot, $p);
-                                $trimmedPrefix = trim($prefix, '\\');
-                                if ($trimmedPrefix === '') {
-                                    if (! \in_array($absDir, $fallback, true)) {
-                                        $fallback[] = $absDir;
-                                    }
-                                } else {
-                                    $normPrefix = $trimmedPrefix . '\\';
-                                    $existing = $psr4[$normPrefix] ?? [];
-                                    if (! \in_array($absDir, $existing, true)) {
-                                        $existing[] = $absDir;
-                                        $psr4[$normPrefix] = $existing;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    $rawClassmap = $sectionData['classmap'] ?? null;
-                    if (\is_array($rawClassmap)) {
-                        foreach ($rawClassmap as $entry) {
-                            if (\is_string($entry) && trim($entry) !== '') {
-                                $abs = self::resolveProjectRelativePath($projectRoot, $entry);
-                                if (! \in_array($abs, $classmap, true)) {
-                                    $classmap[] = $abs;
-                                }
-                            }
-                        }
-                    }
-
-                    $rawFiles = $sectionData['files'] ?? null;
-                    if (\is_array($rawFiles)) {
-                        foreach ($rawFiles as $entry) {
-                            if (\is_string($entry) && trim($entry) !== '') {
-                                $abs = self::resolveProjectRelativePath($projectRoot, $entry);
-                                if (is_file($abs) && ! \in_array($abs, $files, true)) {
-                                    $files[] = $abs;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        uksort($psr4, static fn (string $a, string $b): int => \strlen($b) <=> \strlen($a));
-
-        return self::$composerCache[$projectRoot] = [
-            'mtime' => $mtime,
-            'psr4' => $psr4,
-            'fallback' => $fallback,
-            'classmap' => $classmap,
-            'files' => $files,
-        ];
-    }
-
-    private static function resolveProjectRelativePath(string $projectRoot, string $entry): string
-    {
-        $normEntry = rtrim(str_replace('\\', '/', trim($entry)), '/');
-        $isAbs = str_starts_with($normEntry, '/')
-            || (\strlen($normEntry) >= 3 && ctype_alpha($normEntry[0]) && $normEntry[1] === ':' && $normEntry[2] === '/');
-
-        if ($isAbs) {
-            return $normEntry;
-        }
-
-        $rel = ltrim($normEntry, '/');
-
-        return $rel === '' ? $projectRoot : ($projectRoot . '/' . $rel);
     }
 
     /**
@@ -1372,15 +1845,23 @@ final class GenericArityChecker extends TphpWalker
 
                     /** @var array<string, FuncSymbolMeta> $methods */
                     $methods = [];
+                    /** @var array<string, string> $properties */
+                    $properties = [];
+                    $hasMagicCall = false;
                     $hasMagicCallStatic = false;
                     $openBrace = $stream->current();
                     if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
                         self::scanClassBodyMembers(
                             $stream,
+                            $tplMap,
+                            $fqcn,
+                            $extendsParent,
                             $namespace,
                             $classImports,
                             $parents,
                             $methods,
+                            $properties,
+                            $hasMagicCall,
                             $hasMagicCallStatic,
                         );
                     }
@@ -1393,7 +1874,9 @@ final class GenericArityChecker extends TphpWalker
                         'extendsParent' => $extendsParent,
                         'parents' => $parents,
                         'methods' => $methods,
+                        'properties' => $properties,
                         'docMethods' => $docMethods,
+                        'hasMagicCall' => $hasMagicCall,
                         'hasMagicCallStatic' => $hasMagicCallStatic,
                     ];
 
@@ -1423,9 +1906,25 @@ final class GenericArityChecker extends TphpWalker
                             if ($stream->rawPeek()?->text === '<') {
                                 self::mergeTphpTemplatesFromStream($stream, $tplMap);
                             }
-                            $functions[strtolower($fnFqcn)] = self::countTemplatesMap($tplMap);
-
-                            self::skipCallableRest($stream);
+                            $counts = self::countTemplatesMap($tplMap);
+                            $dummyProps = [];
+                            $returnClass = self::consumeSignatureAndBodyExtractingReturnClass(
+                                $stream,
+                                $doc,
+                                array_fill_keys(array_keys($tplMap), true),
+                                null,
+                                null,
+                                $namespace,
+                                $classImports,
+                                false,
+                                $dummyProps,
+                            );
+                            $functions[strtolower($fnFqcn)] = [
+                                'minTemplates' => $counts['minTemplates'],
+                                'maxTemplates' => $counts['maxTemplates'],
+                                'isStatic' => false,
+                                'returnClass' => $returnClass,
+                            ];
 
                             continue;
                         }
@@ -1448,16 +1947,23 @@ final class GenericArityChecker extends TphpWalker
     }
 
     /**
+     * @param array<string, bool> $classTplMap
      * @param array<string, string> $classImports
      * @param list<string> $parents
      * @param array<string, FuncSymbolMeta> $methods
+     * @param array<string, string> $properties
      */
     private static function scanClassBodyMembers(
         TokenStream $stream,
+        array $classTplMap,
+        string $declaringFqcn,
+        ?string $extendsParent,
         string $namespace,
         array $classImports,
         array &$parents,
         array &$methods,
+        array &$properties,
+        bool &$hasMagicCall,
         bool &$hasMagicCallStatic,
     ): void {
         $stream->advance();
@@ -1523,10 +2029,14 @@ final class GenericArityChecker extends TphpWalker
 
             if ($depth === 1 && TphpSyntax::isModifierToken($tok) && $stream->rawPeek(1)?->text !== '-') {
                 $memberIdx = $stream->index();
+                $isStatic = false;
                 while (true) {
                     $mTok = $stream->current();
                     if ($mTok === null || ! TphpSyntax::isModifierToken($mTok) || $stream->rawPeek(1)?->text === '-') {
                         break;
+                    }
+                    if ($mTok->id === \T_STATIC) {
+                        $isStatic = true;
                     }
                     $stream->advance();
                     $stream->skipTrivia();
@@ -1542,7 +2052,35 @@ final class GenericArityChecker extends TphpWalker
                 }
 
                 if ($afterMods->id === \T_FUNCTION) {
-                    self::parseClassMethodMeta($stream, $memberIdx, $methods, $hasMagicCallStatic);
+                    self::parseClassMethodMeta(
+                        $stream,
+                        $memberIdx,
+                        $isStatic,
+                        $classTplMap,
+                        $declaringFqcn,
+                        $extendsParent,
+                        $namespace,
+                        $classImports,
+                        $methods,
+                        $properties,
+                        $hasMagicCall,
+                        $hasMagicCallStatic,
+                    );
+
+                    continue;
+                }
+
+                if ($afterMods->id !== \T_CONST) {
+                    self::parsePropertyMetaIntoMap(
+                        $stream,
+                        $memberIdx,
+                        $classTplMap,
+                        $declaringFqcn,
+                        $extendsParent,
+                        $namespace,
+                        $classImports,
+                        $properties,
+                    );
 
                     continue;
                 }
@@ -1553,7 +2091,20 @@ final class GenericArityChecker extends TphpWalker
             }
 
             if ($depth === 1 && $tok->id === \T_FUNCTION) {
-                self::parseClassMethodMeta($stream, $stream->index(), $methods, $hasMagicCallStatic);
+                self::parseClassMethodMeta(
+                    $stream,
+                    $stream->index(),
+                    false,
+                    $classTplMap,
+                    $declaringFqcn,
+                    $extendsParent,
+                    $namespace,
+                    $classImports,
+                    $methods,
+                    $properties,
+                    $hasMagicCall,
+                    $hasMagicCallStatic,
+                );
 
                 continue;
             }
@@ -1563,12 +2114,23 @@ final class GenericArityChecker extends TphpWalker
     }
 
     /**
+     * @param array<string, bool> $classTplMap
+     * @param array<string, string> $classImports
      * @param array<string, FuncSymbolMeta> $methods
+     * @param array<string, string> $properties
      */
     private static function parseClassMethodMeta(
         TokenStream $stream,
         int $docSearchIdx,
+        bool $isStatic,
+        array $classTplMap,
+        string $declaringFqcn,
+        ?string $extendsParent,
+        string $namespace,
+        array $classImports,
         array &$methods,
+        array &$properties,
+        bool &$hasMagicCall,
         bool &$hasMagicCallStatic,
     ): void {
         $doc = $stream->findPrecedingDocblock($docSearchIdx);
@@ -1586,40 +2148,208 @@ final class GenericArityChecker extends TphpWalker
         $methodLower = strtolower($nameTok->text);
         if ($methodLower === '__callstatic') {
             $hasMagicCallStatic = true;
+        } elseif ($methodLower === '__call') {
+            $hasMagicCall = true;
         }
         $stream->advance();
 
-        $tplMap = $doc !== null ? self::extractDocblockTemplates($doc->text) : [];
+        $ownTplMap = $doc !== null ? self::extractDocblockTemplates($doc->text) : [];
         if ($stream->rawPeek()?->text === '<') {
-            self::mergeTphpTemplatesFromStream($stream, $tplMap);
+            self::mergeTphpTemplatesFromStream($stream, $ownTplMap);
         }
 
-        $methods[$methodLower] = self::countTemplatesMap($tplMap);
-        self::skipCallableRest($stream);
+        $sigStartIdx = $stream->index();
+        $allTplNames = array_fill_keys(array_keys($ownTplMap + $classTplMap), true);
+        $returnClass = self::consumeSignatureAndBodyExtractingReturnClass(
+            $stream,
+            $doc,
+            $allTplNames,
+            $declaringFqcn,
+            $extendsParent,
+            $namespace,
+            $classImports,
+            $methodLower === '__construct',
+            $properties,
+        );
+        $methodEndIdx = $stream->index();
+
+        $effectiveTplMap = $ownTplMap;
+        if ($isStatic && $classTplMap !== []) {
+            $unshadowedClassTpls = array_diff_key($classTplMap, $ownTplMap);
+            if (
+                $unshadowedClassTpls !== []
+                && self::methodReferencesAnyTemplate($stream, $sigStartIdx, $methodEndIdx, $doc?->text, $unshadowedClassTpls)
+            ) {
+                $effectiveTplMap = $ownTplMap + $classTplMap;
+            }
+        }
+
+        $counts = self::countTemplatesMap($effectiveTplMap);
+        $methods[$methodLower] = [
+            'minTemplates' => $counts['minTemplates'],
+            'maxTemplates' => $counts['maxTemplates'],
+            'isStatic' => $isStatic,
+            'returnClass' => $returnClass,
+        ];
     }
 
-    private static function skipCallableRest(TokenStream $stream): void
-    {
+    /**
+     * @param array<string, bool> $classTplMap
+     * @param array<string, string> $classImports
+     * @param array<string, string> $properties
+     */
+    private static function parsePropertyMetaIntoMap(
+        TokenStream $stream,
+        int $docSearchIdx,
+        array $classTplMap,
+        string $declaringFqcn,
+        ?string $extendsParent,
+        string $namespace,
+        array $classImports,
+        array &$properties,
+    ): void {
+        $doc = $stream->findPrecedingDocblock($docSearchIdx);
+        $tplNames = array_fill_keys(array_keys($classTplMap), true);
+        $propClass = null;
+
+        if ($stream->current()?->id !== \T_VARIABLE) {
+            try {
+                $parsed = TypeParser::parse($stream, $tplNames, [], true, false, true);
+                if ($parsed !== null) {
+                    $propClass = self::resolveSingleClassFromPhpDoc(
+                        $parsed->phpDocType,
+                        $tplNames,
+                        [],
+                        $declaringFqcn,
+                        $extendsParent,
+                        $namespace,
+                        $classImports,
+                        allowSelfSentinel: true,
+                    );
+                }
+            } catch (TranspileError) {
+                $propClass = null;
+            }
+            $stream->skipTrivia();
+        }
+
+        if ($propClass === null && $doc !== null) {
+            $varDocType = self::extractVarTypeFromDocblock($doc->text);
+            if ($varDocType !== null) {
+                $propClass = self::resolveSingleClassFromPhpDoc(
+                    $varDocType,
+                    $tplNames,
+                    [],
+                    $declaringFqcn,
+                    $extendsParent,
+                    $namespace,
+                    $classImports,
+                    allowSelfSentinel: true,
+                );
+            }
+        }
+
+        $varTok = $stream->current();
+        if ($varTok !== null && $varTok->id === \T_VARIABLE && $propClass !== null) {
+            $properties[ltrim($varTok->text, '$')] = $propClass;
+        }
+
+        $beforeSkip = $stream->index();
+        self::skipMemberToEnd($stream);
+        if ($stream->index() === $beforeSkip && ! $stream->eof()) {
+            $stream->advance();
+        }
+    }
+
+    /**
+     * @param array<string, true> $allTplNames
+     * @param array<string, string> $classImports
+     * @param array<string, string> $properties
+     */
+    private static function consumeSignatureAndBodyExtractingReturnClass(
+        TokenStream $stream,
+        ?PhpToken $doc,
+        array $allTplNames,
+        ?string $declaringFqcn,
+        ?string $extendsParent,
+        string $namespace,
+        array $classImports,
+        bool $capturePromotedProps,
+        array &$properties,
+    ): ?string {
         $stream->skipTrivia();
         if ($stream->currentText() === '(') {
-            $stream->skipBalanced('(', ')');
+            if ($capturePromotedProps) {
+                self::parsePromotedPropertiesFromParams(
+                    $stream,
+                    $allTplNames,
+                    $declaringFqcn,
+                    $extendsParent,
+                    $namespace,
+                    $classImports,
+                    $properties,
+                );
+            } else {
+                $stream->skipBalanced('(', ')');
+            }
+        }
+
+        $returnClass = null;
+        $stream->skipTrivia();
+        if ($stream->currentText() === ':') {
+            $stream->advance();
+            $stream->skipTrivia();
+
+            try {
+                $retType = TypeParser::parse($stream, $allTplNames, [], false, true, true);
+                if ($retType !== null) {
+                    $returnClass = self::resolveSingleClassFromPhpDoc(
+                        $retType->phpDocType,
+                        $allTplNames,
+                        [],
+                        $declaringFqcn,
+                        $extendsParent,
+                        $namespace,
+                        $classImports,
+                        allowSelfSentinel: true,
+                    );
+                }
+            } catch (TranspileError) {
+                $returnClass = null;
+            }
+        }
+
+        if ($returnClass === null && $doc !== null) {
+            $docRetType = self::extractReturnTypeFromDocblock($doc->text);
+            if ($docRetType !== null) {
+                $returnClass = self::resolveSingleClassFromPhpDoc(
+                    $docRetType,
+                    $allTplNames,
+                    [],
+                    $declaringFqcn,
+                    $extendsParent,
+                    $namespace,
+                    $classImports,
+                    allowSelfSentinel: true,
+                );
+            }
         }
 
         while (! $stream->eof()) {
             $stream->skipTrivia();
             $tok = $stream->current();
             if ($tok === null) {
-                return;
+                return $returnClass;
             }
             if (TokenStream::isOpenBrace($tok)) {
                 $stream->skipBalanced('{', '}');
 
-                return;
+                return $returnClass;
             }
             if ($tok->text === ';') {
                 $stream->advance();
 
-                return;
+                return $returnClass;
             }
             if ($tok->text === '(') {
                 $stream->skipBalanced('(', ')');
@@ -1632,6 +2362,122 @@ final class GenericArityChecker extends TphpWalker
                 continue;
             }
             $stream->advance();
+        }
+
+        return $returnClass;
+    }
+
+    /**
+     * @param array<string, true> $allTplNames
+     * @param array<string, string> $classImports
+     * @param array<string, string> $properties
+     */
+    private static function parsePromotedPropertiesFromParams(
+        TokenStream $stream,
+        array $allTplNames,
+        ?string $declaringFqcn,
+        ?string $extendsParent,
+        string $namespace,
+        array $classImports,
+        array &$properties,
+    ): void {
+        $stream->advance();
+
+        while (! $stream->eof()) {
+            $stream->skipAttributeGroups();
+            $stream->skipTrivia();
+            if ($stream->currentText() === ')') {
+                $stream->advance();
+
+                return;
+            }
+
+            $isPromoted = false;
+            while (($m = $stream->current()) !== null && TphpSyntax::isModifierToken($m) && ! TphpSyntax::startsHyphenatedType($stream)) {
+                $isPromoted = true;
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($stream->currentText() === '(') {
+                    $stream->skipBalanced('(', ')');
+                    $stream->skipTrivia();
+                }
+            }
+
+            $paramClass = null;
+            if ($isPromoted) {
+                $curr = $stream->current();
+                if ($curr !== null && $curr->id !== \T_VARIABLE && $curr->text !== '&' && $curr->id !== \T_ELLIPSIS) {
+                    try {
+                        $parsed = TypeParser::parse($stream, $allTplNames, [], true, false, true);
+                        if ($parsed !== null) {
+                            $paramClass = self::resolveSingleClassFromPhpDoc(
+                                $parsed->phpDocType,
+                                $allTplNames,
+                                [],
+                                $declaringFqcn,
+                                $extendsParent,
+                                $namespace,
+                                $classImports,
+                                allowSelfSentinel: true,
+                            );
+                        }
+                    } catch (TranspileError) {
+                        $paramClass = null;
+                    }
+                    $stream->skipTrivia();
+                }
+
+                if ($stream->currentText() === '&') {
+                    $stream->advance();
+                    $stream->skipTrivia();
+                }
+                if ($stream->currentId() === \T_ELLIPSIS) {
+                    $stream->advance();
+                    $stream->skipTrivia();
+                }
+                $varTok = $stream->current();
+                if ($varTok !== null && $varTok->id === \T_VARIABLE) {
+                    if ($paramClass !== null) {
+                        $properties[ltrim($varTok->text, '$')] = $paramClass;
+                    }
+                    $stream->advance();
+                }
+            }
+
+            $paren = 0;
+            $bracket = 0;
+            $brace = 0;
+            while (! $stream->eof()) {
+                $t = $stream->current();
+                if ($t === null) {
+                    return;
+                }
+                if ($t->text === '(') {
+                    $paren++;
+                } elseif ($t->text === ')') {
+                    if ($paren === 0 && $bracket === 0 && $brace === 0) {
+                        $stream->advance();
+
+                        return;
+                    }
+                    if ($paren > 0) {
+                        $paren--;
+                    }
+                } elseif ($t->text === '[') {
+                    $bracket++;
+                } elseif ($t->text === ']' && $bracket > 0) {
+                    $bracket--;
+                } elseif (TokenStream::isOpenBrace($t)) {
+                    $brace++;
+                } elseif (TokenStream::isCloseBrace($t) && $brace > 0) {
+                    $brace--;
+                } elseif ($t->text === ',' && $paren === 0 && $bracket === 0 && $brace === 0) {
+                    $stream->advance();
+
+                    break;
+                }
+                $stream->advance();
+            }
         }
     }
 
@@ -1704,8 +2550,21 @@ final class GenericArityChecker extends TphpWalker
             $parents[] = $trait;
         }
 
+        /** @var array<string, string> $properties */
+        $properties = [];
+        foreach ($ref->getProperties() as $p) {
+            if ($p->getDeclaringClass()->getName() !== $ref->getName()) {
+                continue;
+            }
+            $pClass = self::reflectionTypeToClass($p->getType(), $ref->getName(), $extendsParent);
+            if ($pClass !== null) {
+                $properties[$p->getName()] = $pClass;
+            }
+        }
+
         /** @var array<string, FuncSymbolMeta> $methods */
         $methods = [];
+        $hasMagicCall = false;
         $hasMagicCallStatic = false;
         foreach ($ref->getMethods() as $m) {
             if ($m->getDeclaringClass()->getName() !== $ref->getName()) {
@@ -1714,10 +2573,24 @@ final class GenericArityChecker extends TphpWalker
             $mLower = strtolower($m->getName());
             if ($mLower === '__callstatic') {
                 $hasMagicCallStatic = true;
+            } elseif ($mLower === '__call') {
+                $hasMagicCall = true;
             }
             $mDoc = $m->getDocComment();
             $mTpl = \is_string($mDoc) ? self::extractDocblockTemplates($mDoc) : [];
-            $methods[$mLower] = self::countTemplatesMap($mTpl);
+            if ($m->isStatic() && $tplMap !== [] && \is_string($mDoc)) {
+                $unshadowed = array_diff_key($tplMap, $mTpl);
+                if ($unshadowed !== [] && self::docblockReferencesAnyTemplate($mDoc, $unshadowed)) {
+                    $mTpl += $tplMap;
+                }
+            }
+            $mCounts = self::countTemplatesMap($mTpl);
+            $methods[$mLower] = [
+                'minTemplates' => $mCounts['minTemplates'],
+                'maxTemplates' => $mCounts['maxTemplates'],
+                'isStatic' => $m->isStatic(),
+                'returnClass' => self::reflectionTypeToClass($m->getReturnType(), $ref->getName(), $extendsParent),
+            ];
         }
 
         return [
@@ -1728,7 +2601,9 @@ final class GenericArityChecker extends TphpWalker
             'extendsParent' => $extendsParent,
             'parents' => $parents,
             'methods' => $methods,
+            'properties' => $properties,
             'docMethods' => $docMethods,
+            'hasMagicCall' => $hasMagicCall,
             'hasMagicCallStatic' => $hasMagicCallStatic,
         ];
     }
@@ -1990,12 +2865,513 @@ final class GenericArityChecker extends TphpWalker
     }
 
     /**
+     * @param array<string, bool> $targetNames
+     */
+    private static function methodReferencesAnyTemplate(
+        TokenStream $stream,
+        int $startIdx,
+        int $endIdx,
+        ?string $docText,
+        array $targetNames,
+    ): bool {
+        if ($docText !== null && self::docblockReferencesAnyTemplate($docText, $targetNames)) {
+            return true;
+        }
+
+        for ($i = $startIdx; $i < $endIdx; $i++) {
+            $tok = $stream->tokenAt($i);
+            if ($tok === null) {
+                continue;
+            }
+
+            if ($tok->id === \T_DOC_COMMENT && self::docblockReferencesAnyTemplate($tok->text, $targetNames)) {
+                return true;
+            }
+
+            if ($tok->id !== \T_STRING || ! isset($targetNames[$tok->text])) {
+                continue;
+            }
+
+            $prev = TphpSyntax::previousSignificantToken($stream, $i);
+            if ($prev !== null && isset(self::NON_TEMPLATE_REF_PREV_TOKENS[$prev->id])) {
+                continue;
+            }
+
+            $nextIsColon = false;
+            for ($j = $i + 1; $j < $endIdx; $j++) {
+                $nt = $stream->tokenAt($j);
+                if ($nt === null || TokenStream::isTrivia($nt)) {
+                    continue;
+                }
+                $nextIsColon = $nt->text === ':';
+
+                break;
+            }
+
+            if (! $nextIsColon) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<string, bool> $targetNames
+     */
+    private static function docblockReferencesAnyTemplate(string $docText, array $targetNames): bool
+    {
+        if (! str_contains($docText, '@')) {
+            return false;
+        }
+
+        foreach (TphpSyntax::extractNormalizedDocTags($docText) as $entry) {
+            $tag = $entry['tag'];
+            if ($tag === '@template' || $tag === '@template-covariant' || $tag === '@template-contravariant') {
+                continue;
+            }
+            if ($entry['body'] !== '' && self::phpDocContainsAnyIdentifier($entry['body'], $targetNames)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<string, bool> $targetNames
+     */
+    private static function phpDocContainsAnyIdentifier(string $phpDoc, array $targetNames): bool
+    {
+        $len = \strlen($phpDoc);
+        $inQuote = null;
+        /** @var list<string> $delimStack */
+        $delimStack = [];
+        $i = 0;
+
+        while ($i < $len) {
+            $ch = $phpDoc[$i];
+            if ($inQuote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i += 2;
+
+                    continue;
+                }
+                if ($ch === $inQuote) {
+                    $inQuote = null;
+                }
+                $i++;
+
+                continue;
+            }
+
+            if ($ch === '\'' || $ch === '"') {
+                $inQuote = $ch;
+                $i++;
+
+                continue;
+            }
+            if ($ch === '{' || $ch === '(' || $ch === '<' || $ch === '[') {
+                $delimStack[] = $ch;
+                $i++;
+
+                continue;
+            }
+            if ($ch === '}' || $ch === ')' || $ch === '>' || $ch === ']') {
+                if ($delimStack !== []) {
+                    array_pop($delimStack);
+                }
+                $i++;
+
+                continue;
+            }
+            if ($ch === '$') {
+                $i++;
+                while ($i < $len && (ctype_alnum($phpDoc[$i]) || $phpDoc[$i] === '_' || \ord($phpDoc[$i]) >= 128)) {
+                    $i++;
+                }
+
+                continue;
+            }
+
+            if (ctype_alpha($ch) || $ch === '_' || \ord($ch) >= 128) {
+                $start = $i;
+                $i++;
+                while ($i < $len) {
+                    $c = $phpDoc[$i];
+                    if (ctype_alnum($c) || $c === '_' || \ord($c) >= 128) {
+                        $i++;
+
+                        continue;
+                    }
+                    if ($c === '-' && $i + 1 < $len && (ctype_alpha($phpDoc[$i + 1]) || $phpDoc[$i + 1] === '_')) {
+                        $i++;
+
+                        continue;
+                    }
+
+                    break;
+                }
+
+                $ident = substr($phpDoc, $start, $i - $start);
+                if (! isset($targetNames[$ident])) {
+                    continue;
+                }
+
+                $prevChar = $start > 0 ? $phpDoc[$start - 1] : '';
+                $prevTwo = $start > 1 ? substr($phpDoc, $start - 2, 2) : '';
+                $nextChar = $i < $len ? $phpDoc[$i] : '';
+
+                $inShapeBrace = $delimStack !== [] && $delimStack[\count($delimStack) - 1] === '{';
+                $isShapeKey = false;
+                if ($inShapeBrace) {
+                    $j = $i;
+                    while ($j < $len && ($phpDoc[$j] === ' ' || $phpDoc[$j] === "\t")) {
+                        $j++;
+                    }
+                    if ($j < $len && $phpDoc[$j] === '?') {
+                        $j++;
+                        while ($j < $len && ($phpDoc[$j] === ' ' || $phpDoc[$j] === "\t")) {
+                            $j++;
+                        }
+                    }
+                    $isShapeKey = $j < $len && $phpDoc[$j] === ':' && ($j + 1 >= $len || $phpDoc[$j + 1] !== ':');
+                }
+
+                if ($prevChar !== '\\' && $nextChar !== '\\' && $prevTwo !== '::' && ! $isShapeKey) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            $i++;
+        }
+
+        return false;
+    }
+
+    private function resolveSingleClassInCurrentScope(string $phpDocType): ?string
+    {
+        return self::resolveSingleClassFromPhpDoc(
+            $phpDocType,
+            $this->templates,
+            $this->scopeAliases,
+            $this->currentClassFqcn,
+            $this->currentClassExtends,
+            $this->namespace,
+            $this->classImports,
+            allowSelfSentinel: false,
+        );
+    }
+
+    /**
+     * @param array<string, true> $templates
+     * @param ScopeAliases $aliases
+     * @param array<string, string> $classImports
+     */
+    private static function resolveSingleClassFromPhpDoc(
+        string $phpDocType,
+        array $templates,
+        array $aliases,
+        ?string $declaringFqcn,
+        ?string $extendsParent,
+        string $namespace,
+        array $classImports,
+        bool $allowSelfSentinel,
+    ): ?string {
+        $base = self::extractBareSingleClassToken($phpDocType);
+        if ($base === null) {
+            return null;
+        }
+
+        if ($base === '$self') {
+            return $allowSelfSentinel ? '$self' : $declaringFqcn;
+        }
+        if ($base === 'self') {
+            return $declaringFqcn;
+        }
+        if ($base === 'parent') {
+            return $extendsParent;
+        }
+
+        if (isset($templates[$base]) || \array_key_exists($base, $aliases)) {
+            return null;
+        }
+
+        if (str_starts_with($base, '\\')) {
+            return ltrim($base, '\\');
+        }
+
+        if (str_starts_with(strtolower($base), 'namespace\\')) {
+            $rest = substr($base, 10);
+
+            return $namespace !== '' ? $namespace . '\\' . $rest : $rest;
+        }
+
+        return HierarchySymbolScanner::resolveName($base, $namespace, $classImports);
+    }
+
+    private static function extractBareSingleClassToken(string $phpDocType): ?string
+    {
+        $s = self::unwrapOuterParens(trim($phpDocType));
+        if ($s === '') {
+            return null;
+        }
+
+        /** @var list<string> $parts */
+        $parts = [];
+        $len = \strlen($s);
+        $paren = 0;
+        $brace = 0;
+        $bracket = 0;
+        $angle = 0;
+        $inQuote = null;
+        $start = 0;
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $s[$i];
+            if ($inQuote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i++;
+
+                    continue;
+                }
+                if ($ch === $inQuote) {
+                    $inQuote = null;
+                }
+
+                continue;
+            }
+            if ($ch === '\'' || $ch === '"') {
+                $inQuote = $ch;
+            } elseif ($ch === '(') {
+                $paren++;
+            } elseif ($ch === ')' && $paren > 0) {
+                $paren--;
+            } elseif ($ch === '{') {
+                $brace++;
+            } elseif ($ch === '}' && $brace > 0) {
+                $brace--;
+            } elseif ($ch === '[') {
+                $bracket++;
+            } elseif ($ch === ']' && $bracket > 0) {
+                $bracket--;
+            } elseif ($ch === '<') {
+                $angle++;
+            } elseif ($ch === '>' && $angle > 0) {
+                $angle--;
+            } elseif ($ch === '|' && $paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                $part = trim(substr($s, $start, $i - $start));
+                if ($part !== '' && strtolower($part) !== 'null') {
+                    $parts[] = $part;
+                }
+                $start = $i + 1;
+            }
+        }
+
+        $tail = trim(substr($s, $start));
+        if ($tail !== '' && strtolower($tail) !== 'null') {
+            $parts[] = $tail;
+        }
+
+        if (\count($parts) !== 1) {
+            return null;
+        }
+
+        $single = ltrim($parts[0], '?');
+        $single = self::unwrapOuterParens(trim($single));
+        if ($single === '') {
+            return null;
+        }
+
+        $anglePos = strpos($single, '<');
+        if ($anglePos !== false) {
+            if (! str_ends_with($single, '>')) {
+                return null;
+            }
+            $base = trim(substr($single, 0, $anglePos));
+        } else {
+            $base = $single;
+        }
+
+        $lower = strtolower($base);
+        if ($lower === '$this' || $lower === 'static') {
+            return '$self';
+        }
+        if ($lower === 'self') {
+            return 'self';
+        }
+        if ($lower === 'parent') {
+            return 'parent';
+        }
+        if (isset(self::BUILTIN_TYPE_CONSTRUCTORS[$lower])) {
+            return null;
+        }
+
+        $baseLen = \strlen($base);
+        if ($baseLen === 0) {
+            return null;
+        }
+        for ($i = 0; $i < $baseLen; $i++) {
+            $c = $base[$i];
+            if (! (ctype_alnum($c) || $c === '_' || $c === '\\' || \ord($c) >= 128)) {
+                return null;
+            }
+        }
+
+        return $base;
+    }
+
+    private static function unwrapOuterParens(string $text): string
+    {
+        while (\strlen($text) >= 2 && $text[0] === '(' && $text[\strlen($text) - 1] === ')') {
+            $depth = 0;
+            $wrapsWhole = true;
+            $len = \strlen($text);
+            for ($i = 0; $i < $len; $i++) {
+                if ($text[$i] === '(') {
+                    $depth++;
+                } elseif ($text[$i] === ')') {
+                    $depth--;
+                    if ($depth === 0 && $i < $len - 1) {
+                        $wrapsWhole = false;
+
+                        break;
+                    }
+                }
+            }
+            if (! $wrapsWhole) {
+                break;
+            }
+            $text = trim(substr($text, 1, -1));
+        }
+
+        return $text;
+    }
+
+    private static function extractReturnTypeFromDocblock(string $docText): ?string
+    {
+        foreach (TphpSyntax::extractNormalizedDocTags($docText) as $entry) {
+            if ($entry['tag'] === '@return' && $entry['body'] !== '') {
+                return self::extractLeadingTypeFromTagBody($entry['body']);
+            }
+        }
+
+        return null;
+    }
+
+    private static function extractVarTypeFromDocblock(string $docText): ?string
+    {
+        foreach (TphpSyntax::extractNormalizedDocTags($docText) as $entry) {
+            if ($entry['tag'] === '@var' && $entry['body'] !== '') {
+                return self::extractLeadingTypeFromTagBody($entry['body']);
+            }
+        }
+
+        return null;
+    }
+
+    private static function extractLeadingTypeFromTagBody(string $body): ?string
+    {
+        $body = ltrim($body);
+        $len = \strlen($body);
+        if ($len === 0) {
+            return null;
+        }
+
+        $paren = 0;
+        $brace = 0;
+        $bracket = 0;
+        $angle = 0;
+        $inQuote = null;
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $body[$i];
+            if ($inQuote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i++;
+
+                    continue;
+                }
+                if ($ch === $inQuote) {
+                    $inQuote = null;
+                }
+
+                continue;
+            }
+            if ($ch === '\'' || $ch === '"') {
+                $inQuote = $ch;
+            } elseif ($ch === '(') {
+                $paren++;
+            } elseif ($ch === ')' && $paren > 0) {
+                $paren--;
+            } elseif ($ch === '{') {
+                $brace++;
+            } elseif ($ch === '}' && $brace > 0) {
+                $brace--;
+            } elseif ($ch === '[') {
+                $bracket++;
+            } elseif ($ch === ']' && $bracket > 0) {
+                $bracket--;
+            } elseif ($ch === '<') {
+                $angle++;
+            } elseif ($ch === '>' && $angle > 0) {
+                $angle--;
+            } elseif (($ch === ' ' || $ch === "\t") && $paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                $prev = $i > 0 ? $body[$i - 1] : '';
+                $nextIdx = $i;
+                while ($nextIdx < $len && ($body[$nextIdx] === ' ' || $body[$nextIdx] === "\t")) {
+                    $nextIdx++;
+                }
+                $next = $nextIdx < $len ? $body[$nextIdx] : '';
+                if ($prev === '|' || $prev === '&' || $next === '|' || $next === '&') {
+                    $i = $nextIdx - 1;
+
+                    continue;
+                }
+
+                return trim(substr($body, 0, $i));
+            }
+        }
+
+        return trim($body);
+    }
+
+    private static function reflectionTypeToClass(
+        ?\ReflectionType $type,
+        ?string $declaringFqcn,
+        ?string $extendsParent,
+    ): ?string {
+        if (! ($type instanceof ReflectionNamedType) || $type->isBuiltin()) {
+            return null;
+        }
+
+        $name = $type->getName();
+        $lower = strtolower($name);
+        if ($lower === 'static') {
+            return '$self';
+        }
+        if ($lower === 'self') {
+            return $declaringFqcn;
+        }
+        if ($lower === 'parent') {
+            return $extendsParent;
+        }
+
+        return ltrim($name, '\\');
+    }
+
+    /**
      * @param array<string, bool> $tplMap
      *
      * @return FuncSymbolMeta
      */
-    private static function countTemplatesMap(array $tplMap): array
-    {
+    private static function countTemplatesMap(
+        array $tplMap,
+        bool $isStatic = false,
+        ?string $returnClass = null,
+    ): array {
         $max = \count($tplMap);
         $min = 0;
         foreach ($tplMap as $hasDefault) {
@@ -2004,7 +3380,12 @@ final class GenericArityChecker extends TphpWalker
             }
         }
 
-        return ['minTemplates' => $min, 'maxTemplates' => $max];
+        return [
+            'minTemplates' => $min,
+            'maxTemplates' => $max,
+            'isStatic' => $isStatic,
+            'returnClass' => $returnClass,
+        ];
     }
 
     /**

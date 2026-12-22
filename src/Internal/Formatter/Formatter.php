@@ -223,7 +223,6 @@ final class Formatter
     {
         $count = \count($items);
         $out = '';
-        $currentLineHasCode = false;
 
         /**
          * @var list<array{
@@ -231,8 +230,7 @@ final class Formatter
          *     multiline: bool,
          *     indentAdded: bool,
          *     seenVarOrEq: bool,
-         *     expectBound: bool,
-         *     hasNonEmptyBody: bool
+         *     expectBound: bool
          * }> $stack
          */
         $stack = [];
@@ -247,7 +245,6 @@ final class Formatter
         $pendingPropertyHook = false;
         $pendingDeclare = false;
         $pendingImport = false;
-        $pendingImportBrace = false;
         $pendingTypeAlias = false;
         $justClosedCallableParen = false;
         $justClosedTemplateDecl = false;
@@ -267,7 +264,6 @@ final class Formatter
         $prevClassMemberEnded = false;
         $prevClassMemberWasUseOrAlias = false;
         $currentStmtStartedWithUseOrAlias = false;
-        $currentStmtIsDecl = false;
         $pendingNamespaceStmt = false;
         $lastAmpWasByRef = false;
 
@@ -485,7 +481,6 @@ final class Formatter
                 } else {
                     $out .= $indentStr . $text;
                 }
-                $currentLineHasCode = true;
             } else {
                 if ($prev !== null) {
                     $currIsByRefAmp = $text === '&' && (
@@ -511,16 +506,12 @@ final class Formatter
                         $isOpeningGeneric,
                         $isClosingGeneric,
                         $isShapeOpen,
-                        $isEmptyBracePair,
                         $inDeclare,
-                        $inAttr,
                         $inMutates,
                         $ternaryDepth,
                         $pendingNamedCallable,
                         $pendingClosureOrFn,
-                        $pendingClassLike,
                         $pendingImport,
-                        $pendingPropertyHook,
                         $topKind,
                         $lastAmpWasByRef,
                     );
@@ -529,7 +520,6 @@ final class Formatter
                     }
                 }
                 $out .= $text;
-                $currentLineHasCode = true;
             }
 
             if ($tok->id === \T_DOC_COMMENT || $tok->id === \T_COMMENT) {
@@ -540,7 +530,7 @@ final class Formatter
             }
 
             if ($tok->id === \T_ATTRIBUTE) {
-                $stack[] = ['kind' => 'attr', 'multiline' => $nextItem !== null && $nextItem['newlinesBefore'] > 0, 'indentAdded' => false, 'seenVarOrEq' => false, 'expectBound' => false, 'hasNonEmptyBody' => false];
+                $stack[] = ['kind' => 'attr', 'multiline' => $nextItem !== null && $nextItem['newlinesBefore'] > 0, 'indentAdded' => false, 'seenVarOrEq' => false, 'expectBound' => false];
                 $prevWasCommentOrAttr = true;
                 $prev2 = $prev;
                 $prev = $item;
@@ -557,7 +547,6 @@ final class Formatter
             $prevClassMemberWasUseOrAlias = false;
 
             if ($tok->id === \T_NAMESPACE) {
-                $currentStmtIsDecl = false;
                 $pendingNamespaceStmt = true;
                 $atStatementStart = false;
             } elseif ($text === ';') {
@@ -576,7 +565,6 @@ final class Formatter
                 }
                 $prevWasDeclBlockClose = false;
                 $currentStmtStartedWithUseOrAlias = false;
-                $currentStmtIsDecl = false;
                 $atStatementStart = true;
                 $pendingClassLike = false;
                 $pendingNamedCallable = false;
@@ -584,7 +572,6 @@ final class Formatter
                 $pendingPropertyHook = false;
                 $pendingDeclare = false;
                 $pendingImport = false;
-                $pendingImportBrace = false;
                 $pendingTypeAlias = false;
                 $justClosedCallableParen = false;
                 $justClosedTemplateDecl = false;
@@ -602,7 +589,6 @@ final class Formatter
                 $kind = 'block';
                 if ($pendingImport) {
                     $kind = 'import_brace';
-                    $pendingImportBrace = true;
                 } elseif ($isShapeOpen) {
                     $kind = 'shape';
                 } elseif ($pendingPropertyHook) {
@@ -626,7 +612,6 @@ final class Formatter
                     'indentAdded' => $indentAdded,
                     'seenVarOrEq' => false,
                     'expectBound' => false,
-                    'hasNonEmptyBody' => ! $isEmptyBracePair,
                 ];
 
                 if ($kind !== 'shape' && $kind !== 'import_brace') {
@@ -658,7 +643,6 @@ final class Formatter
 
                 $newTop = $stack !== [] ? $stack[\count($stack) - 1]['kind'] : null;
                 if ($popped !== null && $popped['kind'] === 'import_brace') {
-                    $pendingImportBrace = false;
                     $atStatementStart = false;
                 } elseif ($popped !== null && $popped['kind'] === 'shape') {
                     $atStatementStart = false;
@@ -703,7 +687,6 @@ final class Formatter
                     'indentAdded' => $indentAdded,
                     'seenVarOrEq' => false,
                     'expectBound' => false,
-                    'hasNonEmptyBody' => false,
                 ];
 
                 $pendingNamedCallable = false;
@@ -734,7 +717,6 @@ final class Formatter
                     'indentAdded' => $indentAdded,
                     'seenVarOrEq' => false,
                     'expectBound' => false,
-                    'hasNonEmptyBody' => false,
                 ];
                 $atStatementStart = false;
             } elseif ($text === ']') {
@@ -755,7 +737,6 @@ final class Formatter
                     'indentAdded' => $indentAdded,
                     'seenVarOrEq' => false,
                     'expectBound' => false,
-                    'hasNonEmptyBody' => false,
                 ];
                 $atStatementStart = false;
             } elseif ($isClosingGeneric) {
@@ -782,7 +763,6 @@ final class Formatter
                 $pendingClassLike = true;
                 $inHeaderBeforeBrace = true;
                 $inPropertyType = false;
-                $currentStmtIsDecl = true;
                 $prevWasNamespaceStmt = false;
                 $prevWasAliasStmt = false;
                 $atStatementStart = false;
@@ -796,7 +776,6 @@ final class Formatter
                     $inHeaderBeforeBrace = true;
                 }
                 $inPropertyType = false;
-                $currentStmtIsDecl = true;
                 $prevWasNamespaceStmt = false;
                 $prevWasAliasStmt = false;
                 $atStatementStart = false;
@@ -922,8 +901,6 @@ final class Formatter
             $prev = $item;
         }
 
-        unset($currentLineHasCode, $currentStmtIsDecl, $pendingImportBrace);
-
         return rtrim($out, " \t\n\r") . "\n";
     }
 
@@ -942,16 +919,12 @@ final class Formatter
         bool $isOpeningGeneric,
         bool $isClosingGeneric,
         bool $isShapeOpen,
-        bool $isEmptyBracePair,
         bool $inDeclare,
-        bool $inAttr,
         bool $inMutates,
         int $ternaryDepth,
         bool $pendingNamedCallable,
         bool $pendingClosureOrFn,
-        bool $pendingClassLike,
         bool $pendingImport,
-        bool $pendingPropertyHook,
         ?string $topKind,
         bool $prevAmpWasByRef,
     ): bool {
@@ -1150,8 +1123,6 @@ final class Formatter
             return true;
         }
 
-        unset($isEmptyBracePair, $inAttr, $pendingClassLike, $pendingPropertyHook);
-
         return true;
     }
 
@@ -1161,8 +1132,7 @@ final class Formatter
      *     multiline: bool,
      *     indentAdded: bool,
      *     seenVarOrEq: bool,
-     *     expectBound: bool,
-     *     hasNonEmptyBody: bool
+     *     expectBound: bool
      * }> $stack
      */
     private function isInTypeSlot(

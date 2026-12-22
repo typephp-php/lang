@@ -2560,6 +2560,104 @@ final class CompletionEnricher
     }
 
     /**
+     * Resolves whether an `import type` target (class, method, or function) can be located
+     * and returns all exported type alias names declared or re-exported on it.
+     *
+     * @param 'class'|'method'|'function' $targetKind
+     * @param array<string, string> $classImports
+     * @param array<string, string> $functionImports
+     * @param array<string, string> $openBuffers Normalized path => unsaved source text
+     *
+     * @return array{found: bool, aliases: list<string>}
+     */
+    public static function inspectExportedAliases(
+        string $targetKind,
+        string $targetRaw,
+        ?string $methodName,
+        string $namespace,
+        array $classImports,
+        array $functionImports,
+        string $currentSource,
+        string $currentFilePath,
+        ?string $projectRoot,
+        array $openBuffers,
+    ): array {
+        if ($targetKind === 'function') {
+            $lowerRaw = strtolower($targetRaw);
+            /** @var list<string> $candidates */
+            $candidates = [];
+            if (str_starts_with($targetRaw, '\\')) {
+                $candidates[] = ltrim($targetRaw, '\\');
+            } elseif (isset($functionImports[$lowerRaw])) {
+                $candidates[] = $functionImports[$lowerRaw];
+            } else {
+                if ($namespace !== '') {
+                    $candidates[] = $namespace . '\\' . $targetRaw;
+                }
+                $candidates[] = $targetRaw;
+            }
+
+            foreach ($candidates as $cand) {
+                $res = self::inspectFunctionExportedAliases($cand, $currentSource, $projectRoot, $openBuffers);
+                if ($res['found']) {
+                    return $res;
+                }
+            }
+
+            return ['found' => false, 'aliases' => []];
+        }
+
+        $fqcn = HierarchySymbolScanner::resolveName($targetRaw, $namespace, $classImports);
+        $targetSource = self::loadSourceForClass($fqcn, $currentSource, $currentFilePath, $projectRoot, $openBuffers);
+        if ($targetSource === null) {
+            return ['found' => false, 'aliases' => []];
+        }
+
+        if ($targetKind === 'method' && $methodName !== null) {
+            return self::extractMethodExportedAliasesWithStatus($targetSource, $fqcn, $methodName);
+        }
+
+        $classRes = self::extractClassExportedAliasesWithStatus($targetSource, $fqcn);
+        if (! $classRes['found']) {
+            return ['found' => false, 'aliases' => []];
+        }
+
+        /** @var array<string, true> $allAliases */
+        $allAliases = array_fill_keys($classRes['aliases'], true);
+        /** @var array<string, true> $visited */
+        $visited = [strtolower(ltrim($fqcn, '\\')) => true];
+        $queue = $classRes['parents'];
+        $qIdx = 0;
+
+        while (isset($queue[$qIdx])) {
+            $parentFqcn = ltrim($queue[$qIdx++], '\\');
+            $parentLower = strtolower($parentFqcn);
+            if ($parentLower === '' || isset($visited[$parentLower])) {
+                continue;
+            }
+            $visited[$parentLower] = true;
+
+            $parentSrc = self::loadSourceForClass($parentFqcn, $currentSource, $currentFilePath, $projectRoot, $openBuffers);
+            if ($parentSrc === null) {
+                continue;
+            }
+            $parentRes = self::extractClassExportedAliasesWithStatus($parentSrc, $parentFqcn);
+            if (! $parentRes['found']) {
+                continue;
+            }
+            foreach ($parentRes['aliases'] as $a) {
+                $allAliases[$a] = true;
+            }
+            foreach ($parentRes['parents'] as $gp) {
+                $queue[] = $gp;
+            }
+        }
+
+        return ['found' => true, 'aliases' => array_keys($allAliases)];
+    }
+
+    /**
+     * @param 'class'|'method'|'function' $targetKind
      * @param array<string, string> $classImports
      * @param array<string, string> $functionImports
      * @param array<string, string> $openBuffers
@@ -2578,63 +2676,39 @@ final class CompletionEnricher
         ?string $projectRoot,
         array $openBuffers,
     ): array {
-        if ($targetKind === 'function') {
-            $lowerRaw = strtolower($targetRaw);
-            $candidates = [];
-            if (str_starts_with($targetRaw, '\\')) {
-                $candidates[] = ltrim($targetRaw, '\\');
-            } elseif (isset($functionImports[$lowerRaw])) {
-                $candidates[] = $functionImports[$lowerRaw];
-            } else {
-                if ($namespace !== '') {
-                    $candidates[] = $namespace . '\\' . $targetRaw;
-                }
-                $candidates[] = $targetRaw;
-            }
-
-            foreach ($candidates as $cand) {
-                $aliases = self::findFunctionExportedAliases($cand, $currentSource, $currentFilePath, $projectRoot, $openBuffers);
-                if ($aliases !== []) {
-                    return $aliases;
-                }
-            }
-
-            return [];
-        }
-
-        $fqcn = HierarchySymbolScanner::resolveName($targetRaw, $namespace, $classImports);
-        $targetSource = self::loadSourceForClass($fqcn, $currentSource, $currentFilePath, $projectRoot, $openBuffers);
-        if ($targetSource === null) {
-            return [];
-        }
-
-        if ($targetKind === 'method' && $methodName !== null) {
-            return self::extractMethodExportedAliases($targetSource, $fqcn, $methodName);
-        }
-
-        return self::extractClassExportedAliases($targetSource, $fqcn);
+        return self::inspectExportedAliases(
+            $targetKind,
+            $targetRaw,
+            $methodName,
+            $namespace,
+            $classImports,
+            $functionImports,
+            $currentSource,
+            $currentFilePath,
+            $projectRoot,
+            $openBuffers,
+        )['aliases'];
     }
 
     /**
      * @param array<string, string> $openBuffers
      *
-     * @return list<string>
+     * @return array{found: bool, aliases: list<string>}
      */
-    private static function findFunctionExportedAliases(
+    private static function inspectFunctionExportedAliases(
         string $fqcn,
         string $currentSource,
-        string $currentFilePath,
         ?string $projectRoot,
         array $openBuffers,
     ): array {
-        $sameFile = self::extractFunctionExportedAliases($currentSource, $fqcn);
-        if ($sameFile !== []) {
+        $sameFile = self::extractFunctionExportedAliasesWithStatus($currentSource, $fqcn);
+        if ($sameFile['found']) {
             return $sameFile;
         }
 
         foreach ($openBuffers as $bufSource) {
-            $found = self::extractFunctionExportedAliases($bufSource, $fqcn);
-            if ($found !== []) {
+            $found = self::extractFunctionExportedAliasesWithStatus($bufSource, $fqcn);
+            if ($found['found']) {
                 return $found;
             }
         }
@@ -2646,8 +2720,8 @@ final class CompletionEnricher
                 if (\is_string($fnFile) && $fnFile !== '' && is_file($fnFile)) {
                     $raw = @file_get_contents($fnFile);
                     if ($raw !== false) {
-                        $found = self::extractFunctionExportedAliases($raw, $fqcn);
-                        if ($found !== []) {
+                        $found = self::extractFunctionExportedAliasesWithStatus($raw, $fqcn);
+                        if ($found['found']) {
                             return $found;
                         }
                     }
@@ -2661,14 +2735,14 @@ final class CompletionEnricher
                 if ($raw === false) {
                     continue;
                 }
-                $found = self::extractFunctionExportedAliases($raw, $fqcn);
-                if ($found !== []) {
+                $found = self::extractFunctionExportedAliasesWithStatus($raw, $fqcn);
+                if ($found['found']) {
                     return $found;
                 }
             }
         }
 
-        return [];
+        return ['found' => false, 'aliases' => []];
     }
 
     /**
@@ -3788,14 +3862,7 @@ final class CompletionEnricher
         $shortFnChain = array_reverse($shortFnChain);
         $outermost = $shortFnChain[0];
 
-        $outerScanEnd = $outermost['fnIdx'];
-        $eqIdx = TphpSyntax::previousSignificantIndex($stream, $outermost['fnIdx']);
-        if ($eqIdx !== null && $stream->tokenAt($eqIdx)?->text === '=') {
-            $lhsIdx = TphpSyntax::previousSignificantIndex($stream, $eqIdx);
-            if ($lhsIdx !== null && $stream->tokenAt($lhsIdx)?->id === \T_VARIABLE) {
-                $outerScanEnd = $lhsIdx;
-            }
-        }
+        $outerScanEnd = ClosureCaptureScanner::resolveOuterScanEnd($stream, $outermost['fnIdx']);
 
         $anchorStart = $anchorFrame['startIdx'];
         if ($anchorFrame['kind'] === 'callable') {
@@ -3825,14 +3892,7 @@ final class CompletionEnricher
             $cur = $shortFnChain[$c];
             $next = $shortFnChain[$c + 1];
 
-            $nextScanEnd = $next['fnIdx'];
-            $nextEqIdx = TphpSyntax::previousSignificantIndex($stream, $next['fnIdx']);
-            if ($nextEqIdx !== null && $stream->tokenAt($nextEqIdx)?->text === '=') {
-                $nextLhsIdx = TphpSyntax::previousSignificantIndex($stream, $nextEqIdx);
-                if ($nextLhsIdx !== null && $stream->tokenAt($nextLhsIdx)?->id === \T_VARIABLE) {
-                    $nextScanEnd = $nextLhsIdx;
-                }
-            }
+            $nextScanEnd = ClosureCaptureScanner::resolveOuterScanEnd($stream, $next['fnIdx']);
 
             foreach ($cur['params'] as $pName => $_) {
                 $availableVars[$pName] = true;
@@ -3919,13 +3979,15 @@ final class CompletionEnricher
     }
 
     /**
-     * @return list<string>
+     * @return array{found: bool, aliases: list<string>, parents: list<string>}
      */
-    private static function extractClassExportedAliases(string $source, string $targetFqcn): array
+    private static function extractClassExportedAliasesWithStatus(string $source, string $targetFqcn): array
     {
         $stream = TokenStream::fromSource($source);
         $targetLower = strtolower(ltrim($targetFqcn, '\\'));
         $namespace = '';
+        /** @var array<string, string> $classImports */
+        $classImports = [];
 
         while (! $stream->eof()) {
             $stream->skipTrivia();
@@ -3937,9 +3999,15 @@ final class CompletionEnricher
                 $parsedNs = HierarchySymbolScanner::tryConsumeNamespaceDeclaration($stream);
                 if ($parsedNs !== null) {
                     $namespace = $parsedNs;
+                    $classImports = [];
 
                     continue;
                 }
+            }
+            if ($tok->id === \T_USE) {
+                TphpSyntax::consumeFileUseImports($stream, $classImports);
+
+                continue;
             }
             if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
                 $doc = $stream->findPrecedingDocblock($stream->index());
@@ -3952,10 +4020,38 @@ final class CompletionEnricher
                 $fqcn = strtolower($namespace !== '' ? $namespace . '\\' . $nameTok->text : $nameTok->text);
                 $stream->advance();
 
+                /** @var list<string> $parents */
+                $parents = [];
                 while (! $stream->eof()) {
+                    $stream->skipTrivia();
                     $c = $stream->current();
                     if ($c === null || TokenStream::isOpenBrace($c)) {
                         break;
+                    }
+                    if ($fqcn === $targetLower && ($c->id === \T_EXTENDS || $c->id === \T_IMPLEMENTS)) {
+                        $stream->advance();
+                        while (! $stream->eof()) {
+                            $stream->skipTrivia();
+                            $pTok = $stream->current();
+                            if ($pTok === null || ! TokenStream::isNameToken($pTok)) {
+                                break;
+                            }
+                            $parents[] = HierarchySymbolScanner::resolveName($pTok->text, $namespace, $classImports);
+                            $stream->advance();
+                            if ($stream->rawPeek()?->text === '<') {
+                                TphpSyntax::skipAngles($stream);
+                            }
+                            $stream->skipTrivia();
+                            if ($stream->currentText() === ',') {
+                                $stream->advance();
+
+                                continue;
+                            }
+
+                            break;
+                        }
+
+                        continue;
                     }
                     $stream->advance();
                 }
@@ -3969,10 +4065,10 @@ final class CompletionEnricher
                         }
                     }
                     if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
-                        self::collectDirectBodyTypeAliases($stream, $aliases);
+                        self::collectDirectBodyTypeAliases($stream, $aliases, $namespace, $classImports, $parents);
                     }
 
-                    return array_keys($aliases);
+                    return ['found' => true, 'aliases' => array_keys($aliases), 'parents' => $parents];
                 }
 
                 if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
@@ -3984,13 +4080,13 @@ final class CompletionEnricher
             $stream->advance();
         }
 
-        return [];
+        return ['found' => false, 'aliases' => [], 'parents' => []];
     }
 
     /**
-     * @return list<string>
+     * @return array{found: bool, aliases: list<string>}
      */
-    private static function extractMethodExportedAliases(string $source, string $targetFqcn, string $methodName): array
+    private static function extractMethodExportedAliasesWithStatus(string $source, string $targetFqcn, string $methodName): array
     {
         $stream = TokenStream::fromSource($source);
         $targetLower = strtolower(ltrim($targetFqcn, '\\'));
@@ -4086,25 +4182,25 @@ final class CompletionEnricher
                                     self::collectDirectBodyTypeAliases($stream, $aliases);
                                 }
 
-                                return array_keys($aliases);
+                                return ['found' => true, 'aliases' => array_keys($aliases)];
                             }
                         }
                         $stream->advance();
                     }
                 }
 
-                return [];
+                return ['found' => false, 'aliases' => []];
             }
             $stream->advance();
         }
 
-        return [];
+        return ['found' => false, 'aliases' => []];
     }
 
     /**
-     * @return list<string>
+     * @return array{found: bool, aliases: list<string>}
      */
-    private static function extractFunctionExportedAliases(string $source, string $targetFqcn): array
+    private static function extractFunctionExportedAliasesWithStatus(string $source, string $targetFqcn): array
     {
         $stream = TokenStream::fromSource($source);
         $targetLower = strtolower(ltrim($targetFqcn, '\\'));
@@ -4167,7 +4263,7 @@ final class CompletionEnricher
                             self::collectDirectBodyTypeAliases($stream, $aliases);
                         }
 
-                        return array_keys($aliases);
+                        return ['found' => true, 'aliases' => array_keys($aliases)];
                     }
 
                     if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
@@ -4180,14 +4276,21 @@ final class CompletionEnricher
             $stream->advance();
         }
 
-        return [];
+        return ['found' => false, 'aliases' => []];
     }
 
     /**
      * @param array<string, true> $aliases
+     * @param array<string, string> $classImports
+     * @param list<string> $traitParents
      */
-    private static function collectDirectBodyTypeAliases(TokenStream $stream, array &$aliases): void
-    {
+    private static function collectDirectBodyTypeAliases(
+        TokenStream $stream,
+        array &$aliases,
+        string $namespace = '',
+        array $classImports = [],
+        array &$traitParents = [],
+    ): void {
         $stream->advance();
         $depth = 1;
         $atStmtStart = true;
@@ -4218,11 +4321,92 @@ final class CompletionEnricher
 
                 continue;
             }
-            if ($depth === 1 && $atStmtStart && $tok->id === \T_STRING && strtolower($tok->text) === 'type') {
-                $nameTok = $stream->peekSignificant(1);
-                $afterTok = $stream->peekSignificant(2);
-                if ($nameTok !== null && TokenStream::isIdentifierLike($nameTok) && $afterTok !== null && ($afterTok->text === '=' || $afterTok->text === '<')) {
-                    $aliases[$nameTok->text] = true;
+            if ($depth === 1 && $atStmtStart && $tok->id === \T_USE) {
+                $stream->advance();
+                while (! $stream->eof()) {
+                    $stream->skipTrivia();
+                    $tTok = $stream->current();
+                    if ($tTok === null || ! TokenStream::isNameToken($tTok)) {
+                        break;
+                    }
+                    $traitParents[] = HierarchySymbolScanner::resolveName($tTok->text, $namespace, $classImports);
+                    $stream->advance();
+                    if ($stream->rawPeek()?->text === '<') {
+                        TphpSyntax::skipAngles($stream);
+                    }
+                    $stream->skipTrivia();
+                    if ($stream->currentText() === ',') {
+                        $stream->advance();
+
+                        continue;
+                    }
+
+                    break;
+                }
+                $atStmtStart = false;
+
+                continue;
+            }
+            if ($depth === 1 && $atStmtStart && $tok->id === \T_STRING) {
+                $lower = strtolower($tok->text);
+                if ($lower === 'type') {
+                    $nameTok = $stream->peekSignificant(1);
+                    $afterTok = $stream->peekSignificant(2);
+                    if ($nameTok !== null && TokenStream::isIdentifierLike($nameTok) && $afterTok !== null && ($afterTok->text === '=' || $afterTok->text === '<')) {
+                        $aliases[$nameTok->text] = true;
+                    }
+                } elseif ($lower === 'import' && TphpSyntax::isImportTypeStart($stream)) {
+                    $stream->advance();
+                    $stream->skipTrivia();
+                    $stream->advance();
+                    $stream->skipTrivia();
+                    if ($stream->currentText() === '{') {
+                        $stream->advance();
+                        while (! $stream->eof() && $stream->currentText() !== '}') {
+                            $t = $stream->current();
+                            if ($t !== null && TokenStream::isIdentifierLike($t)) {
+                                $local = $t->text;
+                                $stream->advance();
+                                $stream->skipTrivia();
+                                if ($stream->currentId() === \T_AS) {
+                                    $stream->advance();
+                                    $stream->skipTrivia();
+                                    $as = $stream->current();
+                                    if ($as !== null && TokenStream::isIdentifierLike($as)) {
+                                        $local = $as->text;
+                                        $stream->advance();
+                                    }
+                                }
+                                $aliases[$local] = true;
+
+                                continue;
+                            }
+                            $stream->advance();
+                        }
+                        if ($stream->currentText() === '}') {
+                            $stream->advance();
+                        }
+                    } else {
+                        $t = $stream->current();
+                        if ($t !== null && TokenStream::isIdentifierLike($t)) {
+                            $local = $t->text;
+                            $stream->advance();
+                            $stream->skipTrivia();
+                            if ($stream->currentId() === \T_AS) {
+                                $stream->advance();
+                                $stream->skipTrivia();
+                                $as = $stream->current();
+                                if ($as !== null && TokenStream::isIdentifierLike($as)) {
+                                    $local = $as->text;
+                                    $stream->advance();
+                                }
+                            }
+                            $aliases[$local] = true;
+                        }
+                    }
+                    $atStmtStart = false;
+
+                    continue;
                 }
             }
             $stream->advance();
@@ -4239,18 +4423,43 @@ final class CompletionEnricher
         $names = [];
 
         foreach (TphpSyntax::extractNormalizedDocTags($docText) as $entry) {
-            if ($entry['tag'] !== '@type') {
+            if ($entry['tag'] === '@type') {
+                $rest = $entry['body'];
+                $end = 0;
+                $len = \strlen($rest);
+                while ($end < $len && (ctype_alnum($rest[$end]) || $rest[$end] === '_' || \ord($rest[$end]) >= 128)) {
+                    $end++;
+                }
+                if ($end > 0) {
+                    $names[] = substr($rest, 0, $end);
+                }
+
                 continue;
             }
 
-            $rest = $entry['body'];
-            $end = 0;
-            $len = \strlen($rest);
-            while ($end < $len && (ctype_alnum($rest[$end]) || $rest[$end] === '_' || \ord($rest[$end]) >= 128)) {
-                $end++;
-            }
-            if ($end > 0) {
-                $names[] = substr($rest, 0, $end);
+            if ($entry['tag'] === '@import-type') {
+                $words = array_values(array_filter(
+                    explode(' ', str_replace("\t", ' ', $entry['body'])),
+                    static fn (string $w): bool => $w !== '',
+                ));
+                if ($words === []) {
+                    continue;
+                }
+                $local = $words[0];
+                if (isset($words[1]) && strtolower($words[1]) === 'from') {
+                    $asIdx = (isset($words[2]) && strtolower($words[2]) === 'function') ? 4 : 3;
+                    if (isset($words[$asIdx], $words[$asIdx + 1]) && strtolower($words[$asIdx]) === 'as') {
+                        $local = $words[$asIdx + 1];
+                    }
+                }
+                $end = 0;
+                $len = \strlen($local);
+                while ($end < $len && (ctype_alnum($local[$end]) || $local[$end] === '_' || \ord($local[$end]) >= 128)) {
+                    $end++;
+                }
+                if ($end > 0) {
+                    $names[] = substr($local, 0, $end);
+                }
             }
         }
 
