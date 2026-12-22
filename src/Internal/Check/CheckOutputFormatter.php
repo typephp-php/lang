@@ -7,7 +7,8 @@ namespace TypePHP\Lang\Internal\Check;
 use TypePHP\Internal\Cli\CliFormatter;
 
 /**
- * Formats normalized `tphp check` diagnostics as human-readable text, JSON, or GitHub Actions annotations.
+ * Formats normalized `tphp check` diagnostics as modern grouped TUI text (with clickable
+ * `file:line[:col]` links), JSON, or GitHub Actions annotations.
  *
  * @phpstan-import-type CheckDiagnostic from AnalyzerAdapter
  *
@@ -15,6 +16,8 @@ use TypePHP\Internal\Cli\CliFormatter;
  */
 final class CheckOutputFormatter
 {
+    private const RULE_WIDTH = 68;
+
     /**
      * @param list<CheckDiagnostic> $diagnostics
      */
@@ -24,11 +27,13 @@ final class CheckOutputFormatter
         array $diagnostics,
         bool $ok,
         ?string $error = null,
+        int $checkedFiles = 0,
+        int $durationMs = 0,
     ): string {
         return match ($format) {
             'json' => self::formatJson($tool, $diagnostics, $ok, $error),
             'github' => self::formatGithub($diagnostics, $error),
-            default => self::formatText($tool, $diagnostics, $ok, $error),
+            default => self::formatText($tool, $diagnostics, $ok, $error, $checkedFiles, $durationMs),
         };
     }
 
@@ -40,19 +45,36 @@ final class CheckOutputFormatter
         array $diagnostics,
         bool $ok,
         ?string $error,
+        int $checkedFiles,
+        int $durationMs,
     ): string {
         $c = [CliFormatter::class, 'color'];
-        $title = $tool !== '' ? "Static Analysis ({$tool})" : 'Static Analysis';
+
+        $metaParts = [];
+        if ($tool !== '') {
+            $metaParts[] = $tool;
+        }
+        if ($checkedFiles > 0) {
+            $metaParts[] = $checkedFiles . ($checkedFiles === 1 ? ' file' : ' files');
+        }
+        if ($durationMs > 0) {
+            $metaParts[] = self::formatDuration($durationMs);
+        }
+        $meta = $metaParts !== [] ? ('  ' . $c(implode(' · ', $metaParts), 'dim')) : '';
 
         if (! $ok && $error !== null) {
-            return "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c($title, 'bold') . "\n\n"
+            return "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Check', 'bold') . $meta . "\n\n"
                 . '  ' . $c('✗', 'red') . ' ' . $error . "\n\n";
         }
 
-        $out = "\n  " . $c(' TPHP ', 'badge') . ' ' . $c($title, 'bold') . "\n\n";
+        $out = "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('Check', 'bold') . $meta . "\n\n";
+        $rule = '  ' . $c(str_repeat('─', self::RULE_WIDTH), 'dim') . "\n";
 
         if ($diagnostics === []) {
-            return $out . '  ' . $c('✓', 'green') . " No errors found.\n\n";
+            $summary = $metaParts !== [] ? ('  ' . $c('(' . implode(' · ', $metaParts) . ')', 'dim')) : '';
+
+            return $out . $rule
+                . '  ' . $c(' PASS ', 'badge_green') . ' No errors found.' . $summary . "\n\n";
         }
 
         /** @var array<string, list<CheckDiagnostic>> $grouped */
@@ -67,8 +89,7 @@ final class CheckOutputFormatter
                 $warningCount++;
             }
 
-            $key = $diag['file'] !== '' ? $diag['file'] : '';
-            $grouped[$key][] = $diag;
+            $grouped[$diag['file']][] = $diag;
         }
 
         $general = $grouped[''] ?? null;
@@ -78,6 +99,7 @@ final class CheckOutputFormatter
             $grouped[''] = $general;
         }
 
+        $rail = '  ' . $c('│', 'dim') . '  ';
         $fileCount = 0;
 
         foreach ($grouped as $file => $items) {
@@ -90,90 +112,105 @@ final class CheckOutputFormatter
 
             $fileErrors = 0;
             $fileWarnings = 0;
-            $gutterWidth = 4;
-
             foreach ($items as $item) {
                 if ($item['severity'] === 'error') {
                     $fileErrors++;
                 } else {
                     $fileWarnings++;
                 }
-
-                $locLabel = self::formatLineColumn($item['line'], $item['column']);
-                $labelLen = \strlen($locLabel);
-                if ($labelLen > $gutterWidth) {
-                    $gutterWidth = $labelLen;
-                }
             }
 
             if ($file !== '') {
                 $fileCount++;
-                $headerLabel = $file;
+                $headerTitle = $file;
             } else {
-                $headerLabel = 'General';
+                $headerTitle = 'General';
             }
 
-            $badgeParts = [];
+            $countParts = [];
             if ($fileErrors > 0) {
-                $badgeParts[] = $fileErrors . ($fileErrors === 1 ? ' error' : ' errors');
+                $countParts[] = $fileErrors . ($fileErrors === 1 ? ' error' : ' errors');
             }
             if ($fileWarnings > 0) {
-                $badgeParts[] = $fileWarnings . ($fileWarnings === 1 ? ' warning' : ' warnings');
+                $countParts[] = $fileWarnings . ($fileWarnings === 1 ? ' warning' : ' warnings');
             }
 
-            $out .= '  ' . $c($headerLabel, 'bold') . '  ' . $c(implode(', ', $badgeParts), 'dim') . "\n";
+            $out .= '  ' . $c('╭─', 'dim') . ' ' . $c($headerTitle, 'bold')
+                . $c(' · ' . implode(', ', $countParts), 'dim') . "\n";
 
             foreach ($items as $item) {
                 $isError = $item['severity'] === 'error';
                 $icon = $isError ? $c('✗', 'red') : $c('!', 'yellow');
-                $locLabel = self::formatLineColumn($item['line'], $item['column']);
-                $paddedLoc = str_pad($locLabel, $gutterWidth, ' ', \STR_PAD_LEFT);
                 $msgLines = explode("\n", str_replace("\r\n", "\n", $item['message']));
-                $continuationIndent = str_repeat(' ', 4 + $gutterWidth + 5);
                 $firstLine = array_shift($msgLines);
-                $codeSuffix = $item['code'] !== '' ? ('  ' . $c('[' . $item['code'] . ']', 'dim')) : '';
 
-                $out .= '    ' . $c($paddedLoc, 'dim') . '  ' . $icon . '  ' . $firstLine;
-                if ($msgLines === []) {
-                    $out .= $codeSuffix . "\n";
-                } else {
-                    $out .= "\n";
-                    $lastIdx = \count($msgLines) - 1;
-                    foreach ($msgLines as $idx => $extraLine) {
-                        $out .= $continuationIndent . $extraLine . ($idx === $lastIdx ? $codeSuffix : '') . "\n";
-                    }
+                $out .= $rail . $icon . '  ' . $firstLine . "\n";
+                foreach ($msgLines as $extraLine) {
+                    $out .= $rail . '   ' . $extraLine . "\n";
+                }
+
+                $location = self::formatClickableLocation($item['file'], $item['line'], $item['column']);
+                $codeTag = $item['code'] !== '' ? $c('[' . $item['code'] . ']', 'dim') : '';
+
+                if ($location !== '') {
+                    $out .= $rail . '   ' . $c($location, 'cyan')
+                        . ($codeTag !== '' ? ('  ' . $codeTag) : '') . "\n";
+                } elseif ($codeTag !== '') {
+                    $out .= $rail . '   ' . $codeTag . "\n";
                 }
             }
 
-            $out .= "\n";
+            $out .= '  ' . $c('╰─', 'dim') . "\n\n";
         }
 
         $summaryParts = [];
         if ($errorCount > 0) {
-            $summaryParts[] = "{$errorCount} error(s)";
+            $summaryParts[] = $errorCount . ($errorCount === 1 ? ' error' : ' errors');
         }
         if ($warningCount > 0) {
-            $summaryParts[] = "{$warningCount} warning(s)";
+            $summaryParts[] = $warningCount . ($warningCount === 1 ? ' warning' : ' warnings');
         }
 
         $scopeSuffix = $fileCount > 0
-            ? ' in ' . $fileCount . ' file(s)'
+            ? ' in ' . $fileCount . ($fileCount === 1 ? ' file' : ' files')
             : '';
 
-        return $out . '  ' . $c($errorCount > 0 ? '✗' : '!', $errorCount > 0 ? 'red' : 'yellow')
-            . ' Found ' . implode(', ', $summaryParts) . $scopeSuffix . ".\n\n";
+        $badge = $errorCount > 0 ? $c(' FAIL ', 'badge_red') : $c(' WARN ', 'badge');
+        $footerMeta = [];
+        if ($tool !== '') {
+            $footerMeta[] = $tool;
+        }
+        if ($durationMs > 0) {
+            $footerMeta[] = self::formatDuration($durationMs);
+        }
+        $metaSuffix = $footerMeta !== [] ? ('  ' . $c('(' . implode(' · ', $footerMeta) . ')', 'dim')) : '';
+
+        return $out . $rule
+            . '  ' . $badge . ' ' . implode(', ', $summaryParts) . $scopeSuffix . $metaSuffix . "\n\n";
     }
 
-    private static function formatLineColumn(int $line, int $column): string
+    private static function formatClickableLocation(string $file, int $line, int $column): string
     {
+        if ($file === '') {
+            return '';
+        }
         if ($line <= 0) {
-            return '-';
+            return $file;
         }
         if ($column > 0) {
-            return "{$line}:{$column}";
+            return "{$file}:{$line}:{$column}";
         }
 
-        return (string) $line;
+        return "{$file}:{$line}";
+    }
+
+    private static function formatDuration(int $durationMs): string
+    {
+        if ($durationMs < 1000) {
+            return $durationMs . 'ms';
+        }
+
+        return number_format($durationMs / 1000, 2) . 's';
     }
 
     /**

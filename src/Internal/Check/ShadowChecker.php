@@ -21,6 +21,7 @@ use TypePHP\Lang\SourceMap;
  * shadow workspace (`tphp-check-<hash>`) and remapping findings back to exact `.tphp` paths/lines.
  *
  * @phpstan-import-type CheckDiagnostic from AnalyzerAdapter
+ * @phpstan-import-type ProgressEvent from CheckProgressRenderer
  *
  * @internal
  */
@@ -64,12 +65,15 @@ final class ShadowChecker
     /**
      * @param list<string> $paths User-supplied file/directory paths
      * @param list<string> $extraArgs Raw pass-through flags forwarded after `--`
+     * @param (callable(ProgressEvent): void)|null $onProgress
      *
      * @return array{
      *     ok: bool,
      *     exitCode: int,
      *     tool: string,
      *     diagnostics: list<CheckDiagnostic>,
+     *     checkedFiles: int,
+     *     durationMs: int,
      *     error: ?string
      * }
      */
@@ -80,7 +84,11 @@ final class ShadowChecker
         array $extraArgs = [],
         ?string $shadowDirOverride = null,
         bool $fresh = false,
+        ?callable $onProgress = null,
     ): array {
+        $startedAt = hrtime(true);
+        $elapsedMs = static fn (): int => max(0, (int) round((hrtime(true) - $startedAt) / 1_000_000));
+
         $realProject = realpath($projectRoot);
         $normProject = UriMapper::normalizePath($realProject !== false ? $realProject : $projectRoot);
 
@@ -91,6 +99,8 @@ final class ShadowChecker
                 'exitCode' => 1,
                 'tool' => $resolved['toolName'],
                 'diagnostics' => [],
+                'checkedFiles' => 0,
+                'durationMs' => $elapsedMs(),
                 'error' => $resolved['error'] ?? 'Could not resolve static analyzer.',
             ];
         }
@@ -105,6 +115,8 @@ final class ShadowChecker
                 'exitCode' => 1,
                 'tool' => $adapter->name(),
                 'diagnostics' => [],
+                'checkedFiles' => 0,
+                'durationMs' => $elapsedMs(),
                 'error' => $missingPathError,
             ];
         }
@@ -118,50 +130,79 @@ final class ShadowChecker
         $mapper = $workspace->uriMapper();
 
         $normalizedTargetAbsPaths = $this->normalizeTargetPaths($paths, $normProject);
-        $transpileDiagnostics = $this->syncShadowWorkspace($workspace, $normProject, $shadowRoot, $normalizedTargetAbsPaths);
+        $syncResult = $this->syncShadowWorkspace(
+            $workspace,
+            $normProject,
+            $shadowRoot,
+            $normalizedTargetAbsPaths,
+            $onProgress,
+        );
 
-        if ($transpileDiagnostics !== []) {
+        if ($syncResult['diagnostics'] !== []) {
+            if ($onProgress !== null) {
+                $onProgress(['phase' => 'done']);
+            }
+
             return [
                 'ok' => true,
                 'exitCode' => 1,
                 'tool' => $adapter->name(),
-                'diagnostics' => $transpileDiagnostics,
+                'diagnostics' => $syncResult['diagnostics'],
+                'checkedFiles' => $syncResult['checkedFiles'],
+                'durationMs' => $elapsedMs(),
                 'error' => null,
             ];
         }
 
         $shadowArgs = $this->mapPathsToShadowArgs($paths, $normProject, $mapper);
         $command = $adapter->buildCommand($binary, $shadowArgs, $extraArgs);
-        $procResult = $this->runProcess($command, $shadowRoot);
+        $procResult = $this->runProcess($command, $shadowRoot, $adapter->name(), $onProgress);
 
         if ($procResult === null) {
+            if ($onProgress !== null) {
+                $onProgress(['phase' => 'done']);
+            }
+
             return [
                 'ok' => false,
                 'exitCode' => 1,
                 'tool' => $adapter->name(),
                 'diagnostics' => [],
+                'checkedFiles' => $syncResult['checkedFiles'],
+                'durationMs' => $elapsedMs(),
                 'error' => 'Failed to start analyzer process: ' . implode(' ', $command),
             ];
         }
 
         $parsed = $adapter->parseOutput($procResult['stdout'], $procResult['stderr'], $procResult['exitCode']);
         if (! $parsed['ok']) {
+            if ($onProgress !== null) {
+                $onProgress(['phase' => 'done']);
+            }
+
             return [
                 'ok' => false,
                 'exitCode' => 1,
                 'tool' => $adapter->name(),
                 'diagnostics' => [],
+                'checkedFiles' => $syncResult['checkedFiles'],
+                'durationMs' => $elapsedMs(),
                 'error' => self::scrubShadowPaths($parsed['error'], $shadowRoot),
             ];
         }
 
-        $remapped = $this->remapDiagnostics($parsed['diagnostics'], $normProject, $shadowRoot);
+        $remapped = $this->remapDiagnostics($parsed['diagnostics'], $normProject, $shadowRoot, $onProgress);
+        if ($onProgress !== null) {
+            $onProgress(['phase' => 'done']);
+        }
 
         return [
             'ok' => true,
             'exitCode' => $remapped !== [] ? 1 : 0,
             'tool' => $adapter->name(),
             'diagnostics' => $remapped,
+            'checkedFiles' => $syncResult['checkedFiles'],
+            'durationMs' => $elapsedMs(),
             'error' => null,
         ];
     }
@@ -171,11 +212,16 @@ final class ShadowChecker
      * using lazy `SourceMap` computation only for `.tphp` files that actually reported diagnostics.
      *
      * @param list<CheckDiagnostic> $diagnostics
+     * @param (callable(ProgressEvent): void)|null $onProgress
      *
      * @return list<CheckDiagnostic>
      */
-    public function remapDiagnostics(array $diagnostics, string $projectRoot, string $shadowRoot): array
-    {
+    public function remapDiagnostics(
+        array $diagnostics,
+        string $projectRoot,
+        string $shadowRoot,
+        ?callable $onProgress = null,
+    ): array {
         $normProject = UriMapper::normalizePath($projectRoot);
         $realShadow = realpath($shadowRoot);
         $normShadow = UriMapper::normalizePath($realShadow !== false ? $realShadow : $shadowRoot);
@@ -185,7 +231,11 @@ final class ShadowChecker
         /** @var list<CheckDiagnostic> $remapped */
         $remapped = [];
 
-        foreach ($diagnostics as $diag) {
+        $totalDiags = \count($diagnostics);
+        foreach ($diagnostics as $idx => $diag) {
+            if ($onProgress !== null) {
+                $onProgress(['phase' => 'remap', 'done' => $idx + 1, 'total' => $totalDiags]);
+            }
             $rawFile = $diag['file'];
             if ($rawFile === '') {
                 $remapped[] = $diag;
@@ -340,14 +390,16 @@ final class ShadowChecker
      * and orphan pruning. Returns any `TranspileError`s found in checked `.tphp` files.
      *
      * @param list<string>|null $targetAbsPaths Null means check all project `.tphp` files
+     * @param (callable(ProgressEvent): void)|null $onProgress
      *
-     * @return list<CheckDiagnostic>
+     * @return array{diagnostics: list<CheckDiagnostic>, checkedFiles: int}
      */
     private function syncShadowWorkspace(
         ShadowWorkspace $workspace,
         string $projectRoot,
         string $shadowRoot,
         ?array $targetAbsPaths,
+        ?callable $onProgress = null,
     ): array {
         if (! is_dir($shadowRoot)) {
             @mkdir($shadowRoot, 0775, true);
@@ -439,6 +491,10 @@ final class ShadowChecker
         /** @var list<CheckDiagnostic> $transpileErrors */
         $transpileErrors = [];
 
+        $totalSyncFiles = \count($tphpFiles) + \count($phpFiles);
+        $syncedCount = 0;
+        $checkedFiles = 0;
+
         try {
             foreach ($tphpFiles as $tphpFile) {
                 $shadowPhp = $workspace->uriMapper()->toShadowPath($tphpFile);
@@ -446,6 +502,13 @@ final class ShadowChecker
                 $expectedShadowFiles[$shadowPhp] = true;
 
                 $isCheckedTarget = $targetAbsPaths === null || self::matchesTargetPath($tphpFile, $targetAbsPaths);
+                if ($isCheckedTarget) {
+                    $checkedFiles++;
+                }
+                $syncedCount++;
+                if ($onProgress !== null) {
+                    $onProgress(['phase' => 'sync', 'done' => $syncedCount, 'total' => $totalSyncFiles]);
+                }
                 $maxAncestorMtime = self::resolveMaxAncestorMtime(
                     $tphpFile,
                     $fileDirectParents,
@@ -497,6 +560,13 @@ final class ShadowChecker
             if (isset($shadowedPhpTargets[$shadowPhp])) {
                 continue;
             }
+            if ($targetAbsPaths === null || self::matchesTargetPath($phpFile, $targetAbsPaths)) {
+                $checkedFiles++;
+            }
+            $syncedCount++;
+            if ($onProgress !== null) {
+                $onProgress(['phase' => 'sync', 'done' => $syncedCount, 'total' => $totalSyncFiles]);
+            }
             $expectedShadowFiles[$shadowPhp] = true;
             $workspace->syncPhpFile($phpFile, 2);
         }
@@ -513,7 +583,10 @@ final class ShadowChecker
 
         self::pruneStaleShadowFiles($shadowRoot, $expectedShadowFiles);
 
-        return $transpileErrors;
+        return [
+            'diagnostics' => $transpileErrors,
+            'checkedFiles' => $checkedFiles,
+        ];
     }
 
     /**
@@ -908,11 +981,16 @@ final class ShadowChecker
 
     /**
      * @param list<string> $command
+     * @param (callable(ProgressEvent): void)|null $onProgress
      *
      * @return array{stdout: string, stderr: string, exitCode: int}|null
      */
-    private function runProcess(array $command, string $cwd): ?array
-    {
+    private function runProcess(
+        array $command,
+        string $cwd,
+        string $toolName = '',
+        ?callable $onProgress = null,
+    ): ?array {
         $descriptors = [
             0 => ['pipe', 'r'],
             1 => ['pipe', 'w'],
@@ -930,6 +1008,11 @@ final class ShadowChecker
 
         $stdout = '';
         $stderr = '';
+        $analyzeStart = microtime(true);
+
+        if ($onProgress !== null) {
+            $onProgress(['phase' => 'analyze', 'tool' => $toolName, 'elapsed' => 0.0]);
+        }
 
         while (true) {
             $read = [];
@@ -945,9 +1028,13 @@ final class ShadowChecker
 
             $write = null;
             $except = null;
-            $changed = @stream_select($read, $write, $except, 0, 200_000);
+            $changed = @stream_select($read, $write, $except, 0, 100_000);
             if ($changed === false) {
                 break;
+            }
+
+            if ($onProgress !== null) {
+                $onProgress(['phase' => 'analyze', 'tool' => $toolName, 'elapsed' => microtime(true) - $analyzeStart]);
             }
 
             foreach ($read as $stream) {

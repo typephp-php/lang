@@ -7,6 +7,7 @@ namespace TypePHP\Lang\Internal\Cli;
 use TypePHP\Internal\Cli\CliFormatter;
 use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Check\CheckOutputFormatter;
+use TypePHP\Lang\Internal\Check\CheckProgressRenderer;
 use TypePHP\Lang\Internal\Check\ShadowChecker;
 
 /**
@@ -35,6 +36,7 @@ final class CheckCommand
         $format = 'text';
         $shadowDir = null;
         $fresh = false;
+        $noProgress = false;
         /** @var list<string> $paths */
         $paths = [];
         /** @var list<string> $extraArgs */
@@ -59,6 +61,11 @@ final class CheckCommand
             }
             if ($arg === '--fresh') {
                 $fresh = true;
+
+                continue;
+            }
+            if ($arg === '--no-progress') {
+                $noProgress = true;
 
                 continue;
             }
@@ -146,14 +153,23 @@ final class CheckCommand
             : Config::getProjectRoot();
 
         $checker = $this->checker ?? new ShadowChecker();
-        $result = $checker->check(
-            projectRoot: $root,
-            tool: $tool,
-            paths: $paths,
-            extraArgs: $extraArgs,
-            shadowDirOverride: $shadowDir,
-            fresh: $fresh,
-        );
+        $progress = (! $noProgress && $format === 'text' && self::supportsProgress($errorStream))
+            ? new CheckProgressRenderer($errorStream)
+            : null;
+
+        try {
+            $result = $checker->check(
+                projectRoot: $root,
+                tool: $tool,
+                paths: $paths,
+                extraArgs: $extraArgs,
+                shadowDirOverride: $shadowDir,
+                fresh: $fresh,
+                onProgress: $progress !== null ? $progress->handle(...) : null,
+            );
+        } finally {
+            $progress?->clear();
+        }
 
         $rendered = CheckOutputFormatter::format(
             format: $format,
@@ -161,12 +177,38 @@ final class CheckCommand
             diagnostics: $result['diagnostics'],
             ok: $result['ok'],
             error: $result['error'],
+            checkedFiles: $result['checkedFiles'],
+            durationMs: $result['durationMs'],
         );
 
         $stream = (! $result['ok'] && $format === 'text') ? $errorStream : $outputStream;
         fwrite($stream, $rendered);
 
         return $result['exitCode'];
+    }
+
+    /**
+     * @param resource $stream
+     */
+    private static function supportsProgress($stream): bool
+    {
+        if (filter_var(getenv('CI'), \FILTER_VALIDATE_BOOLEAN)) {
+            return false;
+        }
+
+        if (strtolower((string) getenv('TERM')) === 'dumb') {
+            return false;
+        }
+
+        if (! \function_exists('stream_isatty') || ! @stream_isatty($stream)) {
+            return false;
+        }
+
+        if (\DIRECTORY_SEPARATOR === '\\' && \function_exists('sapi_windows_vt100_support')) {
+            return @sapi_windows_vt100_support($stream, true) || @sapi_windows_vt100_support($stream);
+        }
+
+        return true;
     }
 
     /**

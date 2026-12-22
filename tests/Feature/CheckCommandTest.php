@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use TypePHP\Lang\Internal\Check\AnalyzerAdapter;
 use TypePHP\Lang\Internal\Check\CheckOutputFormatter;
+use TypePHP\Lang\Internal\Check\CheckProgressRenderer;
 use TypePHP\Lang\Internal\Check\PhpStanAdapter;
 use TypePHP\Lang\Internal\Check\ShadowChecker;
 use TypePHP\Lang\Internal\Cli\CheckCommand;
@@ -129,18 +130,30 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
             ],
         ];
 
-        $text = CheckOutputFormatter::format('text', 'phpstan', $diags, true);
-        expect($text)->toContain('Static Analysis (phpstan)')
-            ->and($text)->toContain('src/Alpha.tphp')
-            ->and($text)->toContain('1 warning')
-            ->and($text)->toContain('src/Box.tphp')
-            ->and($text)->toContain('2 errors')
-            ->and($text)->toContain('10:5')
-            ->and($text)->toContain('[argument.type]')
-            ->and($text)->toContain('[return.type]')
-            ->and($text)->toContain('Found 2 error(s), 1 warning(s) in 2 file(s).')
-            ->and((int) strpos($text, 'src/Alpha.tphp'))->toBeLessThan((int) strpos($text, 'src/Box.tphp'))
-            ->and((int) strpos($text, '10:5'))->toBeLessThan((int) strpos($text, '20'))
+        $text = CheckOutputFormatter::format('text', 'phpstan', $diags, true, checkedFiles: 2, durationMs: 1420);
+        $plain = preg_replace('/\x1b\[[0-9;]*m/', '', $text) ?? $text;
+
+        expect($plain)->toContain('Check')
+            ->and($plain)->toContain('phpstan · 2 files · 1.42s')
+            ->and($plain)->toContain('╭─')
+            ->and($plain)->toContain('╰─')
+            ->and($plain)->toContain('src/Alpha.tphp · 1 warning')
+            ->and($plain)->toContain('src/Alpha.tphp:3')
+            ->and($plain)->toContain('src/Box.tphp · 2 errors')
+            ->and($plain)->toContain('src/Box.tphp:10:5')
+            ->and($plain)->toContain('src/Box.tphp:20')
+            ->and($plain)->toContain('[argument.type]')
+            ->and($plain)->toContain('[return.type]')
+            ->and($plain)->toContain('FAIL')
+            ->and($plain)->toContain('2 errors, 1 warning in 2 files')
+            ->and((int) strpos($plain, 'src/Alpha.tphp'))->toBeLessThan((int) strpos($plain, 'src/Box.tphp'))
+            ->and((int) strpos($plain, 'src/Box.tphp:10:5'))->toBeLessThan((int) strpos($plain, 'src/Box.tphp:20'))
+        ;
+
+        $cleanText = CheckOutputFormatter::format('text', 'phpstan', [], true, checkedFiles: 4, durationMs: 250);
+        expect($cleanText)->toContain('PASS')
+            ->and($cleanText)->toContain('No errors found.')
+            ->and($cleanText)->toContain('4 files · 250ms')
         ;
 
         $json = json_decode(CheckOutputFormatter::format('json', 'phpstan', $diags, true), true);
@@ -534,6 +547,99 @@ PHP;
                 ->and($remapped[1]['file'])->toBe('app/Collection/Collection.tphp')
                 ->and($remapped[1]['line'])->toBe(9)
             ;
+        } finally {
+            checkTestRemoveDir($tmpDir);
+            checkTestRemoveDir($shadowDir);
+        }
+    });
+
+    test('CheckProgressRenderer draws sync/analyze/remap progress frames and clears cleanly before final output', function () {
+        $stream = fopen('php://memory', 'r+');
+        expect($stream)->not()->toBeFalse();
+        /** @var resource $stream */
+
+        $renderer = new CheckProgressRenderer($stream);
+        $renderer->handle(['phase' => 'sync', 'done' => 1, 'total' => 2]);
+        $renderer->handle(['phase' => 'sync', 'done' => 2, 'total' => 2]);
+        $renderer->clear();
+
+        rewind($stream);
+        $raw = (string) stream_get_contents($stream);
+        fclose($stream);
+
+        expect($raw)->toContain('Syncing')
+            ->and($raw)->toContain('50%')
+            ->and($raw)->toContain('100%')
+            ->and($raw)->toContain('(2/2 files)')
+            ->and($raw)->toEndWith("\r\033[2K")
+        ;
+
+        $tmpDir = checkTestCreateDir('tphp-check-progress');
+        $shadowDir = checkTestCreateDir('tphp-check-progress-shadow');
+
+        try {
+            mkdir($tmpDir . '/src', 0777, true);
+            file_put_contents($tmpDir . '/src/Ok.tphp', "<?php\n\nfunction ok(): int { return 1; }\n");
+
+            $phases = [];
+            $fake = new class () implements AnalyzerAdapter {
+                public function name(): string
+                {
+                    return 'fake';
+                }
+
+                public function installHint(): string
+                {
+                    return 'install fake';
+                }
+
+                public function hasConfig(string $projectRoot): bool
+                {
+                    return true;
+                }
+
+                public function detectBinary(string $projectRoot): ?string
+                {
+                    return \PHP_BINARY;
+                }
+
+                public function buildCommand(string $binary, array $paths, array $extraArgs): array
+                {
+                    return [$binary, '-r', 'echo "[]";'];
+                }
+
+                public function parseOutput(string $stdout, string $stderr, int $exitCode): array
+                {
+                    return ['ok' => true, 'diagnostics' => [], 'error' => null];
+                }
+            };
+
+            $checker = new ShadowChecker([$fake]);
+            $res = $checker->check(
+                projectRoot: $tmpDir,
+                tool: 'fake',
+                shadowDirOverride: $shadowDir,
+                onProgress: static function (array $event) use (&$phases): void {
+                    $phases[] = $event['phase'];
+                },
+            );
+
+            expect($res['checkedFiles'])->toBe(1)
+                ->and($res['durationMs'])->toBeGreaterThanOrEqual(0)
+                ->and($phases)->toContain('sync')
+                ->and($phases)->toContain('analyze')
+                ->and($phases)->toContain('done')
+            ;
+
+            $out = fopen('php://memory', 'r+');
+            $err = fopen('php://memory', 'r+');
+            /** @var resource $out */
+            /** @var resource $err */
+            expect((new CheckCommand($tmpDir, $checker))->execute(['check', '--no-progress', '--shadow-dir=' . $shadowDir], $out, $err))->toBe(0);
+            rewind($err);
+            expect((string) stream_get_contents($err))->toBe('');
+            fclose($out);
+            fclose($err);
         } finally {
             checkTestRemoveDir($tmpDir);
             checkTestRemoveDir($shadowDir);
