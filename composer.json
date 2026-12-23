@@ -11,6 +11,9 @@
         "phpstan/phpstan": "^2.0",
         "laravel/pint": "^1.0"
     },
+    "suggest": {
+        "phpstan/phpstan": "Required for `tphp check` static analysis across .tphp and .php files (erased static-only, hybrid, or dual runtime + static enforcement)."
+    },
     "autoload": {
         "psr-4": {
             "TypePHP\\Lang\\": "src/"
