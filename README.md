@@ -1,8 +1,8 @@
 <h1 align="center">TypePHP Lang (<code>.tphp</code>)</h1>
 
 <p align="center">
-  <b>No mandatory dev build step. Zero DocBlock boilerplate. 1:1 exact line numbers.<br>
-  A typed PHP 8.3+ superset with native PHPDoc interop, PHPStan analysis, and runtime reified generics.</b>
+  <b>No mandatory build step. Zero DocBlock boilerplate. 1:1 exact line numbers.<br>
+  A typed PHP 8.3+ superset with native PHPDoc interop, PHPStan support, and reified generics.</b>
 </p>
 
 <p align="center">
@@ -16,83 +16,38 @@
 
 ---
 
-TypePHP Lang (`typephp/lang`) is a structural **`.tphp` → PHP 8.3+ transpiler**, **incremental AOT builder**, **PSR-12 formatter**, **PHPStan bridge (`tphp check`)**, and **stdio LSP proxy (`tphp lsp`)** powered by [`typephp/typephp`](https://github.com/typephp-php/typephp).
+TypePHP Lang (`typephp/lang`) compiles `.tphp` files on the fly (JIT) into clean, standard **PHP 8.3+ + PHPDoc** with exact **1-to-1 line numbers**, powered by [`typephp/typephp`](https://github.com/typephp-php/typephp) at runtime and reusable directly with **PHPStan** via `tphp check`.
 
-Write concise generics (`class Box<T>`), upper bounds (`of`), variance (`covariant` / `contravariant`), array shapes, refined scalars (`positive-int`), arrow callables (`(T) => R`), multi-line auto-capturing short closures (`fn (...) { ... }`), scoped `type` / `import type` aliases, `mutates` typestates, and `out` parameters — then **edit and run immediately via JIT** with zero build step in development.
+Choose **erased static-only generics** (`'enabled' => false` + `tphp check`), **runtime checks in dev/tests with zero prod overhead** (optional incremental `tphp build`), or **full live reification in production** from the exact same `.tphp` codebase.
 
-Unlike transpilers that require `.d.ts`-style declaration overlays or rewrite external libraries, `.tphp` works **bidirectionally on top of standard PHPDoc-annotated `.php` code**, lets you apply `<T>` syntax directly onto existing `@template` / `@phpstan-type` classes and Composer packages, and compiles down to clean, readable PHP 8.3+ with **zero lock-in** (`typephp/lang` can be uninstalled completely in production).
-
-**[Read the TypePHP Lang Documentation »](https://typephp.dev/lang/)** | **[Try It Online in the Playground »](https://typephp.dev/playground)** | **[TypePHP Core »](https://typephp.dev/)**
+**[Read the Documentation »](https://typephp.dev/lang/)** | **[Try It in the Playground »](https://typephp.dev/playground)** | **[TypePHP Core »](https://typephp.dev/)**
 
 ---
 
-## Try It Online
-
-Test `.tphp` syntax, inspect Phase 1 compiled PHP and Phase 2 transformed ASTs, and execute live PHP 8.5 directly in your browser via the **[Interactive WebAssembly Playground](https://typephp.dev/playground)**.
-
----
-
-## Installation
-
-Install `typephp/lang` as a development dependency via Composer (PHP 8.3+):
+## Install & Run
 
 ```bash
 composer require --dev typephp/lang
-```
-
-*(Optional)* Add PHPStan for offline static analysis via `tphp check`:
-
-```bash
-composer require --dev phpstan/phpstan
-```
-
-`typephp/typephp` is already a required dependency of `typephp/lang` and is installed automatically. Only require it directly if you want to **keep Phase 2 runtime enforcement in production** after `composer install --no-dev` removes `typephp/lang`:
-
-```bash
-composer require typephp/typephp
-```
-
-*Note: `typephp/lang` boots automatically via Composer's autoloader in 3 modes (`full` for runtime/tests, `preprocessor` for parallel test discovery like `pest --parallel` and `paratest`, and `skip` for tools like PHPStan, Pint, Psalm, and Composer).*
-
----
-
-## Three Ways to Run `.tphp`
-
-The exact same `.tphp` codebase supports three adoption strategies via `typephp.php` and `composer.json`:
-
-| Mode | Configuration | Runtime Cost | Best For |
-| :--- | :--- | :--- | :--- |
-| **Static-Only (Erased)** | `'enabled' => false` + `tphp check` in CI (`typephp/lang` in `require-dev`; `typephp/typephp` removed transitively by `--no-dev`) | **Zero** (native PHP 8.3+ hints only) | TypeScript-style workflows relying on PHPStan |
-| **Hybrid (Recommended)** | `'enabled' => true` in dev/tests + `tphp check` in CI (`typephp/lang` in `require-dev`, AOT-built for prod) | **Zero in prod** | Catching dynamic JSON/DB/API bugs in dev/tests with zero prod overhead |
-| **Full (Static + Runtime)** | `tphp check` in CI + promote `typephp/typephp` to direct `require` | Active `\WeakMap` & PHPDoc guards | Strict live enforcement (`throw` or `report` audit mode) in production |
-
----
-
-## Quick Start
-
-### 1. Initialize Configuration
-
-Create `typephp.php` (or safely append only the `'lang'` section to an existing one) and auto-scaffold `tphp_autoload.php`:
-
-```bash
 vendor/bin/tphp config:init
-# alias: vendor/bin/tphp init
+vendor/bin/tphp run script.tphp
 ```
 
-Run `composer dump-autoload` once if `tphp_autoload.php` was registered in `composer.json`.
+* PHP **8.3+** required. `typephp/typephp` is installed automatically as a dependency (only `composer require typephp/typephp` directly if you want Phase 2 runtime enforcement kept in prod after `composer install --no-dev`).
+* Optional static analysis: `composer require --dev phpstan/phpstan`, then run `vendor/bin/tphp check`.
+* **No build step required in dev:** run your Laravel/Symfony app or Pest/PHPUnit suites (`*Test.tphp`, serial or `--parallel`) directly.
 
-### 2. Write a `.tphp` File
+---
 
-No `declare(strict_types=1);` needed — `StrictTypesEnforcer` injects it automatically on line 1 with zero line-drift:
+## Highlights
+
+### 1. Concise Generics, Refinements, Shapes, Aliases & Typestates
 
 ```tphp
 <?php
 
-namespace App\Collections;
+type UserId = positive-int;
 
-use TypePHP\TypePHP;
-
-class Box<covariant T>
+class Box<covariant T of Animal = Dog>
 {
     public list<T> $items = [];
 
@@ -107,36 +62,55 @@ class Box<covariant T>
     }
 }
 
-$users = new Box<User>();
-$users->add(new User('Alice'));
-echo TypePHP::getGenericType($users); // App\Models\User
+class Session<TState of 'guest'|'auth' = 'guest'>
+{
+    public function login(): $this mutates <'auth'>
+    {
+        return $this;
+    }
+}
 
-$users->add(new Product('SKU-100'));
-// Throws TypePHP\Exception\TypeError on this exact .tphp line!
+function parseId(non-empty-string $raw, out UserId &$id): bool
+{
+    $id = (int) $raw;
+
+    return $id > 0;
+}
+
+$dogs = new Box<Dog>();
+$dogs->add(new Cat()); // Throws TypeError on this exact .tphp line!
 ```
 
-### 3. Run Immediately (No Build Step)
+*Automatically injects `declare(strict_types=1);` on line 1 (zero line-drift).*
 
-Mix `.tphp` and `.php` files freely inside your PSR-4 / classmap paths, run your app or **Pest** / **PHPUnit** suite normally, or execute any standalone script directly:
+### 2. Multi-Line Auto-Capturing Short Closures
 
-```bash
-vendor/bin/tphp run script.tphp
-# or with global shim installed (`vendor/bin/tphp shim:install`):
-tphp script.tphp
+Drop verbose `use (...)` lists on multi-line closures. Outer variables are captured automatically by value (including nested closures, `for` loops, destructuring, typed locals, and interpolation):
+
+```tphp
+$prefix = 'ORDER';
+$taxRate = 0.12;
+
+$buildReceipt = fn (positive-int $id, positive-int $cents): array<string, mixed> {
+    $withTax = fn (positive-int $amount): float {
+        return round(($amount / 100) * (1 + $taxRate), 2);
+    };
+
+    return [
+        'label' => "{$prefix}-{$id}",
+        'total' => $withTax($cents),
+    ];
+};
 ```
 
----
+### 3. Seamless Native PHP & PHPDoc Compatibility
 
-## See It In Action
-
-### 1. Bidirectional PHPDoc Interop (`.php` ↔ `.tphp`)
-
-Apply `.tphp` `<...>` syntax directly onto existing plain `.php` `@template` and `@phpstan-type` classes, functions, and Composer packages — **with zero declaration overlays**:
+No declaration overlays (`.d.ts`) and no flag-day migration: `.tphp` and plain `.php` live side by side in the same Composer package:
 
 ```tphp
 <?php
 
-// Box.php, Pricing.php, and helpers.php are plain .php files with standard PHPDocs
+// Box.php, Pricing.php, and helpers.php are ordinary .php files with PHPDocs
 use App\Collections\Box;
 use App\Models\User;
 use App\Types\Pricing;
@@ -148,211 +122,70 @@ import type Money from Pricing;
 
 $users = new Box<User>();
 $top = firstItem<positive-int>([100, 200]);
-```
 
-And typing untyped framework parent properties (such as Laravel Eloquent's `Model::$fillable` or `Model::$casts`, even across traits and wrapped autoloaders) safely strips the native PHP hint while keeping `@var` active — avoiding fatal inheritance errors automatically:
-
-```tphp
-class User extends \Illuminate\Database\Eloquent\Model
+// Untyped framework parent properties (e.g. Laravel Model::$fillable / $casts)
+// automatically strip the native PHP hint while keeping @var active:
+class Account extends \Illuminate\Database\Eloquent\Model
 {
     protected list<string> $fillable = ['name', 'email'];
     // Emits: /** @var list<string> */ protected $fillable = ['name', 'email'];
 }
 ```
 
-### 2. Multi-Line Auto-Capturing Short Closures
-
-Omit verbose `use (...)` lists on multi-line closures. `ClosureCaptureScanner` analyzes variables, nested closures, `for` loops, typed locals, destructuring, and interpolation, lowering cleanly to `function (...) use (...) { ... }` with 1-to-1 line numbers:
-
-```tphp
-$prefix = 'ORDER';
-$taxRate = 0.12;
-
-$buildReceipt = fn (positive-int $id, positive-int $cents): array<string, mixed> {
-    $withTax = fn (positive-int $amount): float {
-        return round(($amount / 100) * (1 + $taxRate), 2);
-    };
-
-    return ['label' => "{$prefix}-{$id}", 'total' => $withTax($cents)];
-};
-```
-
-### 3. Typestates (`mutates`) & Out Parameters (`out`)
-
-```tphp
-class Session<TState of 'guest'|'auth' = 'guest'>
-{
-    public function login(): $this mutates <'auth'>
-    {
-        return $this;
-    }
-
-    public function logout(): void mutates <'guest'> {}
-}
-
-function parsePositive(non-empty-string $raw, out positive-int &$id): bool
-{
-    $id = (int) $raw;
-
-    return $id > 0;
-}
-```
-
-### 4. Scoped & File-Level Type Aliases
-
-```tphp
-type UserId = positive-int;
-type Unused = string; // Never hoisted!
-
-class UserService
-{
-    type Pair<T, U = T> = array{0: T, 1: U};
-
-    public function register(UserId $id, Pair<non-empty-string> $names): void
-    {
-        // Only referenced aliases (and transitive deps) are hoisted to @phpstan-type
-    }
-}
-```
+* **Built-in PHP & C extensions:** Reify `ArrayObject`, `SplFixedArray`, `WeakMap`, `usort`, `ext-json`, `ext-pdo`, and more via standard `.stub` files.
+* **Plain `.php` callers:** Existing `.php` code consumes `.tphp` classes as standard PHP 8.3+ + PHPDocs.
 
 ---
 
 ## Live Diagnostics (Zero Line-Drift)
 
-Because Phase 1 preserves exact **1-to-1 line numbers** and runs through PHP's stream wrapper, web exception handlers (**Laravel**, **Symfony**) and CLI test runners (**Pest**, **PHPUnit**) highlight **the exact failing line inside your `.tphp` file**:
-
-### Web Framework Trace (Laravel 13)
 <p align="center">
   <img src=".github/assets/laravel-error-screen.png" alt="Laravel 13 TypePHP Error Trace in HomeController.tphp" width="100%">
 </p>
 
-### Web Framework Trace (Symfony + Doctrine `ArrayCollection`)
 <p align="center">
   <img src=".github/assets/symfony-error-screen.png" alt="Symfony Exception Trace in WebController.tphp with Doctrine ArrayCollection" width="100%">
 </p>
 
-### CLI Test Runner Trace (Pest PHP)
 <p align="center">
   <img src=".github/assets/pest-error-screen.png" alt="Pest CLI TypeError Trace in SomeTest.tphp" width="100%">
 </p>
 
 ---
 
-## Static Analysis (`tphp check`)
+## Tooling & Editor Support
 
-Run real **PHPStan** across both `.tphp` and plain `.php` files together — inheriting **Larastan**, **`phpstan-symfony`**, **`phpstan-doctrine`**, **`phpstan-phpunit`**, and existing `phpstan-baseline.neon` files with zero manual changes:
+Everything ships in one CLI (`vendor/bin/tphp`) plus zero-config IDE extensions:
 
-```bash
-vendor/bin/tphp check                            # Auto-detects phpstan & phpstan.neon*
-vendor/bin/tphp check app/ src/Box.tphp          # Check specific paths
-vendor/bin/tphp check --format=json              # Machine-readable JSON output
-vendor/bin/tphp check --format=github            # GitHub Actions PR annotations
-vendor/bin/tphp check app -- --level=max         # Forward raw flags after `--`
-```
-
-Because runtime/AOT output squishes multiple PHPDoc tags onto a single line for 1-to-1 line preservation, `tphp check` compiles `.tphp` files using `lspMode: true` multi-line PHPDocs inside an isolated `<tmp>/tphp-check-<hash>` workspace, rewrites `.tphp` → `.php` on shadow copies of NEON configs/baselines (never touching your real files), and remaps every finding back to clickable `file.tphp:line` locations via `SourceMap`.
-
-*(See [Static Analysis (`tphp check`)](https://typephp.dev/lang/docs/toolchain/static-analysis) for details on how PHPStan handles `@template-bind`, unassigned inline `new Box<T>()`, and one-shot `@var` typed locals.)*
-
----
-
-## Incremental AOT Builds & Production Deployments
-
-`tphp build` is **optional during development** and lets you uninstall `typephp/lang` completely before deploying (`composer install --no-dev`):
-
-```bash
-# Plan A: Isolated dist/ build (default; emits dist/autoload.php + .tphp-build-manifest.json)
-vendor/bin/tphp build --force --strict --no-hooks
-composer install --no-dev --optimize-autoloader --classmap-authoritative
-
-# Plan B: Side-by-side build (zero bridge code per request)
-vendor/bin/tphp build --side-by-side --force --strict --no-hooks
-vendor/bin/tphp bridge:remove
-composer install --no-dev --optimize-autoloader --classmap-authoritative
-```
-
-* **Manifest-backed incremental builds:** Tracks `Transpiler::CACHE_VERSION`, build options, file/output content hashes, cached symbols, and external `.php` ancestors (`git checkout` rollbacks, same-second edits, tampered outputs, and `composer update` ancestor changes invalidate accurately while `touch()` skips cleanly).
-* **Zero runtime scanning in production:** `dist/autoload.php` injects a static classmap directly into Composer's `ClassLoader::addClassMap()` (compatible with `--classmap-authoritative` and `--apcu-autoloader`).
-* **Production auditing (`--strict`):** `BuildAuditor` and `AotRequireRewriter` flag raw `.tphp` entries in `composer.json`, uncompiled `require`/`include` targets, unguarded Composer scripts, and missing bridges.
-
----
-
-## Editor Support (VS Code & PhpStorm)
-
-No manual LSP setup required. Install the extension and open any `.tphp` file — `tphp lsp` runs a regex-free stdio proxy over **`phpantom_lsp`** (auto-downloaded once per machine; opt out with `TPHP_NO_AUTO_DOWNLOAD=1`):
-
-* **VS Code:** [`ReymartCalicdan.typephp-lang`](https://marketplace.visualstudio.com/items?itemName=ReymartCalicdan.typephp-lang) · [GitHub (`typephp-php/typephp-vscode`)](https://github.com/typephp-php/typephp-vscode)
-  TextMate highlighting, live `.tphp`/`.php`/Composer watchers, CodeLens hydration, multi-root & WSL support, and non-locking Windows launches.
-* **PhpStorm / JetBrains IDEs:** [`TypePHP (.tphp)`](https://plugins.jetbrains.com/plugin/37465-typephp--tphp-) · [GitHub (`typephp-php/typephp-phpstorm`)](https://github.com/typephp-php/typephp-phpstorm)
-  Native IntelliJ Platform LSP API (zero LSP4IJ dependency), exclusive `Ctrl+Alt+L` LSP formatting, status bar widget, **Settings → Tools → TypePHP (.tphp)**, `TypePhpDocblockEnterHandler`, and automatic WSL / GUI `PATH` resolution.
-
-Both editors deliver generic member completion, completion inside `<...>`, `import type` auto-imports, `fn (...) { ... }` outer-variable completions, `.tphp`-native hover signatures (including `vendor/` PHPDoc libraries and `{@inheritDoc}`), `F2` rename, formatting, and high-signal structural diagnostics (`GenericArityChecker`, `UnusedTemplateChecker`, `TphpStructureChecker`, PHP syntax & undefined symbols) with zero static mismatch noise.
-
----
-
-## CLI Reference
-
-| Command | Description |
-| :--- | :--- |
-| `tphp config:init` *(alias: `init`)* | Create `typephp.php` or append `'lang'`, and scaffold/register `tphp_autoload.php` |
-| `tphp run <script.tphp>` | Execute a `.tphp` or `.php` script via JIT with filtered source traces |
-| `tphp check [--tool=phpstan] [--format=text\|json\|github]` | Run PHPStan across `.tphp` and `.php` files with exact `.tphp:line` reporting |
-| `tphp fmt [--check] [--tab-size=N] [--tabs] [paths...]` | Fail-safe, regex-free PSR-12 + `.tphp` formatter |
-| `tphp build [--out=dir\|--side-by-side] [--force] [--no-incremental] [--strict] [--no-hooks]` | Incremental manifest-backed AOT build, `dist/autoload.php`, audit & hooks |
-| `tphp clean [--out=dir\|--side-by-side\|--shadow [--all]]` | Remove generated `.php` artifacts/manifests or temporary shadow workspaces |
-| `tphp bridge:remove [--keep-file] [--no-composer-update]` | Unregister and remove `tphp_autoload.php` |
-| `tphp lsp [--backend=cmd] [--install-backend] [--no-auto-install]` | Start the stdio `phpantom_lsp` proxy server |
-| `tphp shim:install` / `tphp shim:uninstall` | Install or remove global `tphp` / `tphp.bat` launcher shims safely |
-| `tphp cache:warm` / `cache:clear` / `cache:rebuild` | Proxied TypePHP JIT transform cache commands |
-| `tphp report` / `report:merge` / `report:clear` | Proxied TypePHP violation audit report commands |
+* **Static Analysis:** `vendor/bin/tphp check` runs real **PHPStan** across `.tphp` and `.php` files (inheriting Larastan, Symfony, Doctrine & `.tphp` baselines).
+* **Formatting:** `vendor/bin/tphp fmt [--check]` formats `.tphp` files (PSR-12 + `.tphp` syntax, fail-safe).
+* **Optional AOT Builds:** `vendor/bin/tphp build --strict` compiles incrementally to `dist/` (or `--side-by-side`) so `typephp/lang` can be uninstalled in production.
+* **VS Code:** [`ReymartCalicdan.typephp-lang`](https://marketplace.visualstudio.com/items?itemName=ReymartCalicdan.typephp-lang) ([GitHub](https://github.com/typephp-php/typephp-vscode))
+* **PhpStorm / JetBrains:** [`TypePHP (.tphp)`](https://plugins.jetbrains.com/plugin/37465-typephp--tphp-) ([GitHub](https://github.com/typephp-php/typephp-phpstorm))
 
 ---
 
 ## Documentation
 
-Full documentation lives at **[typephp.dev/lang/](https://typephp.dev/lang/)**:
+For full syntax guides, configuration, Laravel/Symfony deployment recipes, PHPStan limitations, and CLI reference, visit **[typephp.dev/lang/](https://typephp.dev/lang/)**:
 
-* [Installation & Requirements](https://typephp.dev/lang/docs/getting-started/installation)
-* [Quick Start](https://typephp.dev/lang/docs/getting-started/quick-start)
-* [Configuration (`typephp.php`)](https://typephp.dev/lang/docs/getting-started/configuration)
-* [Comparison with Alternatives](https://typephp.dev/lang/docs/getting-started/comparison)
-* [Generics, Bounds & Variance](https://typephp.dev/lang/docs/syntax/generics-and-variance)
-* [Multi-Line Short Closures](https://typephp.dev/lang/docs/syntax/multi-line-short-closures)
-* [Properties, Hooks & Constants](https://typephp.dev/lang/docs/syntax/properties-hooks-and-constants)
-* [Type Aliases & Imports](https://typephp.dev/lang/docs/syntax/type-aliases-and-imports)
-* [Typestates & Out Parameters](https://typephp.dev/lang/docs/syntax/typestates-and-out-params)
-* [PHP & PHPDoc Interop](https://typephp.dev/lang/docs/toolchain/php-interop)
-* [Native PHP, C Extensions & Stubs](https://typephp.dev/lang/docs/toolchain/native-php-and-stubs)
-* [Static Analysis (`tphp check`)](https://typephp.dev/lang/docs/toolchain/static-analysis)
-* [CLI, AOT Builds & Production Deployments](https://typephp.dev/lang/docs/toolchain/cli-and-builds)
-* [Formatter (`tphp fmt`)](https://typephp.dev/lang/docs/toolchain/formatter)
-* [Editor Plugins & LSP](https://typephp.dev/lang/docs/ide/lsp-and-editors)
-* [Architecture & Source Maps](https://typephp.dev/lang/docs/reference/architecture-and-sourcemaps)
-* [FAQ](https://typephp.dev/lang/docs/faq)
+* [Installation & Quick Start](https://typephp.dev/lang/docs/getting-started/installation) · [Configuration](https://typephp.dev/lang/docs/getting-started/configuration) · [Comparison](https://typephp.dev/lang/docs/getting-started/comparison)
+* [Generics & Variance](https://typephp.dev/lang/docs/syntax/generics-and-variance) · [Multi-Line Short Closures](https://typephp.dev/lang/docs/syntax/multi-line-short-closures) · [Aliases & Imports](https://typephp.dev/lang/docs/syntax/type-aliases-and-imports) · [Typestates & Out Params](https://typephp.dev/lang/docs/syntax/typestates-and-out-params)
+* [PHP & PHPDoc Interop](https://typephp.dev/lang/docs/toolchain/php-interop) · [Native PHP & Stubs](https://typephp.dev/lang/docs/toolchain/native-php-and-stubs) · [Static Analysis (`tphp check`)](https://typephp.dev/lang/docs/toolchain/static-analysis) · [CLI & AOT Builds](https://typephp.dev/lang/docs/toolchain/cli-and-builds) · [Editor Plugins & LSP](https://typephp.dev/lang/docs/ide/lsp-and-editors) · [FAQ](https://typephp.dev/lang/docs/faq)
 
 ---
 
-## Credits & Special Thanks
+## Credits
 
-* **[`typephp/typephp`](https://github.com/typephp-php/typephp):** The pure-PHP runtime type enforcement and `\WeakMap` reified generics engine underneath `.tphp`.
-* **[PHPStan](https://phpstan.org/) & [`phpstan/phpdoc-parser`](https://github.com/phpstan/phpdoc-parser)** (Ondřej Mirtes & contributors): Defines the modern PHP type standard targeted by `.tphp`, powers `typephp/typephp`'s PHPDoc parsing, and drives `tphp check` static analysis.
-* **[`nikic/php-parser`](https://github.com/nikic/PHP-Parser)** (Nikita Popov & contributors): Powers fail-safe syntax validation in `tphp fmt` and AST transformation in `typephp/typephp`.
-* **[`phpantom_lsp`](https://github.com/PHPantom-dev/phpantom_lsp):** The fast upstream PHP Language Server powering completions, navigation, references, rename, and undefined-symbol diagnostics behind `tphp lsp`.
-
----
-
-## Sponsors
-
-Want to support the open-source development and maintenance of TypePHP? [Sponsor me on GitHub »](https://github.com/sponsors/rcalicdan)
+* **[`typephp/typephp`](https://github.com/typephp-php/typephp)**: runtime enforcement & `\WeakMap` reified generics engine.
+* **[PHPStan](https://phpstan.org/) & [`phpstan/phpdoc-parser`](https://github.com/phpstan/phpdoc-parser)**: modern PHP type standard & `tphp check` backend.
+* **[`nikic/php-parser`](https://github.com/nikic/PHP-Parser)**: fail-safe formatter validation & AST transformation.
+* **[`phpantom_lsp`](https://github.com/PHPantom-dev/phpantom_lsp)**: upstream PHP Language Server behind `tphp lsp`.
 
 ---
 
-## Contributing
+## Sponsors & Contributing
 
-Contributions, bug reports, and framework compatibility feedback are welcome — feel free to open issues or pull requests on GitHub. Run `composer qa` (Pint, PHPStan level max, and Pest) before submitting changes.
+Support development via [GitHub Sponsors »](https://github.com/sponsors/rcalicdan). Issues and PRs are welcome. Run `composer qa` before submitting.
 
----
-
-## License
-
-TypePHP Lang is open-source software licensed under the [MIT License](https://choosealicense.com/licenses/mit/).
+Licensed under the [MIT License](https://choosealicense.com/licenses/mit/).
