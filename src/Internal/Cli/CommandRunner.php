@@ -155,7 +155,7 @@ final class CommandRunner
 
         fwrite($outputStream, '  ' . $c('AOT BUILD (.tphp -> .php files)', 'yellow') . "\n");
         fwrite($outputStream, self::formatHelpLine('build', '[--out=dir|--side-by-side] [--force]', 'Compile .tphp to .php (+ --copy-php, --no-autoload, --init-bridge, --strict)'));
-        fwrite($outputStream, self::formatHelpLine('clean', '[--out=dir|--side-by-side]', 'Remove AOT-compiled .php files (keeps handwritten .php)'));
+        fwrite($outputStream, self::formatHelpLine('clean', '[--out=dir|--side-by-side|--shadow]', 'Remove AOT-compiled .php files or temporary shadow workspaces'));
         fwrite($outputStream, self::formatHelpLine('bridge:remove', '[--bridge=path] [--keep-file]', 'Remove tphp_autoload.php from disk and composer.json'));
         fwrite($outputStream, "\n");
 

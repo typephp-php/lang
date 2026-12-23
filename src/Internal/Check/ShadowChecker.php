@@ -13,6 +13,7 @@ use TypePHP\Lang\Exception\TranspileError;
 use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Lsp\UriMapper;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
+use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\Lang\Lang;
 use TypePHP\Lang\SourceMap;
 
@@ -154,7 +155,7 @@ final class ShadowChecker
 
         $shadowRoot = $this->resolveShadowRoot($normProject, $shadowDirOverride);
         if ($fresh && is_dir($shadowRoot) && self::isSafeShadowDeleteTarget($shadowRoot, $normProject)) {
-            self::removeDirRecursive($shadowRoot);
+            ShadowWorkspace::deleteDirectorySafe($shadowRoot);
         }
 
         $workspace = new ShadowWorkspace($normProject, $shadowRoot);
@@ -444,6 +445,10 @@ final class ShadowChecker
 
         $workspace->syncTopLevelComposerEntries();
 
+        $versionFile = $shadowRoot . '/' . ShadowWorkspace::VERSION_FILENAME;
+        $forceRecompile = ! is_file($versionFile)
+            || trim((string) @file_get_contents($versionFile)) !== Transpiler::CACHE_VERSION;
+
         /** @var list<string> $tphpFiles */
         $tphpFiles = [];
         /** @var list<string> $phpFiles */
@@ -564,7 +569,11 @@ final class ShadowChecker
                 $srcMtime = @filemtime($tphpFile);
                 $outMtime = is_file($shadowPhp) && ! is_link($shadowPhp) ? @filemtime($shadowPhp) : false;
                 $effectiveMtime = $srcMtime !== false ? max($srcMtime, $maxAncestorMtime) : false;
-                $isFresh = ! $isCheckedTarget && $effectiveMtime !== false && $outMtime !== false && $outMtime >= $effectiveMtime;
+                $isFresh = ! $forceRecompile
+                    && ! $isCheckedTarget
+                    && $effectiveMtime !== false
+                    && $outMtime !== false
+                    && $outMtime >= $effectiveMtime;
 
                 if ($isFresh) {
                     continue;
@@ -596,6 +605,11 @@ final class ShadowChecker
             }
         } finally {
             HierarchySymbolScanner::setSourceOverrides([]);
+        }
+
+        $expectedShadowFiles[$versionFile] = true;
+        if ($forceRecompile && is_dir($shadowRoot)) {
+            @file_put_contents($versionFile, Transpiler::CACHE_VERSION);
         }
 
         foreach ($phpFiles as $phpFile) {
@@ -720,7 +734,7 @@ final class ShadowChecker
                 continue;
             }
             $name = $item->getFilename();
-            if ($name === 'vendor' || $name === 'composer.json' || $name === 'composer.lock') {
+            if ($name === 'vendor' || $name === 'composer.json' || $name === 'composer.lock' || $name === ShadowWorkspace::VERSION_FILENAME) {
                 continue;
             }
 
@@ -1125,11 +1139,7 @@ final class ShadowChecker
             return UriMapper::normalizePath(trim($shadowDirOverride));
         }
 
-        $rawTmp = sys_get_temp_dir();
-        $realTmp = realpath($rawTmp);
-        $normTmp = UriMapper::normalizePath($realTmp !== false ? $realTmp : $rawTmp);
-
-        return $normTmp . '/tphp-check-' . substr(sha1($normProject), 0, 12);
+        return ShadowWorkspace::defaultShadowRoot($normProject, 'tphp-check-');
     }
 
     private static function isSafeShadowDeleteTarget(string $shadowRoot, string $projectRoot): bool
@@ -1145,32 +1155,6 @@ final class ShadowChecker
         }
 
         return UriMapper::relativePathIfInside($projectRoot, $normShadow) === null;
-    }
-
-    private static function removeDirRecursive(string $dir): void
-    {
-        $iter = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-            RecursiveIteratorIterator::CHILD_FIRST,
-        );
-
-        foreach ($iter as $item) {
-            if (! ($item instanceof SplFileInfo)) {
-                continue;
-            }
-            $path = $item->getPathname();
-            $useRmdir = \DIRECTORY_SEPARATOR === '\\'
-                ? ($item->isDir() || ($item->isLink() && ! is_file($path)))
-                : (! $item->isLink() && $item->isDir());
-
-            if ($useRmdir) {
-                @rmdir($path);
-            } else {
-                @unlink($path);
-            }
-        }
-
-        @rmdir($dir);
     }
 
     /**

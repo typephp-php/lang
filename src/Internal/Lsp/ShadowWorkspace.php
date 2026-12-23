@@ -9,6 +9,7 @@ use RecursiveCallbackFilterIterator;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
+use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\Lang\Lang;
 
 /**
@@ -19,6 +20,8 @@ use TypePHP\Lang\Lang;
  */
 final class ShadowWorkspace
 {
+    public const VERSION_FILENAME = '.tphp-version';
+
     private const SKIP_DIRS = [
         '.git' => true,
         'vendor' => true,
@@ -39,15 +42,23 @@ final class ShadowWorkspace
         $realProject = realpath($projectRoot);
         $normProject = UriMapper::normalizePath($realProject !== false ? $realProject : $projectRoot);
 
+        $shadowRoot = $shadowRootOverride !== null && $shadowRootOverride !== ''
+            ? UriMapper::normalizePath($shadowRootOverride)
+            : self::defaultShadowRoot($normProject, 'tphp-lsp-');
+
+        $this->uriMapper = new UriMapper($normProject, $shadowRoot);
+    }
+
+    public static function defaultShadowRoot(string $projectRoot, string $prefix = 'tphp-lsp-'): string
+    {
+        $realProject = realpath($projectRoot);
+        $normProject = UriMapper::normalizePath($realProject !== false ? $realProject : $projectRoot);
+
         $rawTmp = sys_get_temp_dir();
         $realTmp = realpath($rawTmp);
         $normTmp = UriMapper::normalizePath($realTmp !== false ? $realTmp : $rawTmp);
 
-        $shadowRoot = $shadowRootOverride !== null && $shadowRootOverride !== ''
-            ? UriMapper::normalizePath($shadowRootOverride)
-            : $normTmp . '/tphp-lsp-' . substr(sha1($normProject), 0, 12);
-
-        $this->uriMapper = new UriMapper($normProject, $shadowRoot);
+        return $normTmp . '/' . $prefix . substr(sha1($normProject), 0, 12);
     }
 
     public function uriMapper(): UriMapper
@@ -69,6 +80,10 @@ final class ShadowWorkspace
         }
 
         $this->syncTopLevelComposerEntries();
+
+        $versionFile = $shadowRoot . '/' . self::VERSION_FILENAME;
+        $forceRecompile = ! is_file($versionFile)
+            || trim((string) @file_get_contents($versionFile)) !== Transpiler::CACHE_VERSION;
 
         if (! is_dir($projectRoot)) {
             return;
@@ -115,7 +130,11 @@ final class ShadowWorkspace
         foreach ($tphpFiles as $tphpFile) {
             $shadowPhp = $this->uriMapper->toShadowPath($tphpFile);
             $shadowedTargets[$shadowPhp] = true;
-            $this->syncTphpFileFromDisk($tphpFile, $shadowPhp);
+            $this->syncTphpFileFromDisk($tphpFile, $shadowPhp, $forceRecompile);
+        }
+
+        if ($forceRecompile && is_dir($shadowRoot)) {
+            @file_put_contents($versionFile, Transpiler::CACHE_VERSION);
         }
 
         foreach ($phpFiles as $phpFile) {
@@ -239,9 +258,9 @@ final class ShadowWorkspace
         return $shadowPhp;
     }
 
-    private function syncTphpFileFromDisk(string $realTphpPath, string $shadowPhp): void
+    private function syncTphpFileFromDisk(string $realTphpPath, string $shadowPhp, bool $force = false): void
     {
-        if (is_file($shadowPhp) && ! is_link($shadowPhp)) {
+        if (! $force && is_file($shadowPhp) && ! is_link($shadowPhp)) {
             clearstatcache(true, $realTphpPath);
             clearstatcache(true, $shadowPhp);
             $srcMtime = @filemtime($realTphpPath);
@@ -383,5 +402,116 @@ final class ShadowWorkspace
         }
 
         @unlink($path);
+    }
+
+    /**
+     * Removes temporary `tphp-lsp-*` and `tphp-check-*` shadow workspaces safely without
+     * traversing symlinks or Windows NTFS junctions into real `vendor/` directories.
+     *
+     * @return list<string> Removed directory paths
+     */
+    public static function cleanShadowWorkspaces(string $projectRoot, bool $all = false): array
+    {
+        $realProject = realpath($projectRoot);
+        $normProject = UriMapper::normalizePath($realProject !== false ? $realProject : $projectRoot);
+
+        $rawTmp = sys_get_temp_dir();
+        $realTmp = realpath($rawTmp);
+        $normTmp = UriMapper::normalizePath($realTmp !== false ? $realTmp : $rawTmp);
+
+        /** @var list<string> $candidates */
+        $candidates = [];
+
+        if (! $all) {
+            $candidates[] = self::defaultShadowRoot($normProject, 'tphp-lsp-');
+            $candidates[] = self::defaultShadowRoot($normProject, 'tphp-check-');
+        } elseif (is_dir($normTmp)) {
+            foreach (new FilesystemIterator($normTmp, FilesystemIterator::SKIP_DOTS) as $item) {
+                if (! ($item instanceof SplFileInfo)) {
+                    continue;
+                }
+                if (self::isManagedShadowDirName($item->getFilename())) {
+                    $candidates[] = UriMapper::normalizePath($item->getPathname());
+                }
+            }
+            sort($candidates);
+        }
+
+        /** @var list<string> $removed */
+        $removed = [];
+
+        foreach ($candidates as $dir) {
+            if (is_link($dir) || self::isWindowsDirectoryLink($dir) || ! is_dir($dir)) {
+                continue;
+            }
+            if (UriMapper::relativePathIfInside($dir, $normTmp) === null) {
+                continue;
+            }
+            if (UriMapper::pathsEqual($dir, $normProject) || UriMapper::relativePathIfInside($normProject, $dir) !== null) {
+                continue;
+            }
+
+            if (self::deleteDirectorySafe($dir)) {
+                $removed[] = $dir;
+            }
+        }
+
+        return $removed;
+    }
+
+    /**
+     * Recursively deletes a directory while safely unlinking symlinks and removing
+     * Windows NTFS junctions without recursing into link targets (like `vendor/`).
+     */
+    public static function deleteDirectorySafe(string $dir): bool
+    {
+        if (is_link($dir) || self::isWindowsDirectoryLink($dir)) {
+            self::removeLinkOrFile($dir);
+
+            return ! file_exists($dir);
+        }
+
+        if (! is_dir($dir)) {
+            return ! file_exists($dir);
+        }
+
+        foreach (new FilesystemIterator($dir, FilesystemIterator::SKIP_DOTS) as $item) {
+            if (! ($item instanceof SplFileInfo)) {
+                continue;
+            }
+
+            $path = $item->getPathname();
+
+            if ($item->isLink() || self::isWindowsDirectoryLink($path)) {
+                self::removeLinkOrFile($path);
+
+                continue;
+            }
+
+            if ($item->isDir()) {
+                self::deleteDirectorySafe($path);
+
+                continue;
+            }
+
+            if (! @unlink($path) && \DIRECTORY_SEPARATOR === '\\') {
+                @rmdir($path);
+            }
+        }
+
+        return @rmdir($dir);
+    }
+
+    private static function isManagedShadowDirName(string $name): bool
+    {
+        if (str_starts_with($name, 'tphp-lsp-') && \strlen($name) === 21) {
+            return ctype_xdigit(substr($name, 9));
+        }
+
+        if (str_starts_with($name, 'tphp-check-') && \strlen($name) === 23) {
+            return ctype_xdigit(substr($name, 11));
+        }
+
+        return false;
     }
 }
