@@ -920,7 +920,11 @@ final class ShadowChecker
         foreach ($candidates as $prefix) {
             if (\DIRECTORY_SEPARATOR === '\\') {
                 $winPrefix = str_replace('/', '\\', $prefix);
-                $cleaned = str_ireplace([$winPrefix . '\\', $winPrefix, $prefix . '/', $prefix], ['', '.', '', '.'], $cleaned);
+                $cleaned = str_ireplace(
+                    [$winPrefix . '\\', $winPrefix . '/', $prefix . '/', $prefix . '\\', $winPrefix, $prefix],
+                    ['', '', '', '', '.', '.'],
+                    $cleaned,
+                );
             } else {
                 $cleaned = str_replace([$prefix . '/', $prefix], ['', '.'], $cleaned);
             }
