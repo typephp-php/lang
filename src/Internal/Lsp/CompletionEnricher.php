@@ -3637,10 +3637,14 @@ final class CompletionEnricher
 
         /**
          * @var list<array{
-         *     kind: 'file'|'classlike'|'callable'|'short_fn'|'block',
+         *     kind: 'file'|'classlike'|'callable'|'short_fn'|'short_arrow'|'block',
          *     startIdx: int,
          *     fnIdx: int,
-         *     params: array<string, true>
+         *     params: array<string, true>,
+         *     pDepth: int,
+         *     bDepth: int,
+         *     cDepth: int,
+         *     tDepth: int
          * }> $stack
          */
         $stack = [[
@@ -3648,6 +3652,10 @@ final class CompletionEnricher
             'startIdx' => 0,
             'fnIdx' => 0,
             'params' => [],
+            'pDepth' => 0,
+            'bDepth' => 0,
+            'cDepth' => 0,
+            'tDepth' => 0,
         ]];
 
         $pendingClassLike = false;
@@ -3686,6 +3694,32 @@ final class CompletionEnricher
                 continue;
             }
 
+            while ($stack !== []) {
+                $topArrow = $stack[\count($stack) - 1];
+                if ($topArrow['kind'] !== 'short_arrow') {
+                    break;
+                }
+                if (
+                    $topArrow['pDepth'] === 0
+                    && $topArrow['bDepth'] === 0
+                    && $topArrow['cDepth'] === 0
+                    && (
+                        $tok->text === ';'
+                        || $tok->text === ','
+                        || $tok->text === ')'
+                        || $tok->text === ']'
+                        || TokenStream::isCloseBrace($tok)
+                        || ($tok->text === ':' && $topArrow['tDepth'] === 0)
+                    )
+                ) {
+                    array_pop($stack);
+
+                    continue;
+                }
+
+                break;
+            }
+
             if (TokenStream::isOpenBrace($tok)) {
                 if ($pendingShortFn) {
                     $stack[] = [
@@ -3693,6 +3727,10 @@ final class CompletionEnricher
                         'startIdx' => $i + 1,
                         'fnIdx' => $pendingShortFnIdx,
                         'params' => $pendingShortFnParams,
+                        'pDepth' => 0,
+                        'bDepth' => 0,
+                        'cDepth' => 0,
+                        'tDepth' => 0,
                     ];
                 } elseif ($pendingClassLike) {
                     $stack[] = [
@@ -3700,6 +3738,10 @@ final class CompletionEnricher
                         'startIdx' => $i + 1,
                         'fnIdx' => $i,
                         'params' => [],
+                        'pDepth' => 0,
+                        'bDepth' => 0,
+                        'cDepth' => 0,
+                        'tDepth' => 0,
                     ];
                 } elseif ($pendingCallable) {
                     $stack[] = [
@@ -3707,6 +3749,10 @@ final class CompletionEnricher
                         'startIdx' => $pendingCallableStartIdx,
                         'fnIdx' => $i,
                         'params' => [],
+                        'pDepth' => 0,
+                        'bDepth' => 0,
+                        'cDepth' => 0,
+                        'tDepth' => 0,
                     ];
                 } else {
                     $stack[] = [
@@ -3714,6 +3760,10 @@ final class CompletionEnricher
                         'startIdx' => $i + 1,
                         'fnIdx' => $i,
                         'params' => [],
+                        'pDepth' => 0,
+                        'bDepth' => 0,
+                        'cDepth' => 0,
+                        'tDepth' => 0,
                     ];
                 }
 
@@ -3747,6 +3797,16 @@ final class CompletionEnricher
             }
 
             if ($pendingShortFn && $tok->id === \T_DOUBLE_ARROW) {
+                $stack[] = [
+                    'kind' => 'short_arrow',
+                    'startIdx' => $i + 1,
+                    'fnIdx' => $pendingShortFnIdx,
+                    'params' => $pendingShortFnParams,
+                    'pDepth' => 0,
+                    'bDepth' => 0,
+                    'cDepth' => 0,
+                    'tDepth' => 0,
+                ];
                 $pendingShortFn = false;
                 $pendingShortFnParams = [];
 
@@ -3834,18 +3894,41 @@ final class CompletionEnricher
                     break;
                 }
             }
+
+            if ($stack !== [] && $stack[\count($stack) - 1]['kind'] === 'short_arrow') {
+                $topIdx = \count($stack) - 1;
+                $arrowFrame = $stack[$topIdx];
+                if ($tok->text === '(') {
+                    $arrowFrame['pDepth']++;
+                } elseif ($tok->text === ')' && $arrowFrame['pDepth'] > 0) {
+                    $arrowFrame['pDepth']--;
+                } elseif ($tok->text === '[') {
+                    $arrowFrame['bDepth']++;
+                } elseif ($tok->text === ']' && $arrowFrame['bDepth'] > 0) {
+                    $arrowFrame['bDepth']--;
+                } elseif ($arrowFrame['pDepth'] === 0 && $arrowFrame['bDepth'] === 0 && $tok->text === '?') {
+                    $arrowFrame['tDepth']++;
+                } elseif ($arrowFrame['pDepth'] === 0 && $arrowFrame['bDepth'] === 0 && $tok->text === ':' && $arrowFrame['tDepth'] > 0) {
+                    $arrowFrame['tDepth']--;
+                }
+                $stack[$topIdx] = $arrowFrame;
+            }
         }
 
-        /** @var list<array{kind: 'file'|'classlike'|'callable'|'short_fn'|'block', startIdx: int, fnIdx: int, params: array<string, true>}> $shortFnChain */
+        /** @var list<array{kind: 'file'|'classlike'|'callable'|'short_fn'|'short_arrow'|'block', startIdx: int, fnIdx: int, params: array<string, true>, pDepth: int, bDepth: int, cDepth: int, tDepth: int}> $shortFnChain */
         $shortFnChain = [];
         $anchorFrame = null;
+
+        if ($stack === [] || $stack[\count($stack) - 1]['kind'] !== 'short_fn') {
+            return [];
+        }
 
         for ($s = \count($stack) - 1; $s >= 0; $s--) {
             $frame = $stack[$s];
             if ($frame['kind'] === 'block') {
                 continue;
             }
-            if ($frame['kind'] === 'short_fn') {
+            if ($frame['kind'] === 'short_fn' || $frame['kind'] === 'short_arrow') {
                 $shortFnChain[] = $frame;
 
                 continue;

@@ -320,4 +320,87 @@ TPHP;
 
         expect(array_column($nestedItems, 'label'))->toBe(['$seed']);
     });
+
+    test('captures parameters and outer variables across single-expression fn => nesting multi-line fn {} closures and LSP completions', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function mixedArrowNesting(int $outer): array
+{
+    $twoLevel = fn (int $a): Closure => fn (int $b): int {
+        return $a + $b + $outer;
+    };
+
+    $threeLevel = fn (int $a): Closure {
+        return fn (int $b): Closure => fn (int $c): int {
+            return $outer + $a + $b + $c;
+        };
+    };
+
+    $shorthand = <T>(T $val): Closure => fn (): T {
+        return $val;
+    };
+
+    return [$twoLevel, $threeLevel, $shorthand];
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/MixedArrowNest.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('fn (int $a): Closure => function (int $b) use ($a, $outer): int {')
+            ->and($php)->toContain('$threeLevel = function (int $a) use ($outer): Closure {')
+            ->and($php)->toContain('return fn (int $b): Closure => function (int $c) use ($outer, $a, $b): int {')
+            ->and($php)->toContain('fn (mixed $val): Closure =>')
+            ->and($php)->toContain('function () use ($val): mixed {')
+            ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
+        ;
+
+        $exec = preg_replace('/^<\?php\b/', '', $php) ?? $php;
+        eval($exec);
+        [$two, $three, $short] = mixedArrowNesting(100);
+        expect($two(10)(5))->toBe(115)
+            ->and($three(10)(20)(3))->toBe(133)
+            ->and($short('ok')())->toBe('ok')
+        ;
+
+        $lspSrc = <<<'TPHP'
+<?php
+
+function probe(int $outer): void
+{
+    $f = fn (int $alpha): Closure => fn () {
+        echo $
+    };
+    $after = fn () {
+        echo $
+    };
+}
+TPHP;
+
+        $insideLabels = array_column(
+            CompletionEnricher::shortClosureOuterVariableCompletions(
+                $lspSrc,
+                CompletionEnricher::utf16PositionToByteOffset($lspSrc, 5, 14),
+                5,
+                14,
+            ),
+            'label',
+        );
+        $afterLabels = array_column(
+            CompletionEnricher::shortClosureOuterVariableCompletions(
+                $lspSrc,
+                CompletionEnricher::utf16PositionToByteOffset($lspSrc, 8, 14),
+                8,
+                14,
+            ),
+            'label',
+        );
+
+        expect($insideLabels)->toContain('$outer')
+            ->and($insideLabels)->toContain('$alpha')
+            ->and($afterLabels)->toContain('$outer')
+            ->and($afterLabels)->not()->toContain('$alpha')
+        ;
+    });
 });

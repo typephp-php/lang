@@ -1935,16 +1935,21 @@ final class Transpiler
                 throw new TranspileError('`mutates` is only allowed on non-static instance methods', $stream->sourceFile(), $mutatesTok->line);
             }
 
+            $outerScanEnd = ClosureCaptureScanner::resolveOuterScanEnd($stream, $fnIdx);
+            $outerVars = ClosureCaptureScanner::collectOuterVars(
+                $stream,
+                $prevScopeStartIdx,
+                $outerScanEnd,
+                $prevInheritedOuterVars,
+            );
+
+            $innerInherited = $outerVars;
+            foreach ($paramNames as $pName) {
+                $innerInherited[$pName] = true;
+            }
+
             $bodyStart = $stream->current();
             if ($bodyStart !== null && TokenStream::isOpenBrace($bodyStart)) {
-                $outerScanEnd = ClosureCaptureScanner::resolveOuterScanEnd($stream, $fnIdx);
-
-                $outerVars = ClosureCaptureScanner::collectOuterVars(
-                    $stream,
-                    $prevScopeStartIdx,
-                    $outerScanEnd,
-                    $prevInheritedOuterVars,
-                );
                 $captures = ClosureCaptureScanner::findCaptures($stream, $paramNames, $outerVars);
 
                 $this->patches->add($fnTok->pos, $fnTok->pos + \strlen($fnTok->text), 'function');
@@ -1952,16 +1957,14 @@ final class Transpiler
                     $this->patches->add($afterCloseParenOffset, $afterCloseParenOffset, ' use (' . implode(', ', $captures) . ')');
                 }
 
-                $innerInherited = $outerVars;
-                foreach ($paramNames as $pName) {
-                    $innerInherited[$pName] = true;
-                }
                 $this->enclosingScopeStartIdx = $stream->index() + 1;
                 $this->inheritedOuterVars = $innerInherited;
 
                 $stream->advance();
                 $this->scanBlock(stopAtCloseBrace: true);
             } else {
+                $this->enclosingScopeStartIdx = $stream->index() + 1;
+                $this->inheritedOuterVars = $innerInherited;
                 $this->scanArrowBody();
             }
 
@@ -2076,11 +2079,18 @@ final class Transpiler
             $this->referencedFileAliases = [];
         }
 
+        $prevScopeStartIdx = $this->enclosingScopeStartIdx;
+        $prevInheritedOuterVars = $this->inheritedOuterVars;
+
         try {
             $stream->rollback($paramStartCp);
 
             $arrowTags = $tpl['tags'];
-            foreach ($this->processParameterList() as $tag) {
+            /** @var list<bool> $paramMixedFlags */
+            $paramMixedFlags = [];
+            /** @var list<string> $paramNames */
+            $paramNames = [];
+            foreach ($this->processParameterList([], $paramMixedFlags, null, $paramNames) as $tag) {
                 $arrowTags[] = $tag;
             }
 
@@ -2095,6 +2105,21 @@ final class Transpiler
             $docSearchIdx = $pendingAttrStartIdx ?? ($staticIdx ?? $openIdx);
             $declOffset = $pendingAttrStartOffset ?? ($staticTok !== null ? $staticTok->pos : $openTok->pos);
             $existingDoc = $stream->findPrecedingDocblock($docSearchIdx);
+
+            $arrowIdx = $staticIdx ?? $openIdx;
+            $outerScanEnd = ClosureCaptureScanner::resolveOuterScanEnd($stream, $arrowIdx);
+            $outerVars = ClosureCaptureScanner::collectOuterVars(
+                $stream,
+                $prevScopeStartIdx,
+                $outerScanEnd,
+                $prevInheritedOuterVars,
+            );
+            $innerInherited = $outerVars;
+            foreach ($paramNames as $pName) {
+                $innerInherited[$pName] = true;
+            }
+            $this->enclosingScopeStartIdx = $stream->index() + 1;
+            $this->inheritedOuterVars = $innerInherited;
 
             $this->scanArrowBody();
 
@@ -2112,6 +2137,8 @@ final class Transpiler
             $this->templates = $prevTemplates;
             $this->hasThisScope = $prevHasThis;
             $this->scopeKind = $prevScopeKind;
+            $this->enclosingScopeStartIdx = $prevScopeStartIdx;
+            $this->inheritedOuterVars = $prevInheritedOuterVars;
             if ($isTopLevelDecl) {
                 $this->referencedFileAliases = $prevReferenced;
             }
