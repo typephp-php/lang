@@ -37,6 +37,7 @@ final class BuildCommand
         $updateComposer = true;
         $strict = false;
         $runHooks = true;
+        $incremental = true;
         $count = \count($args);
 
         for ($i = 0; $i < $count; $i++) {
@@ -86,6 +87,11 @@ final class BuildCommand
             }
             if ($arg === '--no-hooks') {
                 $runHooks = false;
+
+                continue;
+            }
+            if ($arg === '--no-incremental') {
+                $incremental = false;
 
                 continue;
             }
@@ -181,6 +187,7 @@ final class BuildCommand
                 emitAutoloadOverride: $emitAutoload,
                 sideBySide: $sideBySide,
                 runHooks: $runHooks,
+                incremental: $incremental,
             );
         } catch (Throwable $e) {
             $this->writeCliError(

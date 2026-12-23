@@ -106,6 +106,27 @@ final class Formatter
         \T_THROW => true,
     ];
 
+    private const VALUE_ENDING_TOKENS = [
+        \T_VARIABLE => true,
+        \T_LNUMBER => true,
+        \T_DNUMBER => true,
+        \T_STRING => true,
+        \T_NAME_QUALIFIED => true,
+        \T_NAME_FULLY_QUALIFIED => true,
+        \T_NAME_RELATIVE => true,
+        \T_CONSTANT_ENCAPSED_STRING => true,
+        \T_LINE => true,
+        \T_FILE => true,
+        \T_DIR => true,
+        \T_CLASS_C => true,
+        \T_TRAIT_C => true,
+        \T_METHOD_C => true,
+        \T_FUNC_C => true,
+        \T_NS_C => true,
+        \T_INC => true,
+        \T_DEC => true,
+    ];
+
     private function __construct(
         private readonly string $indentUnit,
         private readonly TokenStream $lookaheadStream,
@@ -135,7 +156,7 @@ final class Formatter
         $formatter = new self($unit, TokenStream::fromTokens($source, $rawTokens, $filePath));
         $items = self::normalizeTokens($rawTokens);
 
-        if ($items === []) {
+        if ($items === null || $items === []) {
             return $source;
         }
 
@@ -278,6 +299,8 @@ final class Formatter
         $currentStmtStartedWithUseOrAlias = false;
         $pendingNamespaceStmt = false;
         $lastAmpWasByRef = false;
+        $lastSignWasUnary = false;
+        $lastIncDecWasPrefix = false;
 
         /** @var FmtToken|null $prev */
         $prev = null;
@@ -471,6 +494,10 @@ final class Formatter
                 );
 
             $currIsByRefAmp = $text === '&';
+            $currIsUnarySign = ($text === '-' || $text === '+')
+                && ($needNewline || ! self::canEndValueExpr($prev));
+            $currIncDecIsPrefix = ($tok->id === \T_INC || $tok->id === \T_DEC)
+                && ($needNewline || ! self::canEndValueExpr($prev));
 
             if ($needNewline) {
                 if ($isContinuationLine) {
@@ -526,6 +553,8 @@ final class Formatter
                         $pendingImport,
                         $topKind,
                         $lastAmpWasByRef,
+                        $lastSignWasUnary,
+                        $lastIncDecWasPrefix,
                     );
                     if ($space) {
                         $out .= ' ';
@@ -536,6 +565,9 @@ final class Formatter
 
             if ($tok->id === \T_DOC_COMMENT || $tok->id === \T_COMMENT) {
                 $prevWasCommentOrAttr = true;
+                $lastAmpWasByRef = false;
+                $lastSignWasUnary = false;
+                $lastIncDecWasPrefix = false;
                 $prev = $item;
 
                 continue;
@@ -908,6 +940,8 @@ final class Formatter
             }
 
             $lastAmpWasByRef = $currIsByRefAmp;
+            $lastSignWasUnary = $currIsUnarySign;
+            $lastIncDecWasPrefix = $currIncDecIsPrefix;
 
             $prev2 = $prev;
             $prev = $item;
@@ -939,6 +973,8 @@ final class Formatter
         bool $pendingImport,
         ?string $topKind,
         bool $prevAmpWasByRef,
+        bool $prevSignWasUnary,
+        bool $prevIncDecWasPrefix,
     ): bool {
         $pText = $prev['text'];
         $cText = $curr['text'];
@@ -1033,6 +1069,18 @@ final class Formatter
             return ! $pendingImport || $pText === 'type';
         }
 
+        if (($pText === '-' || $pText === '+') && $prevSignWasUnary) {
+            return false;
+        }
+
+        if ($pId === \T_INC || $pId === \T_DEC) {
+            return ! $prevIncDecWasPrefix;
+        }
+
+        if ($cId === \T_INC || $cId === \T_DEC) {
+            return ! self::canEndValueExpr($prev);
+        }
+
         if ($cText === '(') {
             if ($pId === \T_FN || ($pendingClosureOrFn && $pId === \T_FUNCTION)) {
                 return true;
@@ -1096,15 +1144,12 @@ final class Formatter
             return false;
         }
 
-        if ($pText === '-' && ($cId === \T_LNUMBER || $cId === \T_DNUMBER || $cId === \T_VARIABLE)) {
-            return false;
-        }
-        if ($cText === '-' && ($pText === '=' || $pText === ',' || $pText === ':' || $pText === '?' || $pId === \T_RETURN || $pId === \T_DOUBLE_ARROW || isset(self::BINARY_OPERATOR_IDS[$pId]))) {
+        if (isset(TphpSyntax::CAST_TOKENS[$pId])) {
             return true;
         }
 
-        if (isset(TphpSyntax::CAST_TOKENS[$pId])) {
-            return true;
+        if ($pText === '?' && $cText === ':') {
+            return false;
         }
 
         if ($cText === ':') {
@@ -1487,9 +1532,9 @@ final class Formatter
     /**
      * @param list<PhpToken> $rawTokens
      *
-     * @return list<FmtToken>
+     * @return list<FmtToken>|null
      */
-    private static function normalizeTokens(array $rawTokens): array
+    private static function normalizeTokens(array $rawTokens): ?array
     {
         /** @var list<FmtToken> $items */
         $items = [];
@@ -1521,6 +1566,27 @@ final class Formatter
                     'isPipe' => false,
                 ];
                 $pendingNewlines = 0;
+                $pendingSpace = false;
+
+                continue;
+            }
+
+            if ($tok->id === \T_START_HEREDOC || $tok->text === '"' || $tok->text === '`') {
+                $coalesced = self::coalesceCompositeLiteral($rawTokens, $i, $count);
+                if ($coalesced === null) {
+                    return null;
+                }
+
+                $items[] = [
+                    'tok' => new PhpToken(\T_CONSTANT_ENCAPSED_STRING, $coalesced['text'], $tok->line, $tok->pos),
+                    'rawIdx' => $i,
+                    'text' => $coalesced['text'],
+                    'newlinesBefore' => $pendingNewlines,
+                    'spaceBefore' => $pendingSpace,
+                    'isPipe' => false,
+                ];
+                $i = $coalesced['endIdx'];
+                $pendingNewlines = $coalesced['trailingNewlines'];
                 $pendingSpace = false;
 
                 continue;
@@ -1573,6 +1639,97 @@ final class Formatter
         }
 
         return $items;
+    }
+
+    /**
+     * Coalesces an interpolated double-quoted string, backtick string, or heredoc/nowdoc
+     * (including nested `{$...}` expressions and nested strings) into a single verbatim token.
+     *
+     * @param list<PhpToken> $rawTokens
+     *
+     * @return array{text: string, endIdx: int, trailingNewlines: int}|null
+     */
+    private static function coalesceCompositeLiteral(array $rawTokens, int $startIdx, int $count): ?array
+    {
+        $startTok = $rawTokens[$startIdx];
+        $kind = match (true) {
+            $startTok->id === \T_START_HEREDOC => 'heredoc',
+            $startTok->text === '"' => 'dq',
+            default => 'bt',
+        };
+
+        /** @var list<'heredoc'|'dq'|'bt'|'curly'> $stack */
+        $stack = [$kind];
+        $buf = $startTok->text;
+
+        for ($j = $startIdx + 1; $j < $count; $j++) {
+            $t = $rawTokens[$j];
+            $buf .= $t->text;
+            $top = $stack[\count($stack) - 1];
+
+            if ($t->id === \T_START_HEREDOC) {
+                $stack[] = 'heredoc';
+            } elseif ($t->id === \T_END_HEREDOC) {
+                if ($top === 'heredoc') {
+                    array_pop($stack);
+                }
+            } elseif ($t->text === '"') {
+                if ($top === 'dq') {
+                    array_pop($stack);
+                } else {
+                    $stack[] = 'dq';
+                }
+            } elseif ($t->text === '`') {
+                if ($top === 'bt') {
+                    array_pop($stack);
+                } else {
+                    $stack[] = 'bt';
+                }
+            } elseif ($t->id === \T_CURLY_OPEN || $t->id === \T_DOLLAR_OPEN_CURLY_BRACES) {
+                $stack[] = 'curly';
+            } elseif ($top === 'curly' && $t->text === '{') {
+                $stack[] = 'curly';
+            } elseif ($top === 'curly' && $t->text === '}') {
+                array_pop($stack);
+            }
+
+            if ($stack === []) {
+                $trailingNewlines = 0;
+                if ($t->id === \T_END_HEREDOC && (str_ends_with($buf, "\n") || str_ends_with($buf, "\r"))) {
+                    $trailingNewlines = substr_count($t->text, "\n");
+                    $buf = rtrim($buf, "\r\n");
+                }
+
+                return [
+                    'text' => $buf,
+                    'endIdx' => $j,
+                    'trailingNewlines' => $trailingNewlines,
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param FmtToken|null $item
+     */
+    private static function canEndValueExpr(?array $item): bool
+    {
+        if ($item === null) {
+            return false;
+        }
+
+        $id = $item['tok']->id;
+        if (isset(self::VALUE_ENDING_TOKENS[$id])) {
+            return true;
+        }
+
+        if (\defined('T_PROPERTY_C') && $id === \constant('T_PROPERTY_C')) {
+            return true;
+        }
+
+        return $item['text'] === ')' || $item['text'] === ']';
     }
 
     private static function reindentBlockComment(string $comment, string $indentStr): string

@@ -13,6 +13,7 @@ use RecursiveIteratorIterator;
 use SplFileInfo;
 use TypePHP\Internal\Util\PathMatcher;
 use TypePHP\Lang\Build\AfterBuildHook;
+use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
@@ -23,6 +24,10 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  * static `require`/`include` rewriting, generated-artifact marking, orphan cleanup, opt-in
  * handwritten `.php` mirroring, standalone `out_dir/autoload.php` generation, and
  * `hooks.after_build` execution.
+ *
+ * @phpstan-import-type SourceManifestEntry from BuildManifest
+ * @phpstan-import-type CopiedManifestEntry from BuildManifest
+ * @phpstan-import-type ExternalAncestorEntry from BuildManifest
  *
  * @phpstan-type BuildDiagnostic array{
  *     severity: 'warning'|'error',
@@ -43,7 +48,7 @@ final class Builder
      * `.tphp` paths to `.php` when enabled, optionally mirrors handwritten `.php` files when
      * `copy_php` is enabled on an isolated `out_dir`, emits `<out_dir>/autoload.php` when
      * `emit_autoload` is enabled on an isolated `out_dir`, prunes orphaned generated artifacts
-     * inside `out_dir`, and runs `hooks.after_build`.
+     * inside `out_dir`, updates the incremental build manifest, and runs `hooks.after_build`.
      *
      * @return array{
      *     total: int,
@@ -67,6 +72,7 @@ final class Builder
         ?bool $emitAutoloadOverride = null,
         bool $sideBySide = false,
         bool $runHooks = true,
+        bool $incremental = true,
     ): array {
         $projectRoot = Config::getProjectRoot();
         $effectiveOutDir = $sideBySide ? null : ($outDirOverride ?? Config::getOutDir());
@@ -75,6 +81,15 @@ final class Builder
         $effectiveRewriteRequires = $rewriteRequiresOverride ?? Config::shouldRewriteRequires();
         $effectiveEmitAutoload = $emitAutoloadOverride ?? Config::shouldEmitAutoload();
 
+        $manifestPath = BuildManifest::resolvePath($projectRoot, $resolvedOutDir);
+        $prevManifest = ($incremental && ! $force)
+            ? BuildManifest::load($manifestPath, Transpiler::CACHE_VERSION)
+            : null;
+        if ($prevManifest !== null && $prevManifest['options']['out_dir'] !== $resolvedOutDir) {
+            $prevManifest = null;
+        }
+        $prevBuiltAt = $prevManifest !== null ? $prevManifest['built_at'] : 0;
+
         $sourceFiles = self::findSourceFiles($projectRoot, $resolvedOutDir);
         $total = \count($sourceFiles);
         $compiled = 0;
@@ -82,6 +97,8 @@ final class Builder
         $copied = 0;
         $pruned = 0;
         $autoloadFile = null;
+        $manifestDirty = $prevManifest === null;
+
         /** @var list<string> $emittedFiles */
         $emittedFiles = [];
         /** @var list<string> $copiedFiles */
@@ -96,6 +113,8 @@ final class Builder
         $compiledTargets = [];
         /** @var array<string, true> $expectedTargets */
         $expectedTargets = [];
+        /** @var array<string, list<string>> $declaredSymbolsByFile */
+        $declaredSymbolsByFile = [];
 
         /** @var array<string, string> $compiledSourceMap */
         $compiledSourceMap = [];
@@ -107,94 +126,211 @@ final class Builder
             );
         }
 
+        $compiledSourcesHash = self::hashCompiledSourceMap($compiledSourceMap);
+        $rewriteOptionChanged = $prevManifest === null || $prevManifest['options']['rewrite_requires'] !== $effectiveRewriteRequires;
+        $copyPhpOptionChanged = $prevManifest === null || $prevManifest['options']['copy_php'] !== $effectiveCopyPhp;
+        $compiledSetChanged = $prevManifest === null || $prevManifest['options']['compiled_sources_hash'] !== $compiledSourcesHash;
+        if ($rewriteOptionChanged || $copyPhpOptionChanged || $compiledSetChanged) {
+            $manifestDirty = true;
+        }
+
         HierarchySymbolScanner::reset();
 
         /** @var array<string, string> $buildSymbolMap Lowercased FQCN => canonical `.tphp` source path */
         $buildSymbolMap = [];
         /** @var array<string, list<string>> $fileDirectParents Canonical `.tphp` path => direct parent FQCNs */
         $fileDirectParents = [];
-        /** @var array<string, list<string>> $externalFileParentsCache */
-        $externalFileParentsCache = [];
+        /**
+         * @var array<string, array{
+         *     mtime: int,
+         *     size: int,
+         *     sha1: string,
+         *     unchanged: bool,
+         *     declared: list<string>,
+         *     parents: list<string>,
+         *     raw: ?string
+         * }> $sourceStates
+         */
+        $sourceStates = [];
 
         foreach ($sourceFiles as $sourceFile) {
             $canonicalSrc = PathUtil::canonicalize($sourceFile);
-            $rawSrc = @file_get_contents($sourceFile);
-            if (! \is_string($rawSrc) || $rawSrc === '') {
-                continue;
+            clearstatcache(true, $sourceFile);
+            $rawMtime = @filemtime($sourceFile);
+            $rawSize = @filesize($sourceFile);
+            $srcMtime = $rawMtime !== false ? $rawMtime : 0;
+            $srcSize = $rawSize !== false ? $rawSize : 0;
+
+            $prevEntry = $prevManifest['files'][$canonicalSrc] ?? null;
+
+            if (
+                $prevEntry !== null
+                && $srcMtime === $prevEntry['mtime']
+                && $srcSize === $prevEntry['size']
+                && $srcMtime < $prevBuiltAt - 1
+            ) {
+                $state = [
+                    'mtime' => $srcMtime,
+                    'size' => $srcSize,
+                    'sha1' => $prevEntry['sha1'],
+                    'unchanged' => true,
+                    'declared' => $prevEntry['declared'],
+                    'parents' => $prevEntry['parents'],
+                    'raw' => null,
+                ];
+            } else {
+                $rawSrc = @file_get_contents($sourceFile);
+                $srcStr = \is_string($rawSrc) ? $rawSrc : '';
+                $srcSha1 = sha1($srcStr);
+
+                if ($prevEntry !== null && $srcSha1 === $prevEntry['sha1']) {
+                    if ($srcMtime !== $prevEntry['mtime']) {
+                        $manifestDirty = true;
+                    }
+                    $state = [
+                        'mtime' => $srcMtime,
+                        'size' => $srcSize,
+                        'sha1' => $srcSha1,
+                        'unchanged' => true,
+                        'declared' => $prevEntry['declared'],
+                        'parents' => $prevEntry['parents'],
+                        'raw' => $srcStr,
+                    ];
+                } else {
+                    $relations = $srcStr !== ''
+                        ? HierarchySymbolScanner::extractFileRelations($srcStr)
+                        : ['declared' => [], 'parents' => []];
+                    $state = [
+                        'mtime' => $srcMtime,
+                        'size' => $srcSize,
+                        'sha1' => $srcSha1,
+                        'unchanged' => false,
+                        'declared' => $relations['declared'],
+                        'parents' => $relations['parents'],
+                        'raw' => $srcStr,
+                    ];
+                }
             }
 
-            $relations = HierarchySymbolScanner::extractFileRelations($rawSrc);
-            foreach ($relations['declared'] as $fqcn) {
+            $sourceStates[$canonicalSrc] = $state;
+
+            foreach ($state['declared'] as $fqcn) {
                 $buildSymbolMap[strtolower($fqcn)] = $canonicalSrc;
             }
-            if ($relations['parents'] !== []) {
-                $fileDirectParents[$canonicalSrc] = $relations['parents'];
+            if ($state['parents'] !== []) {
+                $fileDirectParents[$canonicalSrc] = $state['parents'];
             }
         }
+
+        /** @var array<string, ExternalAncestorEntry> $externalAncestors */
+        $externalAncestors = [];
+        /** @var array<string, SourceManifestEntry> $newManifestFiles */
+        $newManifestFiles = [];
+        /** @var array<string, CopiedManifestEntry> $newCopiedManifest */
+        $newCopiedManifest = [];
 
         HierarchySymbolScanner::setSourceOverrides($buildSymbolMap);
 
         try {
             foreach ($sourceFiles as $sourceFile) {
                 $canonicalSrc = PathUtil::canonicalize($sourceFile);
-                $targetPhp = self::resolveOutputPath($sourceFile, $resolvedOutDir, $projectRoot);
-                $maxAncestorMtime = self::resolveMaxAncestorMtime(
+                $targetPhp = $compiledSourceMap[$canonicalSrc];
+                $srcState = $sourceStates[$canonicalSrc];
+                $prevEntry = $prevManifest['files'][$canonicalSrc] ?? null;
+
+                $ancestorsHash = self::resolveAncestorsHash(
                     $canonicalSrc,
                     $fileDirectParents,
                     $buildSymbolMap,
-                    $externalFileParentsCache,
+                    $sourceStates,
+                    $prevManifest !== null ? $prevManifest['external_ancestors'] : [],
+                    $prevBuiltAt,
+                    $externalAncestors,
+                    $manifestDirty,
                 );
 
-                if (! $force && is_file($targetPhp)) {
-                    clearstatcache(true, $sourceFile);
-                    clearstatcache(true, $targetPhp);
-                    $srcMtime = @filemtime($sourceFile);
-                    $outMtime = @filemtime($targetPhp);
-                    $effectiveDepMtime = $srcMtime !== false ? max($srcMtime, $maxAncestorMtime) : false;
+                $canSkip = $incremental
+                    && ! $force
+                    && $prevEntry !== null
+                    && $srcState['unchanged']
+                    && $ancestorsHash === $prevEntry['ancestors_hash']
+                    && ! ($rewriteOptionChanged && $prevEntry['has_require'])
+                    && self::isOutputIntact($targetPhp, $prevEntry, $prevBuiltAt);
 
-                    if ($effectiveDepMtime !== false && $outMtime !== false && $outMtime >= $effectiveDepMtime) {
-                        $needsRecompileForRequires = false;
+                if ($canSkip) {
+                    $needsRecompileForRequires = false;
+                    $cachedRequireDiags = $prevEntry['require_diagnostics'];
 
-                        if ($effectiveRewriteRequires) {
-                            $existingPhp = @file_get_contents($targetPhp);
-                            if (
-                                \is_string($existingPhp)
-                                && (stripos($existingPhp, 'require') !== false || stripos($existingPhp, 'include') !== false)
-                            ) {
-                                $checkRewrite = AotRequireRewriter::rewrite(
-                                    php: $existingPhp,
-                                    sourceFile: $sourceFile,
-                                    targetPhp: $targetPhp,
-                                    compiledSourceMap: $compiledSourceMap,
-                                    projectRoot: $projectRoot,
-                                    resolvedOutDir: $resolvedOutDir,
-                                    copyPhp: $effectiveCopyPhp,
-                                );
+                    if (
+                        $effectiveRewriteRequires
+                        && $prevEntry['has_require']
+                        && ($compiledSetChanged || $copyPhpOptionChanged || $cachedRequireDiags !== [])
+                    ) {
+                        $existingPhp = @file_get_contents($targetPhp);
+                        if (\is_string($existingPhp)) {
+                            $checkRewrite = AotRequireRewriter::rewrite(
+                                php: $existingPhp,
+                                sourceFile: $sourceFile,
+                                targetPhp: $targetPhp,
+                                compiledSourceMap: $compiledSourceMap,
+                                projectRoot: $projectRoot,
+                                resolvedOutDir: $resolvedOutDir,
+                                copyPhp: $effectiveCopyPhp,
+                            );
 
-                                if ($checkRewrite['code'] !== $existingPhp) {
-                                    $needsRecompileForRequires = true;
-                                } else {
-                                    foreach ($checkRewrite['diagnostics'] as $diag) {
-                                        $diagnostics[] = $diag;
-                                    }
+                            if ($checkRewrite['code'] !== $existingPhp) {
+                                $needsRecompileForRequires = true;
+                            } else {
+                                if ($checkRewrite['diagnostics'] !== $cachedRequireDiags) {
+                                    $manifestDirty = true;
                                 }
+                                $cachedRequireDiags = $checkRewrite['diagnostics'];
                             }
                         }
+                    } elseif (! $effectiveRewriteRequires) {
+                        $cachedRequireDiags = [];
+                    }
 
-                        if (! $needsRecompileForRequires) {
-                            $skipped++;
-                            $emittedFiles[] = $targetPhp;
-                            $canonicalTarget = PathUtil::canonicalize($targetPhp);
-                            $compiledTargets[$canonicalTarget] = true;
-                            $expectedTargets[$canonicalTarget] = true;
-
-                            continue;
+                    if (! $needsRecompileForRequires) {
+                        foreach ($cachedRequireDiags as $diag) {
+                            $diagnostics[] = $diag;
                         }
+
+                        clearstatcache(true, $targetPhp);
+                        $curOutMtime = @filemtime($targetPhp);
+                        $outMtimeInt = $curOutMtime !== false ? $curOutMtime : $prevEntry['out_mtime'];
+                        if ($outMtimeInt !== $prevEntry['out_mtime']) {
+                            $manifestDirty = true;
+                        }
+
+                        $canonicalTarget = PathUtil::canonicalize($targetPhp);
+                        $skipped++;
+                        $emittedFiles[] = $targetPhp;
+                        $compiledTargets[$canonicalTarget] = true;
+                        $expectedTargets[$canonicalTarget] = true;
+                        $declaredSymbolsByFile[$canonicalTarget] = $srcState['declared'];
+
+                        $newManifestFiles[$canonicalSrc] = [
+                            'mtime' => $srcState['mtime'],
+                            'size' => $srcState['size'],
+                            'sha1' => $srcState['sha1'],
+                            'out_path' => $canonicalTarget,
+                            'out_mtime' => $outMtimeInt,
+                            'out_size' => $prevEntry['out_size'],
+                            'out_sha1' => $prevEntry['out_sha1'],
+                            'declared' => $srcState['declared'],
+                            'parents' => $srcState['parents'],
+                            'ancestors_hash' => $ancestorsHash,
+                            'has_require' => $prevEntry['has_require'],
+                            'require_diagnostics' => $cachedRequireDiags,
+                        ];
+
+                        continue;
                     }
                 }
 
-                $source = file_get_contents($sourceFile);
-                if ($source === false) {
+                $source = $srcState['raw'] ?? @file_get_contents($sourceFile);
+                if (! \is_string($source)) {
                     continue;
                 }
 
@@ -203,8 +339,11 @@ final class Builder
                 }
 
                 $transpiled = Transpiler::transpile($source, $sourceFile);
+                $hasRequire = stripos($transpiled, 'require') !== false || stripos($transpiled, 'include') !== false;
+                /** @var list<BuildDiagnostic> $fileRequireDiags */
+                $fileRequireDiags = [];
 
-                if ($effectiveRewriteRequires) {
+                if ($effectiveRewriteRequires && $hasRequire) {
                     $rewriteResult = AotRequireRewriter::rewrite(
                         php: $transpiled,
                         sourceFile: $sourceFile,
@@ -215,7 +354,8 @@ final class Builder
                         copyPhp: $effectiveCopyPhp,
                     );
                     $transpiled = $rewriteResult['code'];
-                    foreach ($rewriteResult['diagnostics'] as $diag) {
+                    $fileRequireDiags = $rewriteResult['diagnostics'];
+                    foreach ($fileRequireDiags as $diag) {
                         $diagnostics[] = $diag;
                     }
                 }
@@ -226,22 +366,33 @@ final class Builder
                     @mkdir($targetDir, 0775, true);
                 }
 
-                clearstatcache(true, $sourceFile);
-                $srcMtimeAfterWrite = @filemtime($sourceFile);
-                $requiredMtime = max($srcMtimeAfterWrite !== false ? $srcMtimeAfterWrite : 0, $maxAncestorMtime);
                 file_put_contents($targetPhp, $transpiled);
-                if ($requiredMtime > 0) {
-                    clearstatcache(true, $targetPhp);
-                    $outMtimeAfterWrite = @filemtime($targetPhp);
-                    if ($outMtimeAfterWrite !== false && $outMtimeAfterWrite < $requiredMtime) {
-                        @touch($targetPhp, $requiredMtime);
-                    }
-                }
-                $compiled++;
-                $emittedFiles[] = $targetPhp;
+                clearstatcache(true, $targetPhp);
+                $outMtimeAfterWrite = @filemtime($targetPhp);
+                $outMtimeInt = $outMtimeAfterWrite !== false ? $outMtimeAfterWrite : 0;
+
                 $canonicalTarget = PathUtil::canonicalize($targetPhp);
+                $compiled++;
+                $manifestDirty = true;
+                $emittedFiles[] = $targetPhp;
                 $compiledTargets[$canonicalTarget] = true;
                 $expectedTargets[$canonicalTarget] = true;
+                $declaredSymbolsByFile[$canonicalTarget] = $srcState['declared'];
+
+                $newManifestFiles[$canonicalSrc] = [
+                    'mtime' => $srcState['mtime'],
+                    'size' => $srcState['size'],
+                    'sha1' => $srcState['sha1'],
+                    'out_path' => $canonicalTarget,
+                    'out_mtime' => $outMtimeInt,
+                    'out_size' => \strlen($transpiled),
+                    'out_sha1' => sha1($transpiled),
+                    'declared' => $srcState['declared'],
+                    'parents' => $srcState['parents'],
+                    'ancestors_hash' => $ancestorsHash,
+                    'has_require' => $hasRequire,
+                    'require_diagnostics' => $fileRequireDiags,
+                ];
             }
         } finally {
             HierarchySymbolScanner::setSourceOverrides([]);
@@ -249,6 +400,7 @@ final class Builder
 
         if ($resolvedOutDir !== null && $effectiveCopyPhp) {
             foreach (self::findPhpFiles($projectRoot, $resolvedOutDir, includeExtensions: false) as $phpFile) {
+                $canonicalSrcPhp = PathUtil::canonicalize($phpFile);
                 $targetPhp = self::resolveOutputPath($phpFile, $resolvedOutDir, $projectRoot);
                 $canonicalCandidate = PathUtil::canonicalize($targetPhp);
 
@@ -256,19 +408,69 @@ final class Builder
                     continue;
                 }
 
-                if (! $force && is_file($targetPhp)) {
-                    clearstatcache(true, $phpFile);
-                    clearstatcache(true, $targetPhp);
-                    $srcMtime = @filemtime($phpFile);
-                    $outMtime = @filemtime($targetPhp);
+                clearstatcache(true, $phpFile);
+                $rawMtime = @filemtime($phpFile);
+                $rawSize = @filesize($phpFile);
+                $srcMtime = $rawMtime !== false ? $rawMtime : 0;
+                $srcSize = $rawSize !== false ? $rawSize : 0;
+                $prevCopy = $prevManifest['copied_files'][$canonicalSrcPhp] ?? null;
 
-                    if ($srcMtime !== false && $outMtime !== false && $outMtime >= $srcMtime) {
-                        $copiedFiles[] = $targetPhp;
-                        $copiedSourceFiles[] = PathUtil::canonicalize($phpFile);
-                        $expectedTargets[$canonicalCandidate] = true;
+                $copySrcUnchanged = false;
+                $copySha1 = '';
+                $rawPhp = null;
 
+                if (
+                    $incremental
+                    && ! $force
+                    && $prevCopy !== null
+                    && $srcMtime === $prevCopy['mtime']
+                    && $srcSize === $prevCopy['size']
+                    && $srcMtime < $prevBuiltAt - 1
+                ) {
+                    $copySrcUnchanged = true;
+                    $copySha1 = $prevCopy['sha1'];
+                } else {
+                    $rawPhp = @file_get_contents($phpFile);
+                    if (! \is_string($rawPhp)) {
                         continue;
                     }
+                    $copySha1 = sha1($rawPhp);
+                    if ($incremental && ! $force && $prevCopy !== null && $copySha1 === $prevCopy['sha1']) {
+                        $copySrcUnchanged = true;
+                        if ($srcMtime !== $prevCopy['mtime']) {
+                            $manifestDirty = true;
+                        }
+                    }
+                }
+
+                if (
+                    $copySrcUnchanged
+                    && $prevCopy !== null
+                    && self::isOutputIntact($targetPhp, $prevCopy, $prevBuiltAt)
+                ) {
+                    clearstatcache(true, $targetPhp);
+                    $curOutMtime = @filemtime($targetPhp);
+                    $outMtimeInt = $curOutMtime !== false ? $curOutMtime : $prevCopy['out_mtime'];
+                    if ($outMtimeInt !== $prevCopy['out_mtime']) {
+                        $manifestDirty = true;
+                    }
+
+                    $copiedFiles[] = $targetPhp;
+                    $copiedSourceFiles[] = $canonicalSrcPhp;
+                    $expectedTargets[$canonicalCandidate] = true;
+                    $declaredSymbolsByFile[$canonicalCandidate] = $prevCopy['declared'];
+                    $newCopiedManifest[$canonicalSrcPhp] = [
+                        'mtime' => $srcMtime,
+                        'size' => $srcSize,
+                        'sha1' => $copySha1,
+                        'out_path' => $canonicalCandidate,
+                        'out_mtime' => $outMtimeInt,
+                        'out_size' => $prevCopy['out_size'],
+                        'out_sha1' => $prevCopy['out_sha1'],
+                        'declared' => $prevCopy['declared'],
+                    ];
+
+                    continue;
                 }
 
                 $targetDir = \dirname($targetPhp);
@@ -277,10 +479,30 @@ final class Builder
                 }
 
                 if (@copy($phpFile, $targetPhp)) {
+                    clearstatcache(true, $targetPhp);
+                    $outMtime = @filemtime($targetPhp);
+                    $outMtimeInt = $outMtime !== false ? $outMtime : 0;
+                    $phpContent = \is_string($rawPhp) ? $rawPhp : (string) @file_get_contents($targetPhp);
+                    $copyDeclared = $phpContent !== '' ? ClassMapScanner::extractDeclaredSymbols($phpContent) : [];
+
+                    $canonicalWritten = PathUtil::canonicalize($targetPhp);
                     $copied++;
+                    $manifestDirty = true;
                     $copiedFiles[] = $targetPhp;
-                    $copiedSourceFiles[] = PathUtil::canonicalize($phpFile);
-                    $expectedTargets[PathUtil::canonicalize($targetPhp)] = true;
+                    $copiedSourceFiles[] = $canonicalSrcPhp;
+                    $expectedTargets[$canonicalWritten] = true;
+                    $declaredSymbolsByFile[$canonicalWritten] = $copyDeclared;
+
+                    $newCopiedManifest[$canonicalSrcPhp] = [
+                        'mtime' => $srcMtime,
+                        'size' => $srcSize,
+                        'sha1' => $copySha1,
+                        'out_path' => $canonicalWritten,
+                        'out_mtime' => $outMtimeInt,
+                        'out_size' => \strlen($phpContent),
+                        'out_sha1' => $copySha1,
+                        'declared' => $copyDeclared,
+                    ];
                 }
             }
         }
@@ -292,12 +514,37 @@ final class Builder
                 emittedFiles: $emittedFiles,
                 copiedFiles: $copiedFiles,
                 langFiles: Config::getFiles(),
+                declaredSymbolsByFile: $declaredSymbolsByFile,
             );
             $expectedTargets[PathUtil::canonicalize($autoloadFile)] = true;
         }
 
         if ($resolvedOutDir !== null && is_dir($resolvedOutDir) && self::isSafeCleanDir($resolvedOutDir, $projectRoot)) {
             $pruned = self::pruneOrphanGeneratedFiles($resolvedOutDir, $expectedTargets, $effectiveCopyPhp, $projectRoot);
+        }
+
+        if ($incremental) {
+            $manifestCountChanged = $prevManifest === null
+                || \count($newManifestFiles) !== \count($prevManifest['files'])
+                || \count($newCopiedManifest) !== \count($prevManifest['copied_files'])
+                || \count($externalAncestors) !== \count($prevManifest['external_ancestors']);
+
+            if ($manifestDirty || $compiled > 0 || $copied > 0 || $pruned > 0 || $manifestCountChanged || ! is_file($manifestPath)) {
+                BuildManifest::save($manifestPath, [
+                    'schema_version' => BuildManifest::SCHEMA_VERSION,
+                    'transpiler_version' => Transpiler::CACHE_VERSION,
+                    'built_at' => time(),
+                    'options' => [
+                        'out_dir' => $resolvedOutDir,
+                        'rewrite_requires' => $effectiveRewriteRequires,
+                        'copy_php' => $effectiveCopyPhp,
+                        'compiled_sources_hash' => $compiledSourcesHash,
+                    ],
+                    'files' => $newManifestFiles,
+                    'copied_files' => $newCopiedManifest,
+                    'external_ancestors' => $externalAncestors,
+                ]);
+            }
         }
 
         foreach (
@@ -312,6 +559,7 @@ final class Builder
                 copiedSourceFiles: $copiedSourceFiles,
                 overwrittenUnmarked: $overwrittenUnmarked,
                 emittedFiles: $emittedFiles,
+                declaredSymbolsByFile: $declaredSymbolsByFile,
             ) as $diag
         ) {
             $diagnostics[] = $diag;
@@ -347,7 +595,7 @@ final class Builder
 
     /**
      * Removes generated `.php` artifacts (including orphaned `@tphp-generated` files whose
-     * `.tphp` source was renamed or deleted) without touching handwritten `.php` files.
+     * `.tphp` source was renamed or deleted) and the build manifest without touching handwritten `.php` files.
      *
      * @throws InvalidArgumentException If isolated `$outDirOverride` / `out_dir` points at an unsafe directory
      */
@@ -361,6 +609,8 @@ final class Builder
 
         if ($resolvedOutDir !== null) {
             self::assertSafeCleanDir($resolvedOutDir, $projectRoot);
+
+            BuildManifest::delete($projectRoot, $resolvedOutDir);
 
             if (! is_dir($resolvedOutDir)) {
                 return 0;
@@ -390,6 +640,8 @@ final class Builder
 
             return $removed;
         }
+
+        BuildManifest::delete($projectRoot, null);
 
         /** @var array<string, true> $removedPaths */
         $removedPaths = [];
@@ -656,29 +908,44 @@ final class Builder
     }
 
     /**
-     * Computes the newest mtime across all transitive ancestor `.tphp` / `.php` files
-     * referenced by `$canonicalSource` via `extends`, `implements`, or trait `use`.
+     * Computes a deterministic content-hash digest across all transitive ancestor `.tphp` and
+     * external `.php` files referenced by `$canonicalSource` via `extends`, `implements`, or trait `use`.
      *
      * @param array<string, list<string>> $fileDirectParents
      * @param array<string, string> $buildSymbolMap
-     * @param array<string, list<string>> $externalFileParentsCache
+     * @param array<string, array{
+     *     mtime: int,
+     *     size: int,
+     *     sha1: string,
+     *     unchanged: bool,
+     *     declared: list<string>,
+     *     parents: list<string>,
+     *     raw: ?string
+     * }> $sourceStates
+     * @param array<string, ExternalAncestorEntry> $prevExternalAncestors
+     * @param array<string, ExternalAncestorEntry> $externalAncestors
      */
-    private static function resolveMaxAncestorMtime(
+    private static function resolveAncestorsHash(
         string $canonicalSource,
         array $fileDirectParents,
         array $buildSymbolMap,
-        array &$externalFileParentsCache,
-    ): int {
+        array $sourceStates,
+        array $prevExternalAncestors,
+        int $prevBuiltAt,
+        array &$externalAncestors,
+        bool &$manifestDirty,
+    ): string {
         $queue = $fileDirectParents[$canonicalSource] ?? [];
         if ($queue === []) {
-            return 0;
+            return '';
         }
 
         /** @var array<string, true> $visitedFiles */
         $visitedFiles = [$canonicalSource => true];
         /** @var array<string, true> $visitedFqcns */
         $visitedFqcns = [];
-        $maxMtime = 0;
+        /** @var array<string, string> $ancestorHashes */
+        $ancestorHashes = [];
         $qIdx = 0;
 
         while (isset($queue[$qIdx])) {
@@ -691,6 +958,8 @@ final class Builder
 
             $parentFile = $buildSymbolMap[$lowerFqcn] ?? HierarchySymbolScanner::locateClassFile($parentFqcn);
             if ($parentFile === null || ! is_file($parentFile)) {
+                $ancestorHashes['missing:' . $lowerFqcn] = '';
+
                 continue;
             }
 
@@ -700,22 +969,56 @@ final class Builder
             }
             $visitedFiles[$canonicalParent] = true;
 
-            clearstatcache(true, $canonicalParent);
-            $parentMtime = @filemtime($canonicalParent);
-            if ($parentMtime !== false && $parentMtime > $maxMtime) {
-                $maxMtime = $parentMtime;
-            }
-
-            if (isset($fileDirectParents[$canonicalParent])) {
-                $grandParents = $fileDirectParents[$canonicalParent];
+            if (isset($sourceStates[$canonicalParent])) {
+                $ancestorHashes[$canonicalParent] = $sourceStates[$canonicalParent]['sha1'];
+                $grandParents = $fileDirectParents[$canonicalParent] ?? [];
             } else {
-                if (! \array_key_exists($canonicalParent, $externalFileParentsCache)) {
-                    $rawParent = @file_get_contents($canonicalParent);
-                    $externalFileParentsCache[$canonicalParent] = \is_string($rawParent) && $rawParent !== ''
-                        ? HierarchySymbolScanner::extractFileRelations($rawParent)['parents']
-                        : [];
+                if (! isset($externalAncestors[$canonicalParent])) {
+                    clearstatcache(true, $canonicalParent);
+                    $rawMtime = @filemtime($canonicalParent);
+                    $rawSize = @filesize($canonicalParent);
+                    $pMtime = $rawMtime !== false ? $rawMtime : 0;
+                    $pSize = $rawSize !== false ? $rawSize : 0;
+                    $prevExt = $prevExternalAncestors[$canonicalParent] ?? null;
+
+                    if (
+                        $prevExt !== null
+                        && $pMtime === $prevExt['mtime']
+                        && $pSize === $prevExt['size']
+                        && $pMtime < $prevBuiltAt - 1
+                    ) {
+                        $externalAncestors[$canonicalParent] = $prevExt;
+                    } else {
+                        $rawParent = @file_get_contents($canonicalParent);
+                        $parentStr = \is_string($rawParent) ? $rawParent : '';
+                        $pSha1 = sha1($parentStr);
+
+                        if ($prevExt !== null && $pSha1 === $prevExt['sha1']) {
+                            if ($pMtime !== $prevExt['mtime']) {
+                                $manifestDirty = true;
+                            }
+                            $externalAncestors[$canonicalParent] = [
+                                'mtime' => $pMtime,
+                                'size' => $pSize,
+                                'sha1' => $pSha1,
+                                'parents' => $prevExt['parents'],
+                            ];
+                        } else {
+                            $manifestDirty = true;
+                            $externalAncestors[$canonicalParent] = [
+                                'mtime' => $pMtime,
+                                'size' => $pSize,
+                                'sha1' => $pSha1,
+                                'parents' => $parentStr !== ''
+                                    ? HierarchySymbolScanner::extractFileRelations($parentStr)['parents']
+                                    : [],
+                            ];
+                        }
+                    }
                 }
-                $grandParents = $externalFileParentsCache[$canonicalParent];
+
+                $ancestorHashes[$canonicalParent] = $externalAncestors[$canonicalParent]['sha1'];
+                $grandParents = $externalAncestors[$canonicalParent]['parents'];
             }
 
             foreach ($grandParents as $gp) {
@@ -723,7 +1026,61 @@ final class Builder
             }
         }
 
-        return $maxMtime;
+        if ($ancestorHashes === []) {
+            return '';
+        }
+
+        ksort($ancestorHashes);
+        $parts = [];
+        foreach ($ancestorHashes as $path => $hash) {
+            $parts[] = $path . '=' . $hash;
+        }
+
+        return sha1(implode("\n", $parts));
+    }
+
+    /**
+     * Verifies an emitted or copied `.php` output artifact still exists and matches its manifest fingerprint.
+     *
+     * @param SourceManifestEntry|CopiedManifestEntry $entry
+     */
+    private static function isOutputIntact(string $targetPhp, array $entry, int $prevBuiltAt): bool
+    {
+        clearstatcache(true, $targetPhp);
+        if (! is_file($targetPhp)) {
+            return false;
+        }
+
+        if (PathUtil::canonicalize($targetPhp) !== $entry['out_path']) {
+            return false;
+        }
+
+        $outSize = @filesize($targetPhp);
+        $outMtime = @filemtime($targetPhp);
+        if ($outSize === false || $outMtime === false || $outSize !== $entry['out_size']) {
+            return false;
+        }
+
+        if ($outMtime === $entry['out_mtime'] && $outMtime < $prevBuiltAt - 1) {
+            return true;
+        }
+
+        $curSha1 = @sha1_file($targetPhp);
+
+        return $curSha1 !== false && $curSha1 === $entry['out_sha1'];
+    }
+
+    /**
+     * @param array<string, string> $compiledSourceMap
+     */
+    private static function hashCompiledSourceMap(array $compiledSourceMap): string
+    {
+        $parts = [];
+        foreach ($compiledSourceMap as $src => $dst) {
+            $parts[] = $src . '=>' . $dst;
+        }
+
+        return sha1(implode("\n", $parts));
     }
 
     public static function resolveOutputPath(string $sourceFile, ?string $resolvedOutDir, string $projectRoot): string

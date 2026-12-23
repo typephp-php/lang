@@ -37,6 +37,7 @@ final class BuildAuditor
      * @param list<string> $emittedFiles Compiled `.php` output paths
      * @param list<string> $copiedSourceFiles Canonical source `.php` paths mirrored via `copy_php`
      * @param list<string> $overwrittenUnmarked Side-by-side `.php` targets overwritten without `@tphp-generated`
+     * @param array<string, list<string>>|null $declaredSymbolsByFile Optional canonical output path => declared FQCNs
      *
      * @return list<BuildDiagnostic>
      */
@@ -51,6 +52,7 @@ final class BuildAuditor
         array $copiedSourceFiles,
         array $overwrittenUnmarked,
         array $emittedFiles = [],
+        ?array $declaredSymbolsByFile = null,
     ): array {
         /** @var list<BuildDiagnostic> $diagnostics */
         $diagnostics = [];
@@ -72,14 +74,21 @@ final class BuildAuditor
         /** @var array<string, string> $declaredSymbols Lowercased FQCN => first emitted file */
         $declaredSymbols = [];
         foreach ($emittedFiles as $emittedFile) {
-            if (! is_file($emittedFile)) {
-                continue;
+            $canonicalEmitted = PathUtil::canonicalize($emittedFile);
+            if ($declaredSymbolsByFile !== null && \array_key_exists($canonicalEmitted, $declaredSymbolsByFile)) {
+                $symbols = $declaredSymbolsByFile[$canonicalEmitted];
+            } else {
+                if (! is_file($emittedFile)) {
+                    continue;
+                }
+                $raw = @file_get_contents($emittedFile);
+                if (! \is_string($raw) || $raw === '') {
+                    continue;
+                }
+                $symbols = ClassMapScanner::extractDeclaredSymbols($raw);
             }
-            $raw = @file_get_contents($emittedFile);
-            if (! \is_string($raw) || $raw === '') {
-                continue;
-            }
-            foreach (ClassMapScanner::extractDeclaredSymbols($raw) as $fqcn) {
+
+            foreach ($symbols as $fqcn) {
                 $key = strtolower($fqcn);
                 if (isset($declaredSymbols[$key]) && $declaredSymbols[$key] !== $emittedFile) {
                     $diagnostics[] = [

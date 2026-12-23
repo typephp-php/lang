@@ -36,6 +36,7 @@ final class AutoloadGenerator
      * @param list<string> $emittedFiles Compiled `.tphp -> .php` paths
      * @param list<string> $copiedFiles Mirrored handwritten `.php` paths (`copy_php`)
      * @param list<string> $langFiles Configured `lang.files` entries
+     * @param array<string, list<string>>|null $declaredSymbolsByFile Optional canonical output path => declared FQCNs
      *
      * @return string Normalized path to the generated `<out_dir>/autoload.php`
      */
@@ -45,6 +46,7 @@ final class AutoloadGenerator
         array $emittedFiles,
         array $copiedFiles = [],
         array $langFiles = [],
+        ?array $declaredSymbolsByFile = null,
     ): string {
         $normOutDir = rtrim(str_replace('\\', '/', $resolvedOutDir), '/');
         if (! is_dir($normOutDir)) {
@@ -61,11 +63,11 @@ final class AutoloadGenerator
         $lowerToKey = [];
 
         foreach ($emittedFiles as $file) {
-            self::indexFileSymbols($file, $canonicalOutDir, $classMap, $lowerToKey, overwrite: true);
+            self::indexFileSymbols($file, $canonicalOutDir, $classMap, $lowerToKey, overwrite: true, declaredSymbolsByFile: $declaredSymbolsByFile);
         }
 
         foreach ($copiedFiles as $file) {
-            self::indexFileSymbols($file, $canonicalOutDir, $classMap, $lowerToKey, overwrite: false);
+            self::indexFileSymbols($file, $canonicalOutDir, $classMap, $lowerToKey, overwrite: false, declaredSymbolsByFile: $declaredSymbolsByFile);
         }
 
         uksort($classMap, static fn (string $a, string $b): int => strcasecmp($a, $b) ?: strcmp($a, $b));
@@ -645,6 +647,7 @@ final class AutoloadGenerator
     /**
      * @param array<string, string> $classMap Original-cased FQCN => PHP path expression
      * @param array<string, string> $lowerToKey Lowercased FQCN => original-cased key in $classMap
+     * @param array<string, list<string>>|null $declaredSymbolsByFile
      */
     private static function indexFileSymbols(
         string $filePath,
@@ -652,22 +655,30 @@ final class AutoloadGenerator
         array &$classMap,
         array &$lowerToKey,
         bool $overwrite,
+        ?array $declaredSymbolsByFile = null,
     ): void {
-        if (! is_file($filePath)) {
-            return;
+        $canonicalFile = PathUtil::canonicalize($filePath);
+
+        if ($declaredSymbolsByFile !== null && \array_key_exists($canonicalFile, $declaredSymbolsByFile)) {
+            $symbols = $declaredSymbolsByFile[$canonicalFile];
+        } else {
+            if (! is_file($filePath)) {
+                return;
+            }
+
+            $source = @file_get_contents($filePath);
+            if (! \is_string($source) || $source === '') {
+                return;
+            }
+
+            $symbols = ClassMapScanner::extractDeclaredSymbols($source);
         }
 
-        $source = @file_get_contents($filePath);
-        if (! \is_string($source) || $source === '') {
-            return;
-        }
-
-        $symbols = ClassMapScanner::extractDeclaredSymbols($source);
         if ($symbols === []) {
             return;
         }
 
-        $expr = self::toPhpPathExpr(PathUtil::canonicalize($filePath), $canonicalBaseDir);
+        $expr = self::toPhpPathExpr($canonicalFile, $canonicalBaseDir);
         foreach ($symbols as $fqcn) {
             $lower = strtolower($fqcn);
             if (isset($lowerToKey[$lower])) {
