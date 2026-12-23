@@ -42,7 +42,7 @@ vendor/bin/tphp run script.tphp
 
 ### 1. Concise Generics, Refinements, Shapes, Aliases & Typestates
 
-```tphp
+```php
 <?php
 
 type UserId = positive-int;
@@ -87,7 +87,7 @@ $dogs->add(new Cat()); // Throws TypeError on this exact .tphp line!
 
 Drop verbose `use (...)` lists on multi-line closures. Outer variables are captured automatically by value (including nested closures, `for` loops, destructuring, typed locals, and interpolation):
 
-```tphp
+```php
 $prefix = 'ORDER';
 $taxRate = 0.12;
 
@@ -107,7 +107,7 @@ $buildReceipt = fn (positive-int $id, positive-int $cents): array<string, mixed>
 
 No declaration overlays (`.d.ts`) and no flag-day migration: `.tphp` and plain `.php` live side by side in the same Composer package:
 
-```tphp
+```php
 <?php
 
 // Box.php, Pricing.php, and helpers.php are ordinary .php files with PHPDocs
