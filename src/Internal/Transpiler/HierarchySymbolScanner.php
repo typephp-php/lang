@@ -630,12 +630,24 @@ final class HierarchySymbolScanner
             return $tphpFile;
         }
 
+        /** @var list<ClassLoader> $loaders */
+        $loaders = [];
+        if (class_exists(ClassLoader::class, false)) {
+            foreach (ClassLoader::getRegisteredLoaders() as $loader) {
+                $loaders[] = $loader;
+            }
+        }
+
         foreach (spl_autoload_functions() as $autoloader) {
-            if (\is_array($autoloader) && $autoloader[0] instanceof ClassLoader) {
-                $phpFile = $autoloader[0]->findFile($fqcn);
-                if (\is_string($phpFile) && $phpFile !== '' && is_file($phpFile)) {
-                    return $phpFile;
-                }
+            if (\is_array($autoloader) && $autoloader[0] instanceof ClassLoader && ! \in_array($autoloader[0], $loaders, true)) {
+                $loaders[] = $autoloader[0];
+            }
+        }
+
+        foreach ($loaders as $loader) {
+            $phpFile = $loader->findFile($fqcn);
+            if (\is_string($phpFile) && $phpFile !== '' && is_file($phpFile)) {
+                return $phpFile;
             }
         }
 

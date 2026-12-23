@@ -2825,9 +2825,24 @@ final class Transpiler
         /** @var list<string> $propNames */
         $propNames = [ltrim($firstVarTok->text, '$')];
 
-        $propInvariance = $this->classParents !== []
-            ? HierarchySymbolScanner::resolvePropertyInvariance($this->classParents, $propNames[0], $this->fileClasses)
-            : null;
+        $propInvariance = null;
+        if ($this->classParents !== []) {
+            foreach ($this->peekDeclaredPropertyNames($stream) as $declaredName) {
+                $candidate = HierarchySymbolScanner::resolvePropertyInvariance(
+                    $this->classParents,
+                    $declaredName,
+                    $this->fileClasses,
+                );
+                if ($candidate === 'untyped') {
+                    $propInvariance = 'untyped';
+
+                    break;
+                }
+                if ($candidate === 'mixed') {
+                    $propInvariance = 'mixed';
+                }
+            }
+        }
 
         $emittedNative = match ($propInvariance) {
             'untyped' => '',
@@ -2972,6 +2987,87 @@ final class Transpiler
         }
 
         return true;
+    }
+
+    /**
+     * Looks ahead across a single or comma-separated property declaration starting at the
+     * first `$prop` token and returns all declared property names without advancing the stream.
+     *
+     * @return list<string>
+     */
+    private function peekDeclaredPropertyNames(TokenStream $stream): array
+    {
+        $cp = $stream->checkpoint();
+        /** @var list<string> $names */
+        $names = [];
+        $parenDepth = 0;
+        $bracketDepth = 0;
+        $braceDepth = 0;
+        $seenEquals = false;
+
+        try {
+            $first = $stream->current();
+            if ($first === null || $first->id !== \T_VARIABLE) {
+                return [];
+            }
+
+            $names[] = ltrim($first->text, '$');
+            $stream->advance();
+
+            while (! $stream->eof()) {
+                $tok = $stream->current();
+                if ($tok === null) {
+                    break;
+                }
+
+                if ($parenDepth === 0 && $bracketDepth === 0 && $braceDepth === 0) {
+                    if ($tok->text === ';') {
+                        break;
+                    }
+                    if ($tok->text === '=' && ! $seenEquals) {
+                        $seenEquals = true;
+                        $stream->advance();
+
+                        continue;
+                    }
+                    if ($tok->text === ',' && $stream->peekSignificant(1)?->id === \T_VARIABLE) {
+                        $seenEquals = false;
+                        $stream->advance();
+                        $stream->skipTrivia();
+                        $nextVar = $stream->current();
+                        if ($nextVar !== null && $nextVar->id === \T_VARIABLE) {
+                            $names[] = ltrim($nextVar->text, '$');
+                            $stream->advance();
+                        }
+
+                        continue;
+                    }
+                    if ($tok->id === \ord('{') && ! $seenEquals) {
+                        break;
+                    }
+                }
+
+                if ($tok->text === '(') {
+                    $parenDepth++;
+                } elseif ($tok->text === ')' && $parenDepth > 0) {
+                    $parenDepth--;
+                } elseif ($tok->text === '[') {
+                    $bracketDepth++;
+                } elseif ($tok->text === ']' && $bracketDepth > 0) {
+                    $bracketDepth--;
+                } elseif (TokenStream::isOpenBrace($tok)) {
+                    $braceDepth++;
+                } elseif (TokenStream::isCloseBrace($tok) && $braceDepth > 0) {
+                    $braceDepth--;
+                }
+
+                $stream->advance();
+            }
+
+            return $names;
+        } finally {
+            $stream->rollback($cp);
+        }
     }
 
     /**
