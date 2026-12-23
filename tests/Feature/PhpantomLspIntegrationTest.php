@@ -237,6 +237,34 @@ TPHP;
                 ->and($diagSeverities)->toContain(2)
             ;
 
+            if (! empty($initRes['result']['capabilities']['renameProvider'])) {
+                JsonRpcTransport::write($pipes[0], [
+                    'jsonrpc' => '2.0',
+                    'id' => 7,
+                    'method' => 'textDocument/rename',
+                    'params' => [
+                        'textDocument' => ['uri' => $runnerUri],
+                        'position' => ['line' => 8, 'character' => 20],
+                        'newName' => 'Crate',
+                    ],
+                ]);
+
+                $renameRes = lspIntegrationReadUntil($pipes[1], $transport, static fn (array $m): bool => ($m['id'] ?? null) === 7);
+                expect($renameRes)->not()->toBeNull();
+
+                $changes = $renameRes['result']['changes'] ?? [];
+                $docChanges = $renameRes['result']['documentChanges'] ?? [];
+                $allUris = array_keys(\is_array($changes) ? $changes : []);
+                if (\is_array($docChanges)) {
+                    foreach ($docChanges as $dc) {
+                        if (\is_array($dc) && isset($dc['textDocument']['uri']) && \is_string($dc['textDocument']['uri'])) {
+                            $allUris[] = $dc['textDocument']['uri'];
+                        }
+                    }
+                }
+                expect($allUris)->toContain($runnerUri);
+            }
+
             JsonRpcTransport::write($pipes[0], ['jsonrpc' => '2.0', 'id' => 4, 'method' => 'shutdown', 'params' => null]);
             lspIntegrationReadUntil($pipes[1], $transport, static fn (array $m): bool => ($m['id'] ?? null) === 4, 2.0);
             JsonRpcTransport::write($pipes[0], ['jsonrpc' => '2.0', 'method' => 'exit', 'params' => null]);

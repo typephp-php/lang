@@ -213,6 +213,72 @@ final class SourceMap
         return self::offsetToPosition($this->source, $this->sourceLineStarts, $srcOffset, $utf16);
     }
 
+    /**
+     * Converts a 0-based `(line, column)` position in `.tphp` source to a byte offset.
+     */
+    public function sourcePositionToOffset(int $line, int $column, bool $utf16 = false): int
+    {
+        return self::positionToOffset($this->source, $this->sourceLineStarts, $this->sourceLength, $line, $column, $utf16);
+    }
+
+    /**
+     * Converts a 0-based `(line, column)` position in transpiled PHP to a byte offset.
+     */
+    public function generatedPositionToOffset(int $line, int $column, bool $utf16 = false): int
+    {
+        return self::positionToOffset($this->generated, $this->generatedLineStarts, $this->generatedLength, $line, $column, $utf16);
+    }
+
+    /**
+     * Returns true when `[$genStart, $genEnd)` sits strictly inside a transpiler-inserted
+     * synthetic PHP segment (`srcStart === srcEnd`, such as auto-generated `use ($x)` or `@var`)
+     * and is not backed by a source relocation span.
+     */
+    public function isSyntheticInsertion(int $genStart, int $genEnd): bool
+    {
+        foreach ($this->relocations as $rel) {
+            if ($genStart >= $rel['genStart'] && $genEnd <= $rel['genEnd']) {
+                return false;
+            }
+        }
+
+        foreach ($this->segments as $seg) {
+            if ($seg['srcStart'] === $seg['srcEnd'] && $genStart >= $seg['genStart'] && $genEnd <= $seg['genEnd']) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Returns the relocation span enclosing `[$genStart, $genEnd)` if present.
+     *
+     * @return array{srcStart: int, srcEnd: int, genStart: int, genEnd: int}|null
+     */
+    public function findRelocationContaining(int $genStart, int $genEnd): ?array
+    {
+        foreach ($this->relocations as $rel) {
+            if ($genStart >= $rel['genStart'] && $genEnd <= $rel['genEnd']) {
+                return $rel;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Converts a `.tphp` source byte offset into a 0-based `(line, column)` position.
+     *
+     * @return array{line: int, column: int}
+     */
+    public function offsetToSourcePosition(int $sourceOffset, bool $utf16 = false): array
+    {
+        $clamped = max(0, min($sourceOffset, $this->sourceLength));
+
+        return self::offsetToPosition($this->source, $this->sourceLineStarts, $clamped, $utf16);
+    }
+
     private function isInsideMutatedSegment(int $sourceOffset): bool
     {
         foreach ($this->segments as $seg) {

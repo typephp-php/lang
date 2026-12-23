@@ -21,7 +21,8 @@ use TypePHP\Lang\TranspileResult;
  *     realPath: string,
  *     source: string,
  *     result: TranspileResult,
- *     upstreamVersion: int
+ *     upstreamVersion: int,
+ *     clientVersion: ?int
  * }
  * @phpstan-type PendingRequest array{
  *     method: string,
@@ -215,6 +216,8 @@ final class ProxyServer
             || $method === 'textDocument/implementation'
             || $method === 'textDocument/references'
             || $method === 'textDocument/signatureHelp'
+            || $method === 'textDocument/prepareRename'
+            || $method === 'textDocument/rename'
         ) {
             $this->handlePositionRequest($msg, $method, $id);
 
@@ -368,6 +371,20 @@ final class ProxyServer
 
         if ($pending['method'] === 'textDocument/hover') {
             $msg['result'] = $this->transformHoverResult($msg['result'] ?? null, $pending);
+            ($this->sendToClient)($msg);
+
+            return;
+        }
+
+        if ($pending['method'] === 'textDocument/prepareRename') {
+            $msg['result'] = $this->transformPrepareRenameResult($msg['result'] ?? null, $pending['sourceMap']);
+            ($this->sendToClient)($msg);
+
+            return;
+        }
+
+        if ($pending['method'] === 'textDocument/rename') {
+            $msg['result'] = $this->transformWorkspaceEdit($msg['result'] ?? null);
             ($this->sendToClient)($msg);
 
             return;
@@ -731,6 +748,7 @@ final class ProxyServer
             'source' => $text,
             'result' => $result,
             'upstreamVersion' => 1,
+            'clientVersion' => self::asInt($textDoc['version'] ?? null),
         ];
         $this->shadowToReal[$shadowUri] = $realUri;
 
@@ -786,6 +804,9 @@ final class ProxyServer
         $doc['source'] = $newSource;
         $doc['result'] = $result;
         $doc['upstreamVersion'] = $nextVersion;
+        if (\array_key_exists('version', $textDoc)) {
+            $doc['clientVersion'] = self::asInt($textDoc['version'] ?? null);
+        }
         $this->documents[$realUri] = $doc;
         $this->docHasSyntaxError[$realUri] = $result->diagnostics !== [];
 
@@ -1431,7 +1452,9 @@ final class ProxyServer
         unset($caps['semanticTokensProvider']);
         unset($caps['inlayHintProvider']);
         $caps['codeActionProvider'] = false;
-        $caps['renameProvider'] = false;
+        if (! \array_key_exists('renameProvider', $caps)) {
+            $caps['renameProvider'] = false;
+        }
 
         $resArr['capabilities'] = $caps;
 
@@ -2591,6 +2614,436 @@ final class ProxyServer
             'realPrefixStartCol' => 0,
             'realCursorCol' => 0,
         ];
+    }
+
+    private function transformPrepareRenameResult(mixed $result, ?SourceMap $map): mixed
+    {
+        if ($map === null) {
+            return $result;
+        }
+
+        $resArr = self::asArray($result);
+        if ($resArr === null) {
+            return $result;
+        }
+
+        if (isset($resArr['start'], $resArr['end'])) {
+            return self::mapRangeToSource($resArr, $map) ?? $resArr;
+        }
+
+        if (isset($resArr['range']) && \is_array($resArr['range'])) {
+            $mapped = self::mapRangeToSource(self::asArray($resArr['range']), $map);
+            if ($mapped !== null) {
+                $resArr['range'] = $mapped;
+            }
+        }
+
+        return $resArr;
+    }
+
+    private function transformWorkspaceEdit(mixed $result): mixed
+    {
+        $edit = self::asArray($result);
+        if ($edit === null) {
+            return $result;
+        }
+
+        if (isset($edit['changes']) && \is_array($edit['changes'])) {
+            /** @var array<string, list<array<string, mixed>>> $mappedChanges */
+            $mappedChanges = [];
+            foreach ($edit['changes'] as $shadowUri => $rawEdits) {
+                if (! \is_string($shadowUri) || ! \is_array($rawEdits)) {
+                    continue;
+                }
+                $realUri = $this->resolveRealUri($shadowUri);
+                $mappedEdits = $this->mapRenameTextEditsForUri($realUri, $rawEdits);
+                if ($mappedEdits !== []) {
+                    $existing = $mappedChanges[$realUri] ?? [];
+                    $mappedChanges[$realUri] = self::deduplicateMappedEdits([...$existing, ...$mappedEdits]);
+                }
+            }
+            $edit['changes'] = $mappedChanges;
+        }
+
+        if (isset($edit['documentChanges']) && \is_array($edit['documentChanges'])) {
+            /** @var list<array<string, mixed>> $mappedDocChanges */
+            $mappedDocChanges = [];
+
+            foreach ($edit['documentChanges'] as $entry) {
+                $entryArr = self::asArray($entry);
+                if ($entryArr === null) {
+                    continue;
+                }
+
+                $kind = self::asString($entryArr['kind'] ?? null);
+                if ($kind !== null) {
+                    if ($kind === 'rename') {
+                        $oldShadow = self::asString($entryArr['oldUri'] ?? null);
+                        $newShadow = self::asString($entryArr['newUri'] ?? null);
+                        if ($oldShadow !== null) {
+                            $oldReal = $this->resolveRealUri($oldShadow);
+                            $entryArr['oldUri'] = $oldReal;
+                            if ($newShadow !== null) {
+                                $newReal = $this->resolveRealUri($newShadow);
+                                $oldPath = UriMapper::uriToPath($oldReal);
+                                $newPath = UriMapper::uriToPath($newReal);
+                                if (
+                                    $oldPath !== null
+                                    && $newPath !== null
+                                    && UriMapper::isTphpPath($oldPath)
+                                    && ! UriMapper::isTphpPath($newPath)
+                                    && str_ends_with(strtolower($newReal), '.php')
+                                ) {
+                                    $newReal = substr($newReal, 0, -4) . '.tphp';
+                                }
+                                $entryArr['newUri'] = $newReal;
+                            }
+                        }
+                    } elseif (isset($entryArr['uri']) && \is_string($entryArr['uri'])) {
+                        $entryArr['uri'] = $this->resolveRealUri($entryArr['uri']);
+                    }
+                    $mappedDocChanges[] = $entryArr;
+
+                    continue;
+                }
+
+                $textDoc = self::asArray($entryArr['textDocument'] ?? null);
+                $rawEdits = self::asArray($entryArr['edits'] ?? null);
+                $shadowUri = $textDoc !== null ? self::asString($textDoc['uri'] ?? null) : null;
+
+                if ($textDoc === null || $rawEdits === null || $shadowUri === null) {
+                    $mappedDocChanges[] = $entryArr;
+
+                    continue;
+                }
+
+                $realUri = $this->resolveRealUri($shadowUri);
+                $mappedEdits = $this->mapRenameTextEditsForUri($realUri, $rawEdits);
+                if ($mappedEdits === []) {
+                    continue;
+                }
+
+                $textDoc['uri'] = $realUri;
+                if (\array_key_exists('version', $textDoc) && $textDoc['version'] !== null) {
+                    $textDoc['version'] = isset($this->documents[$realUri])
+                        ? $this->documents[$realUri]['clientVersion']
+                        : null;
+                }
+
+                $entryArr['textDocument'] = $textDoc;
+                $entryArr['edits'] = $mappedEdits;
+                $mappedDocChanges[] = $entryArr;
+            }
+
+            $edit['documentChanges'] = $mappedDocChanges;
+        }
+
+        return $edit;
+    }
+
+    /**
+     * Maps rename TextEdits for `$realUri` back to real `.tphp` coordinates while dropping
+     * synthetic transpiler insertions (`use (...)`, `@var`, lowered `mixed`) and verifying
+     * source-slice integrity so `.tphp` files can never be corrupted.
+     *
+     * @param array<mixed, mixed> $rawEdits
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function mapRenameTextEditsForUri(string $realUri, array $rawEdits): array
+    {
+        $docData = $this->getTranspiledDocumentForUri($realUri);
+        if ($docData === null) {
+            /** @var list<array<string, mixed>> $passthrough */
+            $passthrough = [];
+            foreach ($rawEdits as $rawEdit) {
+                $editArr = self::asArray($rawEdit);
+                if ($editArr !== null) {
+                    $passthrough[] = $editArr;
+                }
+            }
+
+            return $passthrough;
+        }
+
+        $source = $docData['source'];
+        $generated = $docData['code'];
+        $map = $docData['map'];
+
+        /** @var list<array{srcStart: int, srcEnd: int, newText: string, edit: array<string, mixed>}> $candidates */
+        $candidates = [];
+
+        foreach ($rawEdits as $rawEdit) {
+            $editArr = self::asArray($rawEdit);
+            $range = $editArr !== null ? self::asArray($editArr['range'] ?? null) : null;
+            $newText = $editArr !== null ? self::asString($editArr['newText'] ?? null) : null;
+            if ($editArr === null || $range === null || $newText === null) {
+                continue;
+            }
+
+            $start = self::asArray($range['start'] ?? null);
+            $end = self::asArray($range['end'] ?? null);
+            $sLine = $start !== null ? self::asInt($start['line'] ?? null) : null;
+            $sChar = $start !== null ? self::asInt($start['character'] ?? null) : null;
+            $eLine = $end !== null ? self::asInt($end['line'] ?? null) : null;
+            $eChar = $end !== null ? self::asInt($end['character'] ?? null) : null;
+
+            if ($sLine === null || $sChar === null || $eLine === null || $eChar === null) {
+                continue;
+            }
+
+            $genStart = $map->generatedPositionToOffset($sLine, $sChar, utf16: true);
+            $genEnd = $map->generatedPositionToOffset($eLine, $eChar, utf16: true);
+            if ($genEnd < $genStart) {
+                continue;
+            }
+
+            if ($map->isSyntheticInsertion($genStart, $genEnd)) {
+                continue;
+            }
+
+            $genSlice = substr($generated, $genStart, $genEnd - $genStart);
+            $srcSpan = self::resolveExactSourceSpan($source, $generated, $map, $genStart, $genEnd, $genSlice);
+            if ($srcSpan === null) {
+                continue;
+            }
+
+            $startPos = $map->offsetToSourcePosition($srcSpan['start'], utf16: true);
+            $endPos = $map->offsetToSourcePosition($srcSpan['end'], utf16: true);
+
+            $editArr['range'] = [
+                'start' => ['line' => $startPos['line'], 'character' => $startPos['column']],
+                'end' => ['line' => $endPos['line'], 'character' => $endPos['column']],
+            ];
+
+            $candidates[] = [
+                'srcStart' => $srcSpan['start'],
+                'srcEnd' => $srcSpan['end'],
+                'newText' => $newText,
+                'edit' => $editArr,
+            ];
+        }
+
+        usort(
+            $candidates,
+            static fn (array $a, array $b): int => ($a['srcStart'] <=> $b['srcStart'])
+                ?: ($a['srcEnd'] <=> $b['srcEnd']),
+        );
+
+        /** @var list<array<string, mixed>> $result */
+        $result = [];
+        /** @var array<string, true> $seen */
+        $seen = [];
+        $lastEnd = -1;
+
+        foreach ($candidates as $cand) {
+            $dedupeKey = $cand['srcStart'] . ':' . $cand['srcEnd'] . ':' . $cand['newText'];
+            if (isset($seen[$dedupeKey])) {
+                continue;
+            }
+            if ($cand['srcStart'] < $lastEnd) {
+                continue;
+            }
+            $seen[$dedupeKey] = true;
+            $lastEnd = $cand['srcEnd'];
+            $result[] = $cand['edit'];
+        }
+
+        return $result;
+    }
+
+    /**
+     * @return array{start: int, end: int}|null
+     */
+    private static function resolveExactSourceSpan(
+        string $source,
+        string $generated,
+        SourceMap $map,
+        int $genStart,
+        int $genEnd,
+        string $genSlice,
+    ): ?array {
+        $isNonEmpty = $genEnd > $genStart;
+        $srcStart = $map->toSourceOffset($genStart);
+        $srcEnd = $map->toSourceOffset($genEnd, isRangeEnd: $isNonEmpty);
+
+        if ($srcEnd >= $srcStart && substr($source, $srcStart, $srcEnd - $srcStart) === $genSlice) {
+            return ['start' => $srcStart, 'end' => $srcEnd];
+        }
+
+        if ($genSlice === '') {
+            return null;
+        }
+
+        $rel = $map->findRelocationContaining($genStart, $genEnd);
+        if ($rel === null) {
+            return null;
+        }
+
+        $occIndex = self::findIdentifierOccurrenceIndex($generated, $rel['genStart'], $rel['genEnd'], $genStart, $genSlice);
+        if ($occIndex === null) {
+            return null;
+        }
+
+        $matchedStart = self::findNthIdentifierOccurrence($source, $rel['srcStart'], $rel['srcEnd'], $genSlice, $occIndex);
+        if ($matchedStart === null) {
+            return null;
+        }
+
+        return ['start' => $matchedStart, 'end' => $matchedStart + \strlen($genSlice)];
+    }
+
+    private static function findIdentifierOccurrenceIndex(
+        string $text,
+        int $regionStart,
+        int $regionEnd,
+        int $targetStart,
+        string $needle,
+    ): ?int {
+        $needleLen = \strlen($needle);
+        if ($needleLen === 0 || $targetStart < $regionStart || $targetStart + $needleLen > $regionEnd) {
+            return null;
+        }
+
+        $count = 0;
+        $pos = $regionStart;
+
+        while ($pos <= $regionEnd - $needleLen) {
+            $found = strpos($text, $needle, $pos);
+            if ($found === false || $found + $needleLen > $regionEnd) {
+                break;
+            }
+            if (self::hasIdentifierBoundaries($text, $found, $found + $needleLen, $regionStart, $regionEnd)) {
+                if ($found === $targetStart) {
+                    return $count;
+                }
+                $count++;
+            }
+            $pos = $found + 1;
+        }
+
+        return null;
+    }
+
+    private static function findNthIdentifierOccurrence(
+        string $text,
+        int $regionStart,
+        int $regionEnd,
+        string $needle,
+        int $targetIndex,
+    ): ?int {
+        $needleLen = \strlen($needle);
+        if ($needleLen === 0) {
+            return null;
+        }
+
+        $count = 0;
+        $pos = $regionStart;
+
+        while ($pos <= $regionEnd - $needleLen) {
+            $found = strpos($text, $needle, $pos);
+            if ($found === false || $found + $needleLen > $regionEnd) {
+                break;
+            }
+            if (self::hasIdentifierBoundaries($text, $found, $found + $needleLen, $regionStart, $regionEnd)) {
+                if ($count === $targetIndex) {
+                    return $found;
+                }
+                $count++;
+            }
+            $pos = $found + 1;
+        }
+
+        return null;
+    }
+
+    private static function hasIdentifierBoundaries(
+        string $text,
+        int $start,
+        int $end,
+        int $minBound,
+        int $maxBound,
+    ): bool {
+        if ($start > $minBound && self::isIdentByte($text[$start - 1])) {
+            return false;
+        }
+
+        if ($end < $maxBound && self::isIdentByte($text[$end])) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static function isIdentByte(string $ch): bool
+    {
+        $b = \ord($ch);
+
+        return ($b >= 65 && $b <= 90)
+            || ($b >= 97 && $b <= 122)
+            || ($b >= 48 && $b <= 57)
+            || $b === 95
+            || $b === 36
+            || $b >= 128;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $edits
+     *
+     * @return list<array<string, mixed>>
+     */
+    private static function deduplicateMappedEdits(array $edits): array
+    {
+        /** @var list<array<string, mixed>> $out */
+        $out = [];
+        /** @var array<string, true> $seen */
+        $seen = [];
+
+        foreach ($edits as $edit) {
+            $encoded = json_encode($edit);
+            $key = $encoded !== false ? $encoded : '';
+            if ($key !== '' && isset($seen[$key])) {
+                continue;
+            }
+            if ($key !== '') {
+                $seen[$key] = true;
+            }
+            $out[] = $edit;
+        }
+
+        return $out;
+    }
+
+    /**
+     * @return array{source: string, code: string, map: SourceMap}|null
+     */
+    private function getTranspiledDocumentForUri(string $realUri): ?array
+    {
+        if (isset($this->documents[$realUri])) {
+            $doc = $this->documents[$realUri];
+
+            return [
+                'source' => $doc['source'],
+                'code' => $doc['result']->code,
+                'map' => $doc['result']->sourceMap,
+            ];
+        }
+
+        $path = UriMapper::uriToPath($realUri);
+        if ($path !== null && UriMapper::isTphpPath($path) && is_file($path)) {
+            $src = @file_get_contents($path);
+            if ($src !== false) {
+                $res = Lang::transpileWithMap($src, $path, tolerant: true, lspMode: true);
+
+                return [
+                    'source' => $src,
+                    'code' => $res->code,
+                    'map' => $res->sourceMap,
+                ];
+            }
+        }
+
+        return null;
     }
 
     /**
