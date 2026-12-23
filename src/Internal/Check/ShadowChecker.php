@@ -99,7 +99,7 @@ final class ShadowChecker
         $realProject = realpath($projectRoot);
         $normProject = UriMapper::normalizePath($realProject !== false ? $realProject : $projectRoot);
 
-        $resolved = $this->resolveAdapter($tool, $normProject);
+        $resolved = $this->resolveAdapter($tool, $normProject, $extraArgs);
         if ($resolved['adapter'] === null || $resolved['binary'] === null) {
             return [
                 'ok' => false,
@@ -115,6 +115,21 @@ final class ShadowChecker
 
         $adapter = $resolved['adapter'];
         $binary = $resolved['binary'];
+
+        if ($paths === [] && ! $adapter->hasConfig($normProject, $extraArgs)) {
+            $suggestedPath = is_dir($normProject . '/app') && ! is_dir($normProject . '/src') ? 'app' : 'src';
+
+            return [
+                'ok' => false,
+                'exitCode' => 1,
+                'tool' => $adapter->name(),
+                'diagnostics' => [],
+                'targets' => [],
+                'checkedFiles' => 0,
+                'durationMs' => $elapsedMs(),
+                'error' => $adapter->missingConfigHint($suggestedPath),
+            ];
+        }
 
         $displayTargets = $paths !== []
             ? array_values(array_filter(
@@ -801,9 +816,11 @@ final class ShadowChecker
     }
 
     /**
+     * @param list<string> $extraArgs
+     *
      * @return array{adapter: ?AnalyzerAdapter, binary: ?string, toolName: string, error: ?string}
      */
-    private function resolveAdapter(string $tool, string $projectRoot): array
+    private function resolveAdapter(string $tool, string $projectRoot, array $extraArgs = []): array
     {
         $lowerTool = strtolower(trim($tool));
 
@@ -841,7 +858,7 @@ final class ShadowChecker
         }
 
         foreach ($this->adapters as $adapter) {
-            if ($adapter->hasConfig($projectRoot)) {
+            if ($adapter->hasConfig($projectRoot, $extraArgs)) {
                 $bin = $adapter->detectBinary($projectRoot);
                 if ($bin !== null) {
                     return [

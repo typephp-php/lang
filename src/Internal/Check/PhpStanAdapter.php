@@ -23,13 +23,43 @@ final class PhpStanAdapter implements AnalyzerAdapter
         return 'composer require --dev phpstan/phpstan';
     }
 
-    public function hasConfig(string $projectRoot): bool
+    public function hasConfig(string $projectRoot, array $extraArgs = []): bool
     {
         $root = rtrim(str_replace('\\', '/', $projectRoot), '/');
+
+        if (self::hasExplicitConfigurationFlag($extraArgs)) {
+            return true;
+        }
 
         return is_file($root . '/phpstan.neon')
             || is_file($root . '/phpstan.neon.dist')
             || is_file($root . '/phpstan.dist.neon');
+    }
+
+    public function missingConfigHint(string $suggestedPath): string
+    {
+        return "No phpstan configuration found and no paths were given.\n"
+            . "Create a 'phpstan.neon' (e.g. level: max, paths: [{$suggestedPath}]) or run:\n"
+            . "  tphp check {$suggestedPath} -- --level=max";
+    }
+
+    /**
+     * @param list<string> $extraArgs
+     */
+    private static function hasExplicitConfigurationFlag(array $extraArgs): bool
+    {
+        foreach ($extraArgs as $arg) {
+            if (
+                $arg === '--configuration'
+                || $arg === '-c'
+                || str_starts_with($arg, '--configuration=')
+                || str_starts_with($arg, '-c=')
+            ) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function detectBinary(string $projectRoot): ?string

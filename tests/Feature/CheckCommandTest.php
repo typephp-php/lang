@@ -198,7 +198,7 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
                     return 'install fake';
                 }
 
-                public function hasConfig(string $projectRoot): bool
+                public function hasConfig(string $projectRoot, array $extraArgs = []): bool
                 {
                     return true;
                 }
@@ -218,6 +218,11 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
                 public function parseOutput(string $stdout, string $stderr, int $exitCode): array
                 {
                     return ['ok' => true, 'diagnostics' => [], 'error' => null];
+                }
+
+                public function missingConfigHint(string $suggestedPath): string
+                {
+                    return "No config found for {$suggestedPath}";
                 }
 
                 public function configuredPaths(string $projectRoot, array $extraArgs = []): array
@@ -277,7 +282,7 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
                     return 'install failing';
                 }
 
-                public function hasConfig(string $projectRoot): bool
+                public function hasConfig(string $projectRoot, array $extraArgs = []): bool
                 {
                     return true;
                 }
@@ -299,6 +304,11 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
                         'diagnostics' => [],
                         'error' => 'Failed reading ' . $stdout . '/phpstan.neon',
                     ];
+                }
+
+                public function missingConfigHint(string $suggestedPath): string
+                {
+                    return "No config found for {$suggestedPath}";
                 }
 
                 public function configuredPaths(string $projectRoot, array $extraArgs = []): array
@@ -617,7 +627,7 @@ PHP;
                     return 'install fake';
                 }
 
-                public function hasConfig(string $projectRoot): bool
+                public function hasConfig(string $projectRoot, array $extraArgs = []): bool
                 {
                     return true;
                 }
@@ -635,6 +645,11 @@ PHP;
                 public function parseOutput(string $stdout, string $stderr, int $exitCode): array
                 {
                     return ['ok' => true, 'diagnostics' => [], 'error' => null];
+                }
+
+                public function missingConfigHint(string $suggestedPath): string
+                {
+                    return "No config found for {$suggestedPath}";
                 }
 
                 public function configuredPaths(string $projectRoot, array $extraArgs = []): array
@@ -907,6 +922,171 @@ TPHP);
                 ->and($payload['diagnostics'][0]['file'])->toBe('src/Session.tphp')
                 ->and($payload['diagnostics'][0]['line'])->toBe(21)
             ;
+        } finally {
+            $vendorLink = $tmpDir . '/vendor';
+            if (\DIRECTORY_SEPARATOR === '\\' && is_dir($vendorLink)) {
+                @rmdir($vendorLink);
+            } elseif (is_link($vendorLink)) {
+                @unlink($vendorLink);
+            }
+            checkTestRemoveDir($tmpDir);
+            checkTestRemoveDir($shadowDir);
+        }
+    });
+
+    test('tphp check fails fast with clear install guidance when no static analyzer is installed', function () {
+        $tmpDir = checkTestCreateDir('tphp-check-no-analyzer');
+        $shadowDir = checkTestCreateDir('tphp-check-no-analyzer-shadow');
+        checkTestRemoveDir($shadowDir);
+        $prevPath = getenv('PATH');
+
+        try {
+            mkdir($tmpDir . '/src', 0777, true);
+            file_put_contents($tmpDir . '/src/Box.tphp', "<?php\n\nclass Box<T> {}\n");
+            putenv('PATH=' . $tmpDir . '/empty-bin');
+
+            $checker = new ShadowChecker();
+
+            $auto = $checker->check($tmpDir, 'auto', [], [], $shadowDir);
+            expect($auto['ok'])->toBeFalse()
+                ->and($auto['exitCode'])->toBe(1)
+                ->and($auto['tool'])->toBe('')
+                ->and($auto['error'])->toContain('No supported static analyzer found')
+                ->and($auto['error'])->toContain('composer require --dev phpstan/phpstan')
+                ->and(is_dir($shadowDir))->toBeFalse()
+            ;
+
+            $explicit = $checker->check($tmpDir, 'phpstan', [], [], $shadowDir);
+            expect($explicit['ok'])->toBeFalse()
+                ->and($explicit['exitCode'])->toBe(1)
+                ->and($explicit['tool'])->toBe('phpstan')
+                ->and($explicit['error'])->toContain("Could not locate 'phpstan'")
+            ;
+
+            $unknown = $checker->check($tmpDir, 'nonexistent', [], [], $shadowDir);
+            expect($unknown['ok'])->toBeFalse()
+                ->and($unknown['exitCode'])->toBe(1)
+                ->and($unknown['error'])->toContain("Unknown analyzer 'nonexistent'")
+                ->and($unknown['error'])->toContain('phpstan')
+            ;
+
+            $out = fopen('php://memory', 'r+');
+            $err = fopen('php://memory', 'r+');
+            /** @var resource $out */
+            /** @var resource $err */
+            $cmd = new CheckCommand($tmpDir, $checker);
+
+            expect($cmd->execute(['check', '--format=json', '--shadow-dir=' . $shadowDir], $out, $err))->toBe(1);
+            rewind($out);
+            $json = json_decode((string) stream_get_contents($out), true);
+            expect($json['ok'])->toBeFalse()
+                ->and($json['error'])->toContain('No supported static analyzer found')
+            ;
+
+            $ghOut = fopen('php://memory', 'r+');
+            /** @var resource $ghOut */
+            expect($cmd->execute(['check', '--format=github', '--shadow-dir=' . $shadowDir], $ghOut, $err))->toBe(1);
+            rewind($ghOut);
+            expect((string) stream_get_contents($ghOut))->toContain('::error::No supported static analyzer found.');
+
+            fclose($out);
+            fclose($ghOut);
+            fclose($err);
+        } finally {
+            if ($prevPath === false) {
+                putenv('PATH');
+            } else {
+                putenv('PATH=' . $prevPath);
+            }
+            checkTestRemoveDir($tmpDir);
+            checkTestRemoveDir($shadowDir);
+        }
+    });
+
+    test('tphp check fails fast with a helpful hint when no analyzer config and no paths exist, and runs cleanly when explicit paths are given', function () {
+        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../..'));
+        if (! is_file($repoRoot . '/vendor/phpstan/phpstan/phpstan')) {
+            $this->markTestSkipped('phpstan not installed in vendor/');
+        }
+
+        $tmpDir = checkTestCreateDir('tphp-check-noconfig');
+        $shadowDir = checkTestCreateDir('tphp-check-noconfig-shadow');
+        checkTestRemoveDir($shadowDir);
+
+        try {
+            mkdir($tmpDir . '/app', 0777, true);
+            if (! @symlink($repoRoot . '/vendor', $tmpDir . '/vendor') && \DIRECTORY_SEPARATOR === '\\') {
+                $cmd = 'cmd /d /v:off /s /c "mklink /J "' . str_replace('/', '\\', $tmpDir . '/vendor') . '" "' . str_replace('/', '\\', $repoRoot . '/vendor') . '""';
+                $proc = @proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, null, ['bypass_shell' => true]);
+                if (\is_resource($proc)) {
+                    fclose($pipes[0]);
+                    stream_get_contents($pipes[1]);
+                    stream_get_contents($pipes[2]);
+                    fclose($pipes[1]);
+                    fclose($pipes[2]);
+                    proc_close($proc);
+                }
+            }
+
+            file_put_contents($tmpDir . '/app/Calc.tphp', <<<'TPHP'
+<?php
+
+namespace NoConfigCheck;
+
+function takePositive(positive-int $n): int
+{
+    return $n;
+}
+
+takePositive(-5);
+TPHP);
+
+            $out = fopen('php://memory', 'r+');
+            $err = fopen('php://memory', 'r+');
+            /** @var resource $out */
+            /** @var resource $err */
+
+            $noPathCode = (new CheckCommand($tmpDir))->execute([
+                'check',
+                '--no-progress',
+                '--shadow-dir=' . $shadowDir,
+            ], $out, $err);
+            rewind($err);
+            $errPlain = preg_replace('/\x1b\[[0-9;]*m/', '', (string) stream_get_contents($err)) ?? '';
+
+            expect($noPathCode)->toBe(1)
+                ->and(is_dir($shadowDir))->toBeFalse()
+                ->and($errPlain)->toContain('No phpstan configuration found and no paths were given.')
+                ->and($errPlain)->toContain("Create a 'phpstan.neon'")
+                ->and($errPlain)->toContain('    tphp check app -- --level=max')
+            ;
+
+            $explicitOut = fopen('php://memory', 'r+');
+            $explicitErr = fopen('php://memory', 'r+');
+            /** @var resource $explicitOut */
+            /** @var resource $explicitErr */
+
+            $explicitCode = (new CheckCommand($tmpDir))->execute([
+                'check',
+                '--no-progress',
+                '--shadow-dir=' . $shadowDir,
+                'app',
+                '--',
+                '--level=max',
+            ], $explicitOut, $explicitErr);
+            rewind($explicitOut);
+            $explicitPlain = preg_replace('/\x1b\[[0-9;]*m/', '', (string) stream_get_contents($explicitOut)) ?? '';
+
+            expect($explicitCode)->toBe(1)
+                ->and($explicitPlain)->toContain('Paths  app')
+                ->and($explicitPlain)->toContain('app/Calc.tphp:10')
+                ->and($explicitPlain)->toContain('FAIL')
+            ;
+
+            fclose($out);
+            fclose($err);
+            fclose($explicitOut);
+            fclose($explicitErr);
         } finally {
             $vendorLink = $tmpDir . '/vendor';
             if (\DIRECTORY_SEPARATOR === '\\' && is_dir($vendorLink)) {

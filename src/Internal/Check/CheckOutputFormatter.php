@@ -65,9 +65,16 @@ final class CheckOutputFormatter
             : '';
 
         if (! $ok && $error !== null) {
-            return "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Check', 'bold') . $meta . "\n"
+            $errLines = explode("\n", str_replace("\r\n", "\n", trim($error)));
+            $firstErr = array_shift($errLines);
+            $errOut = "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Check', 'bold') . $meta . "\n"
                 . $pathsLine . "\n"
-                . '  ' . $c('✗', 'red') . ' ' . $error . "\n\n";
+                . '  ' . $c('✗', 'red') . ' ' . $firstErr . "\n";
+            foreach ($errLines as $extraErrLine) {
+                $errOut .= '    ' . $extraErrLine . "\n";
+            }
+
+            return $errOut . "\n";
         }
 
         $out = "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('Check', 'bold') . $meta . "\n"

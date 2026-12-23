@@ -25,7 +25,12 @@ interface AnalyzerAdapter
 
     public function installHint(): string;
 
-    public function hasConfig(string $projectRoot): bool;
+    /**
+     * @param list<string> $extraArgs Raw pass-through CLI flags after `--`
+     */
+    public function hasConfig(string $projectRoot, array $extraArgs = []): bool;
+
+    public function missingConfigHint(string $suggestedPath): string;
 
     public function detectBinary(string $projectRoot): ?string;
 
