@@ -10,6 +10,7 @@ use TypePHP\Lang\Internal\Build\AutoloadGenerator;
 use TypePHP\Lang\Internal\Build\BuildAuditor;
 use TypePHP\Lang\Internal\Transpiler\PatchSet;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
+use TypePHP\Lang\Internal\Util\PathUtil;
 
 /**
  * `tphp config:init [--no-bridge] [--init-bridge] [--bridge=path] [--no-composer-update]` (alias `tphp init`)
@@ -365,16 +366,14 @@ final class ConfigInitCommand
         $resolvedOutDir = null;
         if ($outDirRaw !== null) {
             $normOut = rtrim(str_replace('\\', '/', $outDirRaw), '/');
-            $isAbs = str_starts_with($normOut, '/')
-                || (\strlen($normOut) >= 3 && ctype_alpha($normOut[0]) && $normOut[1] === ':' && $normOut[2] === '/');
-            $resolvedOutDir = $isAbs ? $normOut : ($baseDir . '/' . ltrim($normOut, '/'));
+            $resolvedOutDir = PathUtil::isAbsolute($normOut) ? $normOut : ($baseDir . '/' . ltrim($normOut, '/'));
         }
 
         if (! $forceBridge && $resolvedOutDir !== null && BuildAuditor::hasPsr4ForOutDir($baseDir, $resolvedOutDir)) {
             return;
         }
 
-        $bridgePath = self::resolveBridgePath($bridgeOverride, $baseDir);
+        $bridgePath = PathUtil::resolveBridgePath($bridgeOverride, $baseDir, AutoloadGenerator::defaultBridgePath($baseDir));
         $bridgeResult = AutoloadGenerator::writeBridge($bridgePath, $baseDir, $resolvedOutDir, $langFiles);
         $bridgeStatus = $bridgeResult['created']
             ? 'created'
@@ -404,19 +403,6 @@ final class ConfigInitCommand
         $c = [CliFormatter::class, 'color'];
         fwrite($errorStream, "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Error', 'bold') . "\n\n");
         fwrite($errorStream, '  ' . $c('✗', 'red') . ' ' . $message . "\n\n");
-    }
-
-    private static function resolveBridgePath(?string $override, string $baseDir): string
-    {
-        if ($override === null || trim($override) === '') {
-            return AutoloadGenerator::defaultBridgePath($baseDir);
-        }
-
-        $norm = str_replace('\\', '/', trim($override));
-        $isAbs = str_starts_with($norm, '/')
-            || (\strlen($norm) >= 3 && ctype_alpha($norm[0]) && $norm[1] === ':' && $norm[2] === '/');
-
-        return $isAbs ? $norm : ($baseDir . '/' . ltrim($norm, '/'));
     }
 
     private static function buildLangSnippet(string $indent, string $nl): string

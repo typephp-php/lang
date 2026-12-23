@@ -33,6 +33,13 @@ final class ShadowWorkspace
         '.phpunit.cache' => true,
         '.phpstan.cache' => true,
         '.tphp-lsp' => true,
+        '.tphp-check' => true,
+    ];
+
+    private const SKIP_ROOT_DIRS = [
+        'storage' => true,
+        'var' => true,
+        'cache' => true,
     ];
 
     private readonly UriMapper $uriMapper;
@@ -92,12 +99,18 @@ final class ShadowWorkspace
         $dirIter = new RecursiveDirectoryIterator($projectRoot, FilesystemIterator::SKIP_DOTS);
         $filterIter = new RecursiveCallbackFilterIterator(
             $dirIter,
-            static function (mixed $current): bool {
+            static function (mixed $current) use ($projectRoot): bool {
                 if (! ($current instanceof SplFileInfo)) {
                     return false;
                 }
                 if ($current->isDir()) {
-                    return ! isset(self::SKIP_DIRS[$current->getFilename()]);
+                    $name = $current->getFilename();
+                    if (isset(self::SKIP_DIRS[$name])) {
+                        return false;
+                    }
+                    $parent = UriMapper::normalizePath($current->getPath());
+
+                    return ! (UriMapper::pathsEqual($parent, $projectRoot) && isset(self::SKIP_ROOT_DIRS[$name]));
                 }
 
                 $ext = strtolower($current->getExtension());
@@ -190,9 +203,15 @@ final class ShadowWorkspace
             return;
         }
 
-        $firstSegment = explode('/', $rel, 2)[0];
-        if (isset(self::SKIP_DIRS[$firstSegment])) {
+        $segments = explode('/', $rel);
+        $dirCount = \count($segments) - 1;
+        if ($dirCount > 0 && isset(self::SKIP_ROOT_DIRS[$segments[0]])) {
             return;
+        }
+        for ($i = 0; $i < $dirCount; $i++) {
+            if (isset(self::SKIP_DIRS[$segments[$i]])) {
+                return;
+            }
         }
 
         if (str_ends_with(strtolower($norm), '.php')) {

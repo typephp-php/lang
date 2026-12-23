@@ -14,6 +14,7 @@ use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Lsp\UriMapper;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
+use TypePHP\Lang\Internal\Util\PathUtil;
 use TypePHP\Lang\Lang;
 use TypePHP\Lang\SourceMap;
 
@@ -285,7 +286,7 @@ final class ShadowChecker
                 $normRaw = substr($normRaw, 4);
             }
 
-            $absFile = self::isAbsolutePath($normRaw) ? $normRaw : ($normShadow . '/' . ltrim($normRaw, '/'));
+            $absFile = PathUtil::isAbsolute($normRaw) ? $normRaw : ($normShadow . '/' . ltrim($normRaw, '/'));
             $realFile = realpath($absFile);
             $normFile = UriMapper::normalizePath($realFile !== false ? $realFile : $absFile);
 
@@ -920,7 +921,7 @@ final class ShadowChecker
                 continue;
             }
 
-            $abs = self::isAbsolutePath($normRaw) ? $normRaw : ($projectRoot . '/' . ltrim($normRaw, '/'));
+            $abs = PathUtil::isAbsolute($normRaw) ? $normRaw : ($projectRoot . '/' . ltrim($normRaw, '/'));
             if (! file_exists($abs)) {
                 return "Target path '{$normRaw}' does not exist.";
             }
@@ -982,7 +983,7 @@ final class ShadowChecker
             if ($normRaw === '') {
                 continue;
             }
-            $abs = self::isAbsolutePath($normRaw) ? $normRaw : ($projectRoot . '/' . ltrim($normRaw, '/'));
+            $abs = PathUtil::isAbsolute($normRaw) ? $normRaw : ($projectRoot . '/' . ltrim($normRaw, '/'));
             $real = realpath($abs);
             $resolved[] = UriMapper::normalizePath($real !== false ? $real : $abs);
         }
@@ -1024,7 +1025,7 @@ final class ShadowChecker
             if ($normRaw === '') {
                 continue;
             }
-            $abs = self::isAbsolutePath($normRaw) ? $normRaw : ($projectRoot . '/' . ltrim($normRaw, '/'));
+            $abs = PathUtil::isAbsolute($normRaw) ? $normRaw : ($projectRoot . '/' . ltrim($normRaw, '/'));
             $real = realpath($abs);
             $normAbs = UriMapper::normalizePath($real !== false ? $real : $abs);
 
@@ -1172,17 +1173,5 @@ final class ShadowChecker
         }
 
         return $starts;
-    }
-
-    private static function isAbsolutePath(string $path): bool
-    {
-        if (str_starts_with($path, '/') || str_starts_with($path, '\\')) {
-            return true;
-        }
-
-        return \strlen($path) >= 3
-            && ctype_alpha($path[0])
-            && $path[1] === ':'
-            && ($path[2] === '/' || $path[2] === '\\');
     }
 }

@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang;
 
+use TypePHP\Lang\Internal\Util\Utf16;
+
 /**
  * Bidirectional byte-offset and 0-based LSP (line, column) mapper between `.tphp` source
  * and transpiled PHP output, supporting both UTF-8 byte columns and UTF-16 LSP code units.
+ *
+ * @phpstan-type SpanMapping array{srcStart: int, srcEnd: int, genStart: int, genEnd: int}
  */
 final class SourceMap
 {
@@ -25,8 +29,22 @@ final class SourceMap
     private readonly int $generatedLength;
 
     /**
-     * @param list<array{srcStart: int, srcEnd: int, genStart: int, genEnd: int}> $segments
-     * @param list<array{srcStart: int, srcEnd: int, genStart: int, genEnd: int}> $relocations
+     * Relocations sorted by `genStart` ascending for O(log M) reverse lookups.
+     *
+     * @var list<SpanMapping>
+     */
+    private readonly array $relocationsByGen;
+
+    /**
+     * Lazily built relocations sorted stably by `srcStart` ascending for O(log M) forward lookups.
+     *
+     * @var list<SpanMapping>|null
+     */
+    private ?array $relocationsBySrc = null;
+
+    /**
+     * @param list<SpanMapping> $segments
+     * @param list<SpanMapping> $relocations
      */
     private function __construct(
         private readonly string $source,
@@ -38,11 +56,12 @@ final class SourceMap
         $this->generatedLength = \strlen($generated);
         $this->sourceLineStarts = self::computeLineStarts($source);
         $this->generatedLineStarts = self::computeLineStarts($generated);
+        $this->relocationsByGen = self::ensureSortedByKey($relocations, 'genStart');
     }
 
     /**
-     * @param list<array{srcStart: int, srcEnd: int, genStart: int, genEnd: int}> $segments
-     * @param list<array{srcStart: int, srcEnd: int, genStart: int, genEnd: int}> $relocations
+     * @param list<SpanMapping> $segments
+     * @param list<SpanMapping> $relocations
      */
     public static function fromSegments(
         string $source,
@@ -54,7 +73,7 @@ final class SourceMap
     }
 
     /**
-     * @return list<array{srcStart: int, srcEnd: int, genStart: int, genEnd: int}>
+     * @return list<SpanMapping>
      */
     public function segments(): array
     {
@@ -62,7 +81,7 @@ final class SourceMap
     }
 
     /**
-     * @return list<array{srcStart: int, srcEnd: int, genStart: int, genEnd: int}>
+     * @return list<SpanMapping>
      */
     public function relocations(): array
     {
@@ -81,51 +100,31 @@ final class SourceMap
             return $this->generatedLength;
         }
 
-        foreach ($this->relocations as $rel) {
-            if ($sourceOffset >= $rel['srcStart'] && $sourceOffset < $rel['srcEnd']) {
-                $relative = $sourceOffset - $rel['srcStart'];
-                $maxGen = max($rel['genStart'], $rel['genEnd'] - 1);
-
-                return min($rel['genStart'] + $relative, $maxGen);
+        if ($this->relocations !== []) {
+            $relocated = $this->findRelocatedGeneratedOffset($sourceOffset);
+            if ($relocated !== null) {
+                return $relocated;
             }
         }
 
-        if ($this->relocations !== [] && $this->isInsideMutatedSegment($sourceOffset)) {
-            foreach ($this->relocations as $rel) {
-                if ($sourceOffset === $rel['srcEnd']) {
-                    return $rel['genEnd'];
-                }
-            }
+        $idx = $this->findLastSegmentBySrcStart($sourceOffset);
+        if ($idx < 0) {
+            return $sourceOffset;
         }
 
-        $delta = 0;
-
-        foreach ($this->segments as $seg) {
-            if ($sourceOffset < $seg['srcStart']) {
-                return $sourceOffset + $delta;
+        $seg = $this->segments[$idx];
+        if ($seg['srcStart'] < $seg['srcEnd'] && $sourceOffset < $seg['srcEnd']) {
+            if ($seg['genStart'] === $seg['genEnd']) {
+                return $seg['genStart'];
             }
 
-            if ($seg['srcStart'] === $seg['srcEnd']) {
-                $delta += $seg['genEnd'] - $seg['genStart'];
+            $relative = $sourceOffset - $seg['srcStart'];
+            $maxGenerated = $seg['genEnd'] - 1;
 
-                continue;
-            }
-
-            if ($sourceOffset < $seg['srcEnd']) {
-                if ($seg['genStart'] === $seg['genEnd']) {
-                    return $seg['genStart'];
-                }
-
-                $relative = $sourceOffset - $seg['srcStart'];
-                $maxGenerated = $seg['genEnd'] - 1;
-
-                return min($seg['genStart'] + $relative, $maxGenerated);
-            }
-
-            $delta += ($seg['genEnd'] - $seg['genStart']) - ($seg['srcEnd'] - $seg['srcStart']);
+            return min($seg['genStart'] + $relative, $maxGenerated);
         }
 
-        return $sourceOffset + $delta;
+        return $sourceOffset + ($seg['genEnd'] - $seg['srcEnd']);
     }
 
     /**
@@ -140,51 +139,31 @@ final class SourceMap
             return $this->sourceLength;
         }
 
-        if ($isRangeEnd) {
-            foreach ($this->relocations as $rel) {
-                if ($generatedOffset === $rel['genEnd']) {
-                    return $rel['srcEnd'];
-                }
+        if ($this->relocationsByGen !== []) {
+            $relocated = $this->findRelocatedSourceOffset($generatedOffset, $isRangeEnd);
+            if ($relocated !== null) {
+                return $relocated;
             }
         }
 
-        foreach ($this->relocations as $rel) {
-            if ($generatedOffset >= $rel['genStart'] && $generatedOffset < $rel['genEnd']) {
-                $relative = $generatedOffset - $rel['genStart'];
-                $maxSrc = max($rel['srcStart'], $rel['srcEnd'] - 1);
-
-                return min($rel['srcStart'] + $relative, $maxSrc);
-            }
+        $idx = $this->findLastSegmentByGenStart($generatedOffset, strictLess: $isRangeEnd);
+        if ($idx < 0) {
+            return $generatedOffset;
         }
 
-        foreach ($this->relocations as $rel) {
-            if ($generatedOffset === $rel['genEnd']) {
-                return $rel['srcEnd'];
+        $seg = $this->segments[$idx];
+        if ($generatedOffset < $seg['genEnd']) {
+            if ($seg['srcStart'] === $seg['srcEnd']) {
+                return $seg['srcStart'];
             }
+
+            $relative = $generatedOffset - $seg['genStart'];
+            $maxSource = $seg['srcEnd'] - 1;
+
+            return min($seg['srcStart'] + $relative, $maxSource);
         }
 
-        $delta = 0;
-
-        foreach ($this->segments as $seg) {
-            if ($generatedOffset < $seg['genStart'] || ($isRangeEnd && $generatedOffset === $seg['genStart'])) {
-                return $generatedOffset - $delta;
-            }
-
-            if ($generatedOffset < $seg['genEnd']) {
-                if ($seg['srcStart'] === $seg['srcEnd']) {
-                    return $seg['srcStart'];
-                }
-
-                $relative = $generatedOffset - $seg['genStart'];
-                $maxSource = $seg['srcEnd'] - 1;
-
-                return min($seg['srcStart'] + $relative, $maxSource);
-            }
-
-            $delta += ($seg['genEnd'] - $seg['genStart']) - ($seg['srcEnd'] - $seg['srcStart']);
-        }
-
-        return $generatedOffset - $delta;
+        return $generatedOffset - ($seg['genEnd'] - $seg['srcEnd']);
     }
 
     /**
@@ -236,16 +215,20 @@ final class SourceMap
      */
     public function isSyntheticInsertion(int $genStart, int $genEnd): bool
     {
-        foreach ($this->relocations as $rel) {
-            if ($genStart >= $rel['genStart'] && $genEnd <= $rel['genEnd']) {
-                return false;
-            }
+        if ($this->findRelocationContaining($genStart, $genEnd) !== null) {
+            return false;
         }
 
-        foreach ($this->segments as $seg) {
+        $idx = $this->findLastSegmentByGenStart($genStart, strictLess: false);
+        while ($idx >= 0) {
+            $seg = $this->segments[$idx];
+            if ($seg['genEnd'] < $genEnd) {
+                break;
+            }
             if ($seg['srcStart'] === $seg['srcEnd'] && $genStart >= $seg['genStart'] && $genEnd <= $seg['genEnd']) {
                 return true;
             }
+            $idx--;
         }
 
         return false;
@@ -254,14 +237,22 @@ final class SourceMap
     /**
      * Returns the relocation span enclosing `[$genStart, $genEnd)` if present.
      *
-     * @return array{srcStart: int, srcEnd: int, genStart: int, genEnd: int}|null
+     * @return SpanMapping|null
      */
     public function findRelocationContaining(int $genStart, int $genEnd): ?array
     {
-        foreach ($this->relocations as $rel) {
+        $rels = $this->relocationsByGen;
+        $idx = self::findLastSpanByKey($rels, 'genStart', $genStart, strictLess: false);
+
+        while ($idx >= 0) {
+            $rel = $rels[$idx];
+            if ($rel['genEnd'] < $genEnd) {
+                break;
+            }
             if ($genStart >= $rel['genStart'] && $genEnd <= $rel['genEnd']) {
                 return $rel;
             }
+            $idx--;
         }
 
         return null;
@@ -279,18 +270,170 @@ final class SourceMap
         return self::offsetToPosition($this->source, $this->sourceLineStarts, $clamped, $utf16);
     }
 
-    private function isInsideMutatedSegment(int $sourceOffset): bool
+    private function findRelocatedGeneratedOffset(int $sourceOffset): ?int
     {
-        foreach ($this->segments as $seg) {
-            if ($sourceOffset < $seg['srcStart']) {
-                return false;
-            }
-            if ($seg['srcStart'] < $seg['srcEnd'] && $sourceOffset >= $seg['srcStart'] && $sourceOffset < $seg['srcEnd']) {
-                return true;
+        $this->relocationsBySrc ??= self::ensureSortedByKey($this->relocations, 'srcStart');
+        $rels = $this->relocationsBySrc;
+        $idx = self::findLastSpanByKey($rels, 'srcStart', $sourceOffset, strictLess: false);
+
+        if ($idx < 0) {
+            return null;
+        }
+
+        $match = null;
+        for ($i = $idx; $i >= 0; $i--) {
+            $rel = $rels[$i];
+            if ($sourceOffset >= $rel['srcStart'] && $sourceOffset < $rel['srcEnd']) {
+                $match = $rel;
+            } elseif ($rel['srcStart'] < $rels[$idx]['srcStart'] && $rel['srcEnd'] <= $sourceOffset) {
+                break;
             }
         }
 
-        return false;
+        if ($match !== null) {
+            $relative = $sourceOffset - $match['srcStart'];
+            $maxGen = max($match['genStart'], $match['genEnd'] - 1);
+
+            return min($match['genStart'] + $relative, $maxGen);
+        }
+
+        if ($this->isInsideMutatedSegment($sourceOffset)) {
+            $endMatch = null;
+            for ($i = $idx; $i >= 0; $i--) {
+                $rel = $rels[$i];
+                if ($sourceOffset === $rel['srcEnd']) {
+                    $endMatch = $rel;
+                } elseif ($rel['srcStart'] < $rels[$idx]['srcStart'] && $rel['srcEnd'] < $sourceOffset) {
+                    break;
+                }
+            }
+            if ($endMatch !== null) {
+                return $endMatch['genEnd'];
+            }
+        }
+
+        return null;
+    }
+
+    private function findRelocatedSourceOffset(int $generatedOffset, bool $isRangeEnd): ?int
+    {
+        $rels = $this->relocationsByGen;
+
+        if ($isRangeEnd) {
+            $prevIdx = self::findLastSpanByKey($rels, 'genStart', $generatedOffset, strictLess: true);
+            if ($prevIdx >= 0 && $rels[$prevIdx]['genEnd'] === $generatedOffset) {
+                return $rels[$prevIdx]['srcEnd'];
+            }
+        }
+
+        $idx = self::findLastSpanByKey($rels, 'genStart', $generatedOffset, strictLess: false);
+        if ($idx < 0) {
+            return null;
+        }
+
+        $rel = $rels[$idx];
+        if ($generatedOffset < $rel['genEnd']) {
+            $relative = $generatedOffset - $rel['genStart'];
+            $maxSrc = max($rel['srcStart'], $rel['srcEnd'] - 1);
+
+            return min($rel['srcStart'] + $relative, $maxSrc);
+        }
+
+        if ($generatedOffset === $rel['genEnd']) {
+            return $rel['srcEnd'];
+        }
+
+        if ($idx > 0 && $rels[$idx - 1]['genEnd'] === $generatedOffset) {
+            return $rels[$idx - 1]['srcEnd'];
+        }
+
+        return null;
+    }
+
+    private function isInsideMutatedSegment(int $sourceOffset): bool
+    {
+        $idx = $this->findLastSegmentBySrcStart($sourceOffset);
+        if ($idx < 0) {
+            return false;
+        }
+
+        $seg = $this->segments[$idx];
+
+        return $seg['srcStart'] < $seg['srcEnd'] && $sourceOffset < $seg['srcEnd'];
+    }
+
+    private function findLastSegmentBySrcStart(int $sourceOffset): int
+    {
+        return self::findLastSpanByKey($this->segments, 'srcStart', $sourceOffset, strictLess: false);
+    }
+
+    private function findLastSegmentByGenStart(int $generatedOffset, bool $strictLess): int
+    {
+        return self::findLastSpanByKey($this->segments, 'genStart', $generatedOffset, $strictLess);
+    }
+
+    /**
+     * @param list<SpanMapping> $spans
+     * @param 'srcStart'|'genStart' $key
+     */
+    private static function findLastSpanByKey(array $spans, string $key, int $target, bool $strictLess): int
+    {
+        $count = \count($spans);
+        if ($count === 0) {
+            return -1;
+        }
+
+        $first = $spans[0][$key];
+        if ($strictLess ? ($target <= $first) : ($target < $first)) {
+            return -1;
+        }
+
+        $low = 0;
+        $high = $count - 1;
+
+        while ($low < $high) {
+            $mid = intdiv($low + $high + 1, 2);
+            $val = $spans[$mid][$key];
+            if ($strictLess ? ($val < $target) : ($val <= $target)) {
+                $low = $mid;
+            } else {
+                $high = $mid - 1;
+            }
+        }
+
+        return $low;
+    }
+
+    /**
+     * @param list<SpanMapping> $spans
+     * @param 'srcStart'|'genStart' $key
+     *
+     * @return list<SpanMapping>
+     */
+    private static function ensureSortedByKey(array $spans, string $key): array
+    {
+        $count = \count($spans);
+        if ($count <= 1) {
+            return $spans;
+        }
+
+        $sorted = true;
+        for ($i = 1; $i < $count; $i++) {
+            if ($spans[$i][$key] < $spans[$i - 1][$key]) {
+                $sorted = false;
+
+                break;
+            }
+        }
+
+        if ($sorted) {
+            return $spans;
+        }
+
+        $copy = $spans;
+        usort($copy, static fn (array $a, array $b): int => $a[$key] <=> $b[$key]);
+
+        return $copy;
     }
 
     /**
@@ -345,37 +488,7 @@ final class SourceMap
             $lineEnd--;
         }
 
-        $pos = $lineStart;
-        $units = 0;
-
-        while ($pos < $lineEnd && $units < $clampedCol) {
-            $byte = \ord($text[$pos]);
-            if ($byte < 0x80) {
-                $charBytes = 1;
-                $charUnits = 1;
-            } elseif (($byte & 0xE0) === 0xC0) {
-                $charBytes = 2;
-                $charUnits = 1;
-            } elseif (($byte & 0xF0) === 0xE0) {
-                $charBytes = 3;
-                $charUnits = 1;
-            } elseif (($byte & 0xF8) === 0xF0) {
-                $charBytes = 4;
-                $charUnits = 2;
-            } else {
-                $charBytes = 1;
-                $charUnits = 1;
-            }
-
-            if ($units + $charUnits > $clampedCol) {
-                break;
-            }
-
-            $pos = min($lineEnd, $pos + $charBytes);
-            $units += $charUnits;
-        }
-
-        return $pos;
+        return Utf16::columnToByteOffset($text, $lineStart, $lineEnd, $clampedCol);
     }
 
     /**
@@ -403,39 +516,11 @@ final class SourceMap
 
         $lineStart = $lineStarts[$low];
 
-        if (! $utf16) {
-            return [
-                'line' => $low,
-                'column' => max(0, $offset - $lineStart),
-            ];
-        }
-
-        $pos = $lineStart;
-        $units = 0;
-
-        while ($pos < $offset) {
-            $byte = \ord($text[$pos]);
-            if ($byte < 0x80) {
-                $pos += 1;
-                $units += 1;
-            } elseif (($byte & 0xE0) === 0xC0) {
-                $pos += 2;
-                $units += 1;
-            } elseif (($byte & 0xF0) === 0xE0) {
-                $pos += 3;
-                $units += 1;
-            } elseif (($byte & 0xF8) === 0xF0) {
-                $pos += 4;
-                $units += 2;
-            } else {
-                $pos += 1;
-                $units += 1;
-            }
-        }
-
         return [
             'line' => $low,
-            'column' => $units,
+            'column' => $utf16
+                ? Utf16::length($text, $lineStart, $offset)
+                : max(0, $offset - $lineStart),
         ];
     }
 }

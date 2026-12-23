@@ -6,6 +6,7 @@ namespace TypePHP\Lang\Internal\Build;
 
 use TypePHP\Internal\Util\PathMatcher;
 use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
+use TypePHP\Lang\Internal\Util\PathUtil;
 
 /**
  * Audits `composer.json`, `typephp.php`, and build outputs for issues that would break
@@ -54,7 +55,7 @@ final class BuildAuditor
         /** @var list<BuildDiagnostic> $diagnostics */
         $diagnostics = [];
 
-        $normRoot = self::canonicalizePath($projectRoot);
+        $normRoot = PathUtil::canonicalize($projectRoot);
         $composerFile = $normRoot . '/composer.json';
         $composer = self::readJsonFile($composerFile);
 
@@ -95,7 +96,7 @@ final class BuildAuditor
         }
 
         foreach ($langFiles as $entry) {
-            $abs = self::resolveProjectFile($entry, $normRoot);
+            $abs = PathUtil::resolveProjectPath($entry, $normRoot);
             if (! is_file($abs)) {
                 $diagnostics[] = [
                     'severity' => 'error',
@@ -109,7 +110,7 @@ final class BuildAuditor
             }
 
             if (str_ends_with(strtolower($abs), '.tphp')) {
-                $canonicalSrc = self::canonicalizePath($abs);
+                $canonicalSrc = PathUtil::canonicalize($abs);
                 if (! isset($compiledSourceMap[$canonicalSrc])) {
                     $diagnostics[] = [
                         'severity' => 'error',
@@ -145,7 +146,7 @@ final class BuildAuditor
             /** @var array<string, true> $copiedSourceSet */
             $copiedSourceSet = [];
             foreach ($copiedSourceFiles as $copiedSrc) {
-                $copiedSourceSet[self::canonicalizePath($copiedSrc)] = true;
+                $copiedSourceSet[PathUtil::canonicalize($copiedSrc)] = true;
             }
 
             foreach ($autoloadFiles as $fileEntry) {
@@ -169,7 +170,7 @@ final class BuildAuditor
                 }
 
                 if ($resolvedOutDir !== null && $copyPhp && str_ends_with($lowerEntry, '.php')) {
-                    $canonicalEntry = self::canonicalizePath(self::resolveProjectFile($trimmedEntry, $normRoot));
+                    $canonicalEntry = PathUtil::canonicalize(PathUtil::resolveProjectPath($trimmedEntry, $normRoot));
                     if (isset($copiedSourceSet[$canonicalEntry])) {
                         $diagnostics[] = [
                             'severity' => 'error',
@@ -204,7 +205,7 @@ final class BuildAuditor
             $hasAutoloadTargets = $declaredSymbols !== [] || $langFiles !== [];
 
             if ($resolvedOutDir !== null) {
-                $canonicalOutDir = self::canonicalizePath($resolvedOutDir);
+                $canonicalOutDir = PathUtil::canonicalize($resolvedOutDir);
                 $outRel = AutoloadGenerator::relativePath($normRoot, $canonicalOutDir);
                 $outLabel = $outRel ?? $canonicalOutDir;
                 $hasPsr4OutDir = self::hasPsr4MappingForOutDir($autoloadSection, $normRoot, $canonicalOutDir);
@@ -272,7 +273,7 @@ final class BuildAuditor
             $require = \is_array($composer['require'] ?? null) ? $composer['require'] : [];
             if ($resolvedOutDir !== null && \array_key_exists('typephp/typephp', $require)) {
                 $typephpConfigFile = $normRoot . '/typephp.php';
-                $canonicalOutDir = self::canonicalizePath($resolvedOutDir);
+                $canonicalOutDir = PathUtil::canonicalize($resolvedOutDir);
                 $outRel = AutoloadGenerator::relativePath($normRoot, $canonicalOutDir);
                 $outLabel = $outRel ?? $canonicalOutDir;
 
@@ -294,7 +295,7 @@ final class BuildAuditor
                 /** @var list<string> $probeFiles */
                 $probeFiles = [];
                 foreach ($emittedFiles as $emittedFile) {
-                    $canonicalEmitted = self::canonicalizePath($emittedFile);
+                    $canonicalEmitted = PathUtil::canonicalize($emittedFile);
                     if (str_starts_with($canonicalEmitted, $canonicalOutDir . '/')) {
                         $probeFiles[] = $canonicalEmitted;
                     }
@@ -332,7 +333,7 @@ final class BuildAuditor
      */
     public static function isBridgeRegisteredInComposer(string $projectRoot, string $bridgePath): bool
     {
-        $normRoot = self::canonicalizePath($projectRoot);
+        $normRoot = PathUtil::canonicalize($projectRoot);
         $composer = self::readJsonFile($normRoot . '/composer.json');
         if ($composer === null) {
             return false;
@@ -340,13 +341,13 @@ final class BuildAuditor
 
         $autoload = \is_array($composer['autoload'] ?? null) ? $composer['autoload'] : [];
         $files = \is_array($autoload['files'] ?? null) ? $autoload['files'] : [];
-        $targetCanonical = self::canonicalizePath($bridgePath);
+        $targetCanonical = PathUtil::canonicalize($bridgePath);
 
         foreach ($files as $entry) {
             if (! \is_string($entry) || trim($entry) === '') {
                 continue;
             }
-            $entryCanonical = self::canonicalizePath(self::resolveProjectFile($entry, $normRoot));
+            $entryCanonical = PathUtil::canonicalize(PathUtil::resolveProjectPath($entry, $normRoot));
             if ($entryCanonical === $targetCanonical) {
                 return true;
             }
@@ -360,7 +361,7 @@ final class BuildAuditor
      */
     public static function hasPsr4ForOutDir(string $projectRoot, string $resolvedOutDir): bool
     {
-        $normRoot = self::canonicalizePath($projectRoot);
+        $normRoot = PathUtil::canonicalize($projectRoot);
         $composer = self::readJsonFile($normRoot . '/composer.json');
         if ($composer === null) {
             return false;
@@ -368,7 +369,7 @@ final class BuildAuditor
 
         $autoload = \is_array($composer['autoload'] ?? null) ? $composer['autoload'] : [];
 
-        return self::hasPsr4MappingForOutDir($autoload, $normRoot, self::canonicalizePath($resolvedOutDir));
+        return self::hasPsr4MappingForOutDir($autoload, $normRoot, PathUtil::canonicalize($resolvedOutDir));
     }
 
     /**
@@ -386,7 +387,7 @@ final class BuildAuditor
                 continue;
             }
 
-            $abs = self::canonicalizePath(self::resolveProjectFile($entry, $normRoot));
+            $abs = PathUtil::canonicalize(PathUtil::resolveProjectPath($entry, $normRoot));
             if (
                 $abs === $canonicalOutAutoload
                 || strtolower(basename($abs)) === AutoloadGenerator::DEFAULT_BRIDGE_FILENAME
@@ -418,7 +419,7 @@ final class BuildAuditor
                 continue;
             }
 
-            $abs = self::canonicalizePath(self::resolveProjectFile($entry, $normRoot));
+            $abs = PathUtil::canonicalize(PathUtil::resolveProjectPath($entry, $normRoot));
             if (strtolower(basename($abs)) === AutoloadGenerator::DEFAULT_BRIDGE_FILENAME) {
                 return true;
             }
@@ -454,7 +455,7 @@ final class BuildAuditor
             }
 
             foreach ($dirList as $dir) {
-                $abs = self::canonicalizePath(self::resolveProjectFile($dir, $normRoot));
+                $abs = PathUtil::canonicalize(PathUtil::resolveProjectPath($dir, $normRoot));
                 if ($abs === $canonicalOutDir || str_starts_with($abs, $canonicalOutDir . '/')) {
                     return true;
                 }
@@ -536,41 +537,5 @@ final class BuildAuditor
         $decoded = json_decode($raw, true);
 
         return \is_array($decoded) ? $decoded : null;
-    }
-
-    private static function resolveProjectFile(string $entry, string $normRoot): string
-    {
-        $norm = rtrim(str_replace('\\', '/', trim($entry)), '/');
-        if (self::isAbsolutePath($norm)) {
-            return $norm;
-        }
-
-        return $normRoot . '/' . ltrim($norm, '/');
-    }
-
-    private static function isAbsolutePath(string $path): bool
-    {
-        if (str_starts_with($path, '/')) {
-            return true;
-        }
-
-        return \strlen($path) >= 3
-            && ctype_alpha($path[0])
-            && $path[1] === ':'
-            && $path[2] === '/';
-    }
-
-    private static function canonicalizePath(string $path): string
-    {
-        $real = realpath($path);
-        $norm = str_replace('\\', '/', $real !== false ? $real : $path);
-
-        if ($norm === '/') {
-            return '/';
-        }
-
-        $trimmed = rtrim($norm, '/');
-
-        return $trimmed !== '' ? $trimmed : '/';
     }
 }

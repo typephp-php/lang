@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Internal\Formatter;
 
+use PhpParser\Error as PhpParserError;
 use PhpToken;
+use TypePHP\Internal\Io\StreamWrapper;
 use TypePHP\Lang\Exception\TranspileError;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
 use TypePHP\Lang\Internal\Transpiler\TypeParser;
+use TypePHP\Lang\Internal\Util\Utf16;
 use TypePHP\Lang\Lang;
 
 /**
@@ -138,7 +141,16 @@ final class Formatter
 
         $formatted = $formatter->emit($items);
 
-        if (Lang::transpileWithMap($formatted, $filePath, tolerant: true)->hasErrors()) {
+        $transpiled = Lang::transpileWithMap($formatted, $filePath, tolerant: true);
+        if ($transpiled->hasErrors()) {
+            return $source;
+        }
+
+        try {
+            if (StreamWrapper::getParser()->parse($transpiled->code) === null) {
+                return $source;
+            }
+        } catch (PhpParserError) {
             return $source;
         }
 
@@ -207,7 +219,7 @@ final class Formatter
             return [[
                 'range' => [
                     'start' => ['line' => $firstDiff, 'character' => 0],
-                    'end' => ['line' => $lastDiff, 'character' => self::utf16Length($origLines[$lastDiff])],
+                    'end' => ['line' => $lastDiff, 'character' => Utf16::length($origLines[$lastDiff])],
                 ],
                 'newText' => implode("\n", \array_slice($fmtLines, $firstDiff, $lastDiff - $firstDiff + 1)),
             ]];
@@ -1624,38 +1636,9 @@ final class Formatter
         return [
             'range' => [
                 'start' => ['line' => $prefix, 'character' => 0],
-                'end' => ['line' => $origEnd, 'character' => self::utf16Length($origLines[$origEnd])],
+                'end' => ['line' => $origEnd, 'character' => Utf16::length($origLines[$origEnd])],
             ],
             'newText' => implode("\n", $newLines),
         ];
-    }
-
-    private static function utf16Length(string $text): int
-    {
-        $len = \strlen($text);
-        $pos = 0;
-        $units = 0;
-
-        while ($pos < $len) {
-            $byte = \ord($text[$pos]);
-            if ($byte < 0x80) {
-                $pos += 1;
-                $units += 1;
-            } elseif (($byte & 0xE0) === 0xC0) {
-                $pos += 2;
-                $units += 1;
-            } elseif (($byte & 0xF0) === 0xE0) {
-                $pos += 3;
-                $units += 1;
-            } elseif (($byte & 0xF8) === 0xF0) {
-                $pos += 4;
-                $units += 2;
-            } else {
-                $pos += 1;
-                $units += 1;
-            }
-        }
-
-        return $units;
     }
 }

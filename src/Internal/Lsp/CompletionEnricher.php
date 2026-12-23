@@ -12,6 +12,7 @@ use TypePHP\Lang\Internal\Transpiler\ClosureCaptureScanner;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
+use TypePHP\Lang\Internal\Util\Utf16;
 
 /**
  * Provides `.tphp`-specific completion ergonomics using manual lexing and `\PhpToken::tokenize()` (zero regexes):
@@ -1176,57 +1177,7 @@ final class CompletionEnricher
      */
     public static function utf16PositionToByteOffset(string $source, int $line, int $utf16Column): int
     {
-        $len = \strlen($source);
-        $curLine = 0;
-        $lineStart = 0;
-
-        while ($curLine < $line && $lineStart < $len) {
-            $nl = strpos($source, "\n", $lineStart);
-            if ($nl === false) {
-                return $len;
-            }
-            $lineStart = $nl + 1;
-            $curLine++;
-        }
-
-        $nextNl = strpos($source, "\n", $lineStart);
-        $lineEnd = $nextNl !== false ? $nextNl : $len;
-        if ($lineEnd > $lineStart && $source[$lineEnd - 1] === "\r") {
-            $lineEnd--;
-        }
-
-        $pos = $lineStart;
-        $units = 0;
-        $target = max(0, $utf16Column);
-
-        while ($pos < $lineEnd && $units < $target) {
-            $byte = \ord($source[$pos]);
-            if ($byte < 0x80) {
-                $charBytes = 1;
-                $charUnits = 1;
-            } elseif (($byte & 0xE0) === 0xC0) {
-                $charBytes = 2;
-                $charUnits = 1;
-            } elseif (($byte & 0xF0) === 0xE0) {
-                $charBytes = 3;
-                $charUnits = 1;
-            } elseif (($byte & 0xF8) === 0xF0) {
-                $charBytes = 4;
-                $charUnits = 2;
-            } else {
-                $charBytes = 1;
-                $charUnits = 1;
-            }
-
-            if ($units + $charUnits > $target) {
-                break;
-            }
-
-            $pos = min($lineEnd, $pos + $charBytes);
-            $units += $charUnits;
-        }
-
-        return $pos;
+        return Utf16::positionToOffset($source, $line, $utf16Column);
     }
 
     /**
@@ -2881,7 +2832,7 @@ final class CompletionEnricher
 
             if ($inBraces && $closeBraceRel !== false) {
                 $afterBraceOffset = $cursorOffset + $closeBraceRel + 1;
-                $afterBracePos = self::byteOffsetToUtf16Position($source, $afterBraceOffset);
+                $afterBracePos = Utf16::offsetToPosition($source, $afterBraceOffset);
                 $item['insertText'] = $alias;
                 $item['additionalTextEdits'] = [[
                     'range' => [
@@ -3569,43 +3520,6 @@ final class CompletionEnricher
     }
 
     /**
-     * @return array{line: int, column: int}
-     */
-    private static function byteOffsetToUtf16Position(string $source, int $byteOffset): array
-    {
-        $clamped = max(0, min($byteOffset, \strlen($source)));
-        $prefix = substr($source, 0, $clamped);
-        $line = substr_count($prefix, "\n");
-        $lastNl = strrpos($prefix, "\n");
-        $lineStart = $lastNl !== false ? $lastNl + 1 : 0;
-
-        $pos = $lineStart;
-        $units = 0;
-
-        while ($pos < $clamped) {
-            $byte = \ord($source[$pos]);
-            if ($byte < 0x80) {
-                $pos += 1;
-                $units += 1;
-            } elseif (($byte & 0xE0) === 0xC0) {
-                $pos += 2;
-                $units += 1;
-            } elseif (($byte & 0xF0) === 0xE0) {
-                $pos += 3;
-                $units += 1;
-            } elseif (($byte & 0xF8) === 0xF0) {
-                $pos += 4;
-                $units += 2;
-            } else {
-                $pos += 1;
-                $units += 1;
-            }
-        }
-
-        return ['line' => $line, 'column' => $units];
-    }
-
-    /**
      * Suggests auto-capturable outer variables when typing `$...` inside a multi-line
      * `fn (...) { ... }` closure body (before `ClosureCaptureScanner` has seen the completed
      * variable name and emitted `use (...)` in the shadow PHP file).
@@ -3993,7 +3907,7 @@ final class CompletionEnricher
             return [];
         }
 
-        $prefixStartCol = self::byteOffsetToUtf16Position($source, $prefixStart)['column'];
+        $prefixStartCol = Utf16::offsetToPosition($source, $prefixStart)['column'];
         /** @var list<array<string, mixed>> $items */
         $items = [];
 

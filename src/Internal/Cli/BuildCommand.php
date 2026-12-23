@@ -10,6 +10,7 @@ use TypePHP\Lang\Internal\Build\AutoloadGenerator;
 use TypePHP\Lang\Internal\Build\BuildAuditor;
 use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
+use TypePHP\Lang\Internal\Util\PathUtil;
 
 /**
  * `tphp build [--out=dir|--side-by-side] [--force] [--emit-autoload|--no-autoload] [--copy-php] [--init-bridge] [--bridge=path] [--no-composer-update] [--strict]`
@@ -154,7 +155,7 @@ final class BuildCommand
             $realRoot = realpath($projectRoot);
             $canonicalRoot = str_replace('\\', '/', $realRoot !== false ? $realRoot : $projectRoot);
             $resolvedOutDirForBridge = Builder::resolveEffectiveOutDir($outDir, $sideBySide);
-            $bridgePath = self::resolveBridgePath($bridgeOverride, $canonicalRoot);
+            $bridgePath = PathUtil::resolveBridgePath($bridgeOverride, $canonicalRoot, AutoloadGenerator::defaultBridgePath($canonicalRoot));
             $bridgeResult = AutoloadGenerator::writeBridge(
                 $bridgePath,
                 $canonicalRoot,
@@ -261,18 +262,5 @@ final class BuildCommand
         $c = [CliFormatter::class, 'color'];
         fwrite($errorStream, "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Build Error', 'bold') . "\n\n");
         fwrite($errorStream, '  ' . $c('✗', 'red') . ' ' . $message . "\n\n");
-    }
-
-    private static function resolveBridgePath(?string $override, string $projectRoot): string
-    {
-        if ($override === null || trim($override) === '') {
-            return AutoloadGenerator::defaultBridgePath($projectRoot);
-        }
-
-        $norm = str_replace('\\', '/', trim($override));
-        $isAbs = str_starts_with($norm, '/')
-            || (\strlen($norm) >= 3 && ctype_alpha($norm[0]) && $norm[1] === ':' && $norm[2] === '/');
-
-        return $isAbs ? $norm : (rtrim(str_replace('\\', '/', $projectRoot), '/') . '/' . ltrim($norm, '/'));
     }
 }

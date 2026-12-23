@@ -309,100 +309,9 @@ final class UnusedTemplateChecker extends TphpWalker
             return;
         }
 
-        $len = \strlen($phpDoc);
-        $inQuote = null;
-        /** @var list<string> $delimStack */
-        $delimStack = [];
-        $i = 0;
-
-        while ($i < $len) {
-            $ch = $phpDoc[$i];
-
-            if ($inQuote !== null) {
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $i += 2;
-
-                    continue;
-                }
-                if ($ch === $inQuote) {
-                    $inQuote = null;
-                }
-                $i++;
-
-                continue;
-            }
-
-            if ($ch === '\'' || $ch === '"') {
-                $inQuote = $ch;
-                $i++;
-
-                continue;
-            }
-
-            if ($ch === '{' || $ch === '(' || $ch === '<' || $ch === '[') {
-                $delimStack[] = $ch;
-                $i++;
-
-                continue;
-            }
-
-            if ($ch === '}' || $ch === ')' || $ch === '>' || $ch === ']') {
-                if ($delimStack !== []) {
-                    array_pop($delimStack);
-                }
-                $i++;
-
-                continue;
-            }
-
-            if ($ch === '$') {
-                $i++;
-                while ($i < $len && (ctype_alnum($phpDoc[$i]) || $phpDoc[$i] === '_' || \ord($phpDoc[$i]) >= 128)) {
-                    $i++;
-                }
-
-                continue;
-            }
-
-            if (ctype_alpha($ch) || $ch === '_' || \ord($ch) >= 128) {
-                $start = $i;
-                $i++;
-                while ($i < $len) {
-                    $c = $phpDoc[$i];
-                    if (ctype_alnum($c) || $c === '_' || \ord($c) >= 128) {
-                        $i++;
-
-                        continue;
-                    }
-                    if ($c === '-' && $i + 1 < $len && (ctype_alpha($phpDoc[$i + 1]) || $phpDoc[$i + 1] === '_')) {
-                        $i++;
-
-                        continue;
-                    }
-
-                    break;
-                }
-
-                $ident = substr($phpDoc, $start, $i - $start);
-                if (str_contains($ident, '-') || ($excludeSelf !== null && $ident === $excludeSelf)) {
-                    continue;
-                }
-
-                $prevChar = $start > 0 ? $phpDoc[$start - 1] : '';
-                $prevTwo = $start > 1 ? substr($phpDoc, $start - 2, 2) : '';
-                $nextChar = $i < $len ? $phpDoc[$i] : '';
-
-                $inShapeBrace = $delimStack !== [] && $delimStack[\count($delimStack) - 1] === '{';
-                $isShapeKey = $inShapeBrace && self::isFollowedByShapeColon($phpDoc, $i, $len);
-
-                if ($prevChar !== '\\' && $nextChar !== '\\' && $prevTwo !== '::' && ! $isShapeKey) {
-                    $this->markTemplateNameUsed($ident);
-                }
-
-                continue;
-            }
-
-            $i++;
+        $excluded = $excludeSelf !== null ? [$excludeSelf => true] : [];
+        foreach (TphpSyntax::extractPhpDocTypeIdentifiers($phpDoc, $excluded) as $ident) {
+            $this->markTemplateNameUsed($ident);
         }
     }
 
@@ -430,21 +339,5 @@ final class UnusedTemplateChecker extends TphpWalker
                 $this->markUsedInPhpDoc($entry['body']);
             }
         }
-    }
-
-    private static function isFollowedByShapeColon(string $text, int $from, int $len): bool
-    {
-        $j = $from;
-        while ($j < $len && ($text[$j] === ' ' || $text[$j] === "\t")) {
-            $j++;
-        }
-        if ($j < $len && $text[$j] === '?') {
-            $j++;
-            while ($j < $len && ($text[$j] === ' ' || $text[$j] === "\t")) {
-                $j++;
-            }
-        }
-
-        return $j < $len && $text[$j] === ':' && ($j + 1 >= $len || $text[$j + 1] !== ':');
     }
 }

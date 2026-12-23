@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Internal\Check;
 
+use TypePHP\Lang\Internal\Util\PathUtil;
+
 /**
  * PHPStan adapter (`--error-format=json --no-progress`) for `ShadowChecker`.
  *
@@ -591,10 +593,7 @@ final class PhpStanAdapter implements AnalyzerAdapter
 
             if ($candidate !== null && $candidate !== '') {
                 $norm = str_replace('\\', '/', $candidate);
-                $isAbs = str_starts_with($norm, '/')
-                    || str_starts_with($norm, '\\')
-                    || (\strlen($norm) >= 3 && ctype_alpha($norm[0]) && $norm[1] === ':' && ($norm[2] === '/' || $norm[2] === '\\'));
-                $full = $isAbs ? $norm : ($root . '/' . ltrim($norm, '/'));
+                $full = PathUtil::isAbsolute($norm) ? $norm : ($root . '/' . ltrim($norm, '/'));
 
                 return is_file($full) ? $full : null;
             }
@@ -743,10 +742,7 @@ final class PhpStanAdapter implements AnalyzerAdapter
                 if (str_starts_with(strtolower($normInc), 'vendor/') || str_contains(strtolower($normInc), '/vendor/')) {
                     continue;
                 }
-                $isAbs = str_starts_with($normInc, '/')
-                    || str_starts_with($normInc, '\\')
-                    || (\strlen($normInc) >= 3 && ctype_alpha($normInc[0]) && $normInc[1] === ':' && ($normInc[2] === '/' || $normInc[2] === '\\'));
-                $incFull = $isAbs ? $normInc : ($configDir . '/' . ltrim($normInc, '/'));
+                $incFull = PathUtil::isAbsolute($normInc) ? $normInc : ($configDir . '/' . ltrim($normInc, '/'));
                 if (! is_file($incFull)) {
                     continue;
                 }

@@ -11,6 +11,7 @@ use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
 use TypePHP\Lang\Internal\Transpiler\TypeExpression;
 use TypePHP\Lang\Internal\Transpiler\TypeParser;
+use TypePHP\Lang\Internal\Util\Utf16;
 
 /**
  * Shared recursive-descent `.tphp` grammar walker for LSP analyzers
@@ -2628,30 +2629,7 @@ abstract class TphpWalker
             }
         }
 
-        $pos = $lineStarts[$low];
-        $units = 0;
-
-        while ($pos < $clamped) {
-            $byte = \ord($this->source[$pos]);
-            if ($byte < 0x80) {
-                $pos += 1;
-                $units += 1;
-            } elseif (($byte & 0xE0) === 0xC0) {
-                $pos += 2;
-                $units += 1;
-            } elseif (($byte & 0xF0) === 0xE0) {
-                $pos += 3;
-                $units += 1;
-            } elseif (($byte & 0xF8) === 0xF0) {
-                $pos += 4;
-                $units += 2;
-            } else {
-                $pos += 1;
-                $units += 1;
-            }
-        }
-
-        return ['line' => $low, 'column' => $units];
+        return ['line' => $low, 'column' => Utf16::length($this->source, $lineStarts[$low], $clamped)];
     }
 
     /**

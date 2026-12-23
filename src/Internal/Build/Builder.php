@@ -16,6 +16,7 @@ use TypePHP\Lang\Build\AfterBuildHook;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
+use TypePHP\Lang\Internal\Util\PathUtil;
 
 /**
  * AOT compiler converting `.tphp` source files into `.php` files with incremental mtime checks,
@@ -99,7 +100,7 @@ final class Builder
         /** @var array<string, string> $compiledSourceMap */
         $compiledSourceMap = [];
         foreach ($sourceFiles as $sourceFile) {
-            $compiledSourceMap[self::canonicalizePath($sourceFile)] = self::resolveOutputPath(
+            $compiledSourceMap[PathUtil::canonicalize($sourceFile)] = self::resolveOutputPath(
                 $sourceFile,
                 $resolvedOutDir,
                 $projectRoot,
@@ -116,7 +117,7 @@ final class Builder
         $externalFileParentsCache = [];
 
         foreach ($sourceFiles as $sourceFile) {
-            $canonicalSrc = self::canonicalizePath($sourceFile);
+            $canonicalSrc = PathUtil::canonicalize($sourceFile);
             $rawSrc = @file_get_contents($sourceFile);
             if (! \is_string($rawSrc) || $rawSrc === '') {
                 continue;
@@ -135,7 +136,7 @@ final class Builder
 
         try {
             foreach ($sourceFiles as $sourceFile) {
-                $canonicalSrc = self::canonicalizePath($sourceFile);
+                $canonicalSrc = PathUtil::canonicalize($sourceFile);
                 $targetPhp = self::resolveOutputPath($sourceFile, $resolvedOutDir, $projectRoot);
                 $maxAncestorMtime = self::resolveMaxAncestorMtime(
                     $canonicalSrc,
@@ -183,7 +184,7 @@ final class Builder
                         if (! $needsRecompileForRequires) {
                             $skipped++;
                             $emittedFiles[] = $targetPhp;
-                            $canonicalTarget = self::canonicalizePath($targetPhp);
+                            $canonicalTarget = PathUtil::canonicalize($targetPhp);
                             $compiledTargets[$canonicalTarget] = true;
                             $expectedTargets[$canonicalTarget] = true;
 
@@ -238,7 +239,7 @@ final class Builder
                 }
                 $compiled++;
                 $emittedFiles[] = $targetPhp;
-                $canonicalTarget = self::canonicalizePath($targetPhp);
+                $canonicalTarget = PathUtil::canonicalize($targetPhp);
                 $compiledTargets[$canonicalTarget] = true;
                 $expectedTargets[$canonicalTarget] = true;
             }
@@ -249,7 +250,7 @@ final class Builder
         if ($resolvedOutDir !== null && $effectiveCopyPhp) {
             foreach (self::findPhpFiles($projectRoot, $resolvedOutDir, includeExtensions: false) as $phpFile) {
                 $targetPhp = self::resolveOutputPath($phpFile, $resolvedOutDir, $projectRoot);
-                $canonicalCandidate = self::canonicalizePath($targetPhp);
+                $canonicalCandidate = PathUtil::canonicalize($targetPhp);
 
                 if (isset($compiledTargets[$canonicalCandidate])) {
                     continue;
@@ -263,7 +264,7 @@ final class Builder
 
                     if ($srcMtime !== false && $outMtime !== false && $outMtime >= $srcMtime) {
                         $copiedFiles[] = $targetPhp;
-                        $copiedSourceFiles[] = self::canonicalizePath($phpFile);
+                        $copiedSourceFiles[] = PathUtil::canonicalize($phpFile);
                         $expectedTargets[$canonicalCandidate] = true;
 
                         continue;
@@ -278,8 +279,8 @@ final class Builder
                 if (@copy($phpFile, $targetPhp)) {
                     $copied++;
                     $copiedFiles[] = $targetPhp;
-                    $copiedSourceFiles[] = self::canonicalizePath($phpFile);
-                    $expectedTargets[self::canonicalizePath($targetPhp)] = true;
+                    $copiedSourceFiles[] = PathUtil::canonicalize($phpFile);
+                    $expectedTargets[PathUtil::canonicalize($targetPhp)] = true;
                 }
             }
         }
@@ -292,7 +293,7 @@ final class Builder
                 copiedFiles: $copiedFiles,
                 langFiles: Config::getFiles(),
             );
-            $expectedTargets[self::canonicalizePath($autoloadFile)] = true;
+            $expectedTargets[PathUtil::canonicalize($autoloadFile)] = true;
         }
 
         if ($resolvedOutDir !== null && is_dir($resolvedOutDir) && self::isSafeCleanDir($resolvedOutDir, $projectRoot)) {
@@ -396,7 +397,7 @@ final class Builder
         $sourceFiles = self::findSourceFiles($projectRoot, null);
         foreach ($sourceFiles as $sourceFile) {
             $targetPhp = self::resolveOutputPath($sourceFile, null, $projectRoot);
-            $canonicalTarget = self::canonicalizePath($targetPhp);
+            $canonicalTarget = PathUtil::canonicalize($targetPhp);
             if (is_file($targetPhp) && @unlink($targetPhp)) {
                 $removed++;
                 $removedPaths[$canonicalTarget] = true;
@@ -404,7 +405,7 @@ final class Builder
         }
 
         foreach (self::findPhpFiles($projectRoot, null, includeExtensions: true) as $phpFile) {
-            $canonicalPhp = self::canonicalizePath($phpFile);
+            $canonicalPhp = PathUtil::canonicalize($phpFile);
             if (isset($removedPaths[$canonicalPhp])) {
                 continue;
             }
@@ -533,7 +534,7 @@ final class Builder
         $root = $projectRoot ?? Config::getProjectRoot();
         $paths = Config::getPaths();
         $excludes = Config::getExclude();
-        $canonicalOutDir = $resolvedOutDir !== null ? self::canonicalizePath($resolvedOutDir) : null;
+        $canonicalOutDir = $resolvedOutDir !== null ? PathUtil::canonicalize($resolvedOutDir) : null;
 
         /** @var array<string, true> $seen */
         $seen = [];
@@ -583,7 +584,7 @@ final class Builder
                 if (strtolower(pathinfo($scanRoot, PATHINFO_EXTENSION)) !== $extension) {
                     continue;
                 }
-                $normFile = self::canonicalizePath($scanRoot);
+                $normFile = PathUtil::canonicalize($scanRoot);
                 if (! isset($seen[$normFile]) && PathMatcher::isPathIncluded($normFile, $paths, $excludes, '', $root)) {
                     $seen[$normFile] = true;
                     $matched[] = $normFile;
@@ -693,7 +694,7 @@ final class Builder
                 continue;
             }
 
-            $canonicalParent = self::canonicalizePath($parentFile);
+            $canonicalParent = PathUtil::canonicalize($parentFile);
             if (isset($visitedFiles[$canonicalParent])) {
                 continue;
             }
@@ -745,7 +746,7 @@ final class Builder
         if (str_starts_with($withoutExt, $normRoot . '/')) {
             $rel = substr($withoutExt, \strlen($normRoot) + 1);
         } else {
-            $canonicalRoot = self::canonicalizePath($projectRoot);
+            $canonicalRoot = PathUtil::canonicalize($projectRoot);
             if ($canonicalRoot !== '/' && str_starts_with($withoutExt, $canonicalRoot . '/')) {
                 $rel = substr($withoutExt, \strlen($canonicalRoot) + 1);
             } else {
@@ -782,8 +783,8 @@ final class Builder
         string $projectRoot,
     ): int {
         $pruned = 0;
-        $normOutDir = self::canonicalizePath($resolvedOutDir);
-        $normRoot = self::canonicalizePath($projectRoot);
+        $normOutDir = PathUtil::canonicalize($resolvedOutDir);
+        $normRoot = PathUtil::canonicalize($projectRoot);
         $paths = Config::getPaths();
         $excludes = Config::getExclude();
 
@@ -810,7 +811,7 @@ final class Builder
             }
 
             $real = $item->getRealPath();
-            $canonical = self::canonicalizePath($real !== false ? $real : $item->getPathname());
+            $canonical = PathUtil::canonicalize($real !== false ? $real : $item->getPathname());
 
             if (isset($expectedTargets[$canonical])) {
                 continue;
@@ -1016,12 +1017,12 @@ final class Builder
                 continue;
             }
 
-            $full = self::isAbsolutePath($norm) ? $norm : ($root . '/' . ltrim($norm, '/'));
+            $full = PathUtil::isAbsolute($norm) ? $norm : ($root . '/' . ltrim($norm, '/'));
 
             $starPos = strpos($full, '*');
             if ($starPos === false) {
                 if (is_dir($full) || is_file($full)) {
-                    $scanRoots[] = self::canonicalizePath($full);
+                    $scanRoots[] = PathUtil::canonicalize($full);
                 }
 
                 continue;
@@ -1037,7 +1038,7 @@ final class Builder
             }
 
             if (is_dir($dirCandidate)) {
-                $scanRoots[] = self::canonicalizePath($dirCandidate);
+                $scanRoots[] = PathUtil::canonicalize($dirCandidate);
             }
         }
 
@@ -1066,8 +1067,8 @@ final class Builder
 
     private static function unsafeCleanReason(string $resolvedOutDir, string $projectRoot): ?string
     {
-        $cleanTarget = self::canonicalizePath($resolvedOutDir);
-        $normRoot = self::canonicalizePath($projectRoot);
+        $cleanTarget = PathUtil::canonicalize($resolvedOutDir);
+        $normRoot = PathUtil::canonicalize($projectRoot);
 
         if (self::isFilesystemRoot($cleanTarget)) {
             return "Refusing to clean unsafe output directory '{$resolvedOutDir}': cannot target filesystem root";
@@ -1104,21 +1105,9 @@ final class Builder
 
         $norm = rtrim(str_replace('\\', '/', trim($outDir)), '/');
 
-        return self::isAbsolutePath($norm)
+        return PathUtil::isAbsolute($norm)
             ? $norm
             : (rtrim(str_replace('\\', '/', $projectRoot), '/') . '/' . ltrim($norm, '/'));
-    }
-
-    private static function isAbsolutePath(string $path): bool
-    {
-        if (str_starts_with($path, '/')) {
-            return true;
-        }
-
-        return \strlen($path) >= 3
-            && ctype_alpha($path[0])
-            && $path[1] === ':'
-            && $path[2] === '/';
     }
 
     private static function isFilesystemRoot(string $normalizedPath): bool
@@ -1132,19 +1121,5 @@ final class Builder
             && ctype_alpha($normalizedPath[0])
             && $normalizedPath[1] === ':'
             && (\strlen($normalizedPath) === 2 || $normalizedPath[2] === '/');
-    }
-
-    private static function canonicalizePath(string $path): string
-    {
-        $real = realpath($path);
-        $norm = str_replace('\\', '/', $real !== false ? $real : $path);
-
-        if ($norm === '/') {
-            return '/';
-        }
-
-        $trimmed = rtrim($norm, '/');
-
-        return $trimmed !== '' ? $trimmed : '/';
     }
 }

@@ -312,10 +312,15 @@ final class ClosureCaptureScanner
         }
 
         $stream->advance();
-        $depth = 0;
+        $initialLocals = $locals;
         $parenDepth = 0;
         $bracketDepth = 0;
         $atStmtStart = true;
+        $expectingCaseColon = false;
+        $caseTernaryDepth = 0;
+        $expectingControlParen = false;
+        $controlParenDepth = 0;
+        $inBracelessControl = false;
 
         while (! $stream->eof()) {
             $stream->skipTrivia();
@@ -332,19 +337,17 @@ final class ClosureCaptureScanner
 
             if (TokenStream::isCloseBrace($tok)) {
                 $stream->advance();
-                if ($depth === 0) {
-                    return;
-                }
-                $depth--;
-                $atStmtStart = true;
 
-                continue;
+                return;
             }
 
             if (TokenStream::isOpenBrace($tok)) {
-                $stream->advance();
-                $depth++;
+                $blockLocals = $locals;
+                self::scanBraceBody($stream, $blockLocals, $captures);
                 $atStmtStart = true;
+                $expectingCaseColon = false;
+                $caseTernaryDepth = 0;
+                $inBracelessControl = false;
 
                 continue;
             }
@@ -352,8 +355,65 @@ final class ClosureCaptureScanner
             if ($tok->text === ';') {
                 $stream->advance();
                 $atStmtStart = true;
+                $expectingCaseColon = false;
+                $caseTernaryDepth = 0;
+                $inBracelessControl = false;
 
                 continue;
+            }
+
+            if ($parenDepth === 0 && $bracketDepth === 0 && $tok->id === \T_CASE) {
+                $locals = $initialLocals;
+                $expectingCaseColon = true;
+                $caseTernaryDepth = 0;
+                $inBracelessControl = false;
+                $stream->advance();
+                $atStmtStart = false;
+
+                continue;
+            }
+
+            if (
+                $parenDepth === 0
+                && $bracketDepth === 0
+                && $tok->id === \T_DEFAULT
+                && $stream->peekSignificant(1)?->text === ':'
+            ) {
+                $locals = $initialLocals;
+                $expectingCaseColon = true;
+                $caseTernaryDepth = 0;
+                $inBracelessControl = false;
+                $stream->advance();
+                $atStmtStart = false;
+
+                continue;
+            }
+
+            if ($expectingCaseColon && $parenDepth === 0 && $bracketDepth === 0) {
+                if ($tok->text === '?') {
+                    $caseTernaryDepth++;
+                    $stream->advance();
+                    $atStmtStart = false;
+
+                    continue;
+                }
+                if ($tok->text === ':') {
+                    if ($caseTernaryDepth === 0) {
+                        $expectingCaseColon = false;
+                        $stream->advance();
+                        $atStmtStart = true;
+
+                        continue;
+                    }
+                    $caseTernaryDepth--;
+                    $stream->advance();
+                    $atStmtStart = false;
+
+                    continue;
+                }
+                if ($tok->id === \T_DOUBLE_ARROW) {
+                    $expectingCaseColon = false;
+                }
             }
 
             if ($tok->id === \T_FN) {
@@ -389,9 +449,100 @@ final class ClosureCaptureScanner
                 }
             }
 
-            if ($depth === 0 && $parenDepth === 0 && $bracketDepth === 0) {
+            if ($tok->id === \T_FOR && $parenDepth === 0 && $bracketDepth === 0) {
+                self::scanForStatement($stream, $locals, $captures, ! $inBracelessControl);
+                $inBracelessControl = false;
+                $atStmtStart = true;
+
+                continue;
+            }
+
+            if ($tok->id === \T_FOREACH && $parenDepth === 0 && $bracketDepth === 0) {
+                self::scanForeachStatement($stream, $locals, $captures);
+                $inBracelessControl = false;
+                $atStmtStart = true;
+
+                continue;
+            }
+
+            if ($tok->id === \T_CATCH && $parenDepth === 0 && $bracketDepth === 0) {
+                self::scanCatchStatement($stream, $locals, $captures);
+                $inBracelessControl = false;
+                $atStmtStart = true;
+
+                continue;
+            }
+
+            if ($atStmtStart && $parenDepth === 0 && $bracketDepth === 0 && ($tok->id === \T_IF || $tok->id === \T_ELSEIF || $tok->id === \T_WHILE)) {
+                $expectingControlParen = true;
+                $stream->advance();
+                $atStmtStart = false;
+
+                continue;
+            }
+
+            if ($atStmtStart && $parenDepth === 0 && $bracketDepth === 0 && ($tok->id === \T_ELSE || $tok->id === \T_DO)) {
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($tok->id === \T_ELSE && $stream->currentText() === ':') {
+                    $stream->advance();
+                    $inBracelessControl = false;
+                } else {
+                    $after = $stream->current();
+                    $inBracelessControl = $after !== null && ! TokenStream::isOpenBrace($after) && $after->id !== \T_IF;
+                }
+                $atStmtStart = true;
+
+                continue;
+            }
+
+            if ($expectingControlParen) {
+                $expectingControlParen = false;
+                if ($tok->text === '(') {
+                    $controlParenDepth = 1;
+                    $parenDepth++;
+                    $stream->advance();
+                    $atStmtStart = false;
+
+                    continue;
+                }
+            } elseif ($controlParenDepth > 0) {
+                if ($tok->text === '(') {
+                    $controlParenDepth++;
+                    $parenDepth++;
+                    $stream->advance();
+                    $atStmtStart = false;
+
+                    continue;
+                }
+                if ($tok->text === ')') {
+                    $controlParenDepth--;
+                    if ($parenDepth > 0) {
+                        $parenDepth--;
+                    }
+                    $stream->advance();
+                    if ($controlParenDepth === 0) {
+                        $stream->skipTrivia();
+                        if ($stream->currentText() === ':') {
+                            $stream->advance();
+                            $inBracelessControl = false;
+                        } else {
+                            $after = $stream->current();
+                            $inBracelessControl = $after !== null && ! TokenStream::isOpenBrace($after);
+                        }
+                        $atStmtStart = true;
+                    } else {
+                        $atStmtStart = false;
+                    }
+
+                    continue;
+                }
+            }
+
+            if ($parenDepth === 0 && $bracketDepth === 0) {
                 if ($atStmtStart && $tok->id === \T_GLOBAL) {
                     self::consumeVarDeclListIntoLocals($stream, $locals);
+                    $inBracelessControl = false;
                     $atStmtStart = true;
 
                     continue;
@@ -399,20 +550,33 @@ final class ClosureCaptureScanner
 
                 if ($atStmtStart && $tok->id === \T_STATIC && $stream->peekSignificant(1)?->id === \T_VARIABLE) {
                     self::consumeVarDeclListIntoLocals($stream, $locals, $captures);
+                    $inBracelessControl = false;
                     $atStmtStart = true;
 
                     continue;
                 }
 
                 if ($atStmtStart && $tok->id === \T_VARIABLE && $stream->peekSignificant(1)?->text === '=') {
-                    $targetVar = $tok->text;
-                    $stream->advance();
-                    $stream->skipTrivia();
-                    $stream->advance();
-                    self::scanExprUntil($stream, ';', $locals, $captures);
-                    if (self::isCapturableVarName($targetVar)) {
-                        $locals[$targetVar] = true;
+                    /** @var list<string> $assignedTargets */
+                    $assignedTargets = [];
+                    while ($stream->currentId() === \T_VARIABLE && $stream->peekSignificant(1)?->text === '=') {
+                        $tTok = $stream->advance();
+                        if ($tTok !== null && self::isCapturableVarName($tTok->text)) {
+                            $assignedTargets[] = $tTok->text;
+                        }
+                        $stream->skipTrivia();
+                        $stream->advance();
+                        $stream->skipTrivia();
                     }
+
+                    self::scanExprUntil($stream, [';'], $locals, $captures);
+
+                    if (! $inBracelessControl) {
+                        foreach ($assignedTargets as $targetVar) {
+                            $locals[$targetVar] = true;
+                        }
+                    }
+                    $inBracelessControl = false;
                     $atStmtStart = true;
 
                     continue;
@@ -421,41 +585,33 @@ final class ClosureCaptureScanner
                 if ($atStmtStart && ($tok->text === '[' || $tok->id === \T_LIST)) {
                     $targets = self::tryConsumeDestructuringTarget($stream, $locals, $captures);
                     if ($targets !== null) {
-                        self::scanExprUntil($stream, ';', $locals, $captures);
-                        foreach ($targets as $targetVar) {
-                            if (self::isCapturableVarName($targetVar)) {
-                                $locals[$targetVar] = true;
+                        self::scanExprUntil($stream, [';'], $locals, $captures);
+                        if (! $inBracelessControl) {
+                            foreach ($targets as $targetVar) {
+                                if (self::isCapturableVarName($targetVar)) {
+                                    $locals[$targetVar] = true;
+                                }
                             }
                         }
+                        $inBracelessControl = false;
                         $atStmtStart = true;
 
                         continue;
                     }
                 }
-            }
 
-            if ($atStmtStart && $parenDepth === 0 && $bracketDepth === 0 && self::tryConsumeTypedLocal($stream, $depth, $locals, $captures)) {
-                $atStmtStart = true;
+                if ($atStmtStart && self::tryConsumeTypedLocal($stream, ! $inBracelessControl, $locals, $captures)) {
+                    $inBracelessControl = false;
+                    $atStmtStart = true;
 
-                continue;
-            }
-
-            if ($tok->id === \T_FOREACH) {
-                self::scanForeachHeader($stream, $locals, $captures);
-                $atStmtStart = false;
-
-                continue;
-            }
-
-            if ($tok->id === \T_CATCH) {
-                self::scanCatchHeader($stream, $locals);
-                $atStmtStart = false;
-
-                continue;
+                    continue;
+                }
             }
 
             if ($tok->id === \T_VARIABLE) {
-                self::recordVariableRead($stream, $tok, $locals, $captures);
+                if (! self::isPureWriteTarget($stream, $stream->index())) {
+                    self::recordVariableRead($stream, $tok, $locals, $captures);
+                }
                 $stream->advance();
                 $atStmtStart = false;
 
@@ -480,14 +636,14 @@ final class ClosureCaptureScanner
     /**
      * Recognizes initialized (`Type $x = expr;`) and uninitialized (`Type $x, $y;`) `.tphp`
      * typed local declarations so LHS variables are not misread as outer captures and are
-     * added to `$locals` at root closure depth (`$depth === 0`).
+     * added to `$locals` when unconditionally executed in the current block.
      *
      * @param array<string, true> $locals
      * @param array<string, true> $captures
      */
     private static function tryConsumeTypedLocal(
         TokenStream $stream,
-        int $depth,
+        bool $promoteToLocals,
         array &$locals,
         array &$captures,
     ): bool {
@@ -574,7 +730,7 @@ final class ClosureCaptureScanner
 
             $stream->advance();
 
-            if ($depth === 0) {
+            if ($promoteToLocals) {
                 foreach ($varNames as $vName) {
                     if (self::isCapturableVarName($vName)) {
                         $locals[$vName] = true;
@@ -592,13 +748,273 @@ final class ClosureCaptureScanner
         }
 
         $stream->advance();
-        self::scanExprUntil($stream, ';', $locals, $captures);
+        self::scanExprUntil($stream, [';'], $locals, $captures);
 
-        if ($depth === 0 && self::isCapturableVarName($varTok->text)) {
+        if ($promoteToLocals && self::isCapturableVarName($varTok->text)) {
             $locals[$varTok->text] = true;
         }
 
         return true;
+    }
+
+    /**
+     * Scans `for (init; cond; step) body`, promoting init-assigned variables into `$forLocals`
+     * (and into `$locals` when the `for` statement is unconditionally executed in the current block).
+     *
+     * @param array<string, true> $locals
+     * @param array<string, true> $captures
+     */
+    private static function scanForStatement(
+        TokenStream $stream,
+        array &$locals,
+        array &$captures,
+        bool $promoteInitToLocals,
+    ): void {
+        $stream->advance();
+        $stream->skipTrivia();
+        if ($stream->currentText() !== '(') {
+            return;
+        }
+        $stream->advance();
+
+        $forLocals = $locals;
+        /** @var list<string> $initAssigned */
+        $initAssigned = [];
+
+        while (! $stream->eof()) {
+            $stream->skipTrivia();
+            $tok = $stream->current();
+            if ($tok === null) {
+                return;
+            }
+            if ($tok->text === ';') {
+                $stream->advance();
+
+                break;
+            }
+            if ($tok->text === ')') {
+                $stream->advance();
+
+                break;
+            }
+
+            if ($tok->id === \T_VARIABLE && $stream->peekSignificant(1)?->text === '=') {
+                /** @var list<string> $targets */
+                $targets = [];
+                while ($stream->currentId() === \T_VARIABLE && $stream->peekSignificant(1)?->text === '=') {
+                    $tTok = $stream->advance();
+                    if ($tTok !== null && self::isCapturableVarName($tTok->text)) {
+                        $targets[] = $tTok->text;
+                    }
+                    $stream->skipTrivia();
+                    $stream->advance();
+                    $stream->skipTrivia();
+                }
+
+                self::scanExprUntil($stream, [',', ';', ')'], $forLocals, $captures, consumeStop: false);
+
+                foreach ($targets as $targetVar) {
+                    $forLocals[$targetVar] = true;
+                    $initAssigned[] = $targetVar;
+                }
+            } elseif ($tok->text === '[' || $tok->id === \T_LIST) {
+                $targets = self::tryConsumeDestructuringTarget($stream, $forLocals, $captures);
+                if ($targets !== null) {
+                    self::scanExprUntil($stream, [',', ';', ')'], $forLocals, $captures, consumeStop: false);
+                    foreach ($targets as $targetVar) {
+                        if (self::isCapturableVarName($targetVar)) {
+                            $forLocals[$targetVar] = true;
+                            $initAssigned[] = $targetVar;
+                        }
+                    }
+                } else {
+                    self::scanExprUntil($stream, [',', ';', ')'], $forLocals, $captures, consumeStop: false);
+                }
+            } else {
+                self::scanExprUntil($stream, [',', ';', ')'], $forLocals, $captures, consumeStop: false);
+            }
+
+            $stream->skipTrivia();
+            if ($stream->currentText() === ',') {
+                $stream->advance();
+
+                continue;
+            }
+            if ($stream->currentText() === ';') {
+                $stream->advance();
+
+                break;
+            }
+            if ($stream->currentText() === ')') {
+                $stream->advance();
+
+                goto scanForBody;
+            }
+        }
+
+        self::scanExprUntil($stream, [')'], $forLocals, $captures);
+
+        scanForBody:
+        if ($promoteInitToLocals) {
+            foreach ($initAssigned as $varName) {
+                $locals[$varName] = true;
+            }
+        }
+
+        $stream->skipTrivia();
+        $bodyTok = $stream->current();
+        if ($bodyTok === null) {
+            return;
+        }
+
+        if (TokenStream::isOpenBrace($bodyTok)) {
+            self::scanBraceBody($stream, $forLocals, $captures);
+        } elseif ($bodyTok->text === ':') {
+            $stream->advance();
+            self::scanAlternativeBlock($stream, \T_ENDFOR, $forLocals, $captures);
+        } else {
+            self::scanSingleStatement($stream, $forLocals, $captures);
+        }
+    }
+
+    /**
+     * @param array<string, true> $locals
+     * @param array<string, true> $captures
+     */
+    private static function scanForeachStatement(
+        TokenStream $stream,
+        array $locals,
+        array &$captures,
+    ): void {
+        $foreachLocals = $locals;
+        self::scanForeachHeader($stream, $foreachLocals, $captures);
+
+        $stream->skipTrivia();
+        $bodyTok = $stream->current();
+        if ($bodyTok === null) {
+            return;
+        }
+
+        if (TokenStream::isOpenBrace($bodyTok)) {
+            self::scanBraceBody($stream, $foreachLocals, $captures);
+        } elseif ($bodyTok->text === ':') {
+            $stream->advance();
+            self::scanAlternativeBlock($stream, \T_ENDFOREACH, $foreachLocals, $captures);
+        } else {
+            self::scanSingleStatement($stream, $foreachLocals, $captures);
+        }
+    }
+
+    /**
+     * @param array<string, true> $locals
+     * @param array<string, true> $captures
+     */
+    private static function scanCatchStatement(
+        TokenStream $stream,
+        array $locals,
+        array &$captures,
+    ): void {
+        $catchLocals = $locals;
+        self::scanCatchHeader($stream, $catchLocals);
+
+        $stream->skipTrivia();
+        $bodyTok = $stream->current();
+        if ($bodyTok !== null && TokenStream::isOpenBrace($bodyTok)) {
+            self::scanBraceBody($stream, $catchLocals, $captures);
+        }
+    }
+
+    /**
+     * Scans a single braceless body statement (e.g. `for ($i = 0; $i < $n; $i++) $sum += $i;`).
+     *
+     * @param array<string, true> $locals
+     * @param array<string, true> $captures
+     */
+    private static function scanSingleStatement(
+        TokenStream $stream,
+        array $locals,
+        array &$captures,
+    ): void {
+        $stream->skipTrivia();
+        $tok = $stream->current();
+        if ($tok === null || TokenStream::isCloseBrace($tok)) {
+            return;
+        }
+
+        if (TokenStream::isOpenBrace($tok)) {
+            self::scanBraceBody($stream, $locals, $captures);
+
+            return;
+        }
+
+        if ($tok->id === \T_FOR) {
+            self::scanForStatement($stream, $locals, $captures, promoteInitToLocals: false);
+
+            return;
+        }
+
+        if ($tok->id === \T_FOREACH) {
+            self::scanForeachStatement($stream, $locals, $captures);
+
+            return;
+        }
+
+        if ($tok->id === \T_IF || $tok->id === \T_WHILE) {
+            $stream->advance();
+            $stream->skipTrivia();
+            if ($stream->currentText() === '(') {
+                $stream->advance();
+                self::scanExprUntil($stream, [')'], $locals, $captures);
+            }
+            self::scanSingleStatement($stream, $locals, $captures);
+
+            return;
+        }
+
+        if ($tok->id === \T_VARIABLE && $stream->peekSignificant(1)?->text === '=') {
+            while ($stream->currentId() === \T_VARIABLE && $stream->peekSignificant(1)?->text === '=') {
+                $stream->advance();
+                $stream->skipTrivia();
+                $stream->advance();
+                $stream->skipTrivia();
+            }
+            self::scanExprUntil($stream, [';'], $locals, $captures);
+
+            return;
+        }
+
+        self::scanExprUntil($stream, [';'], $locals, $captures);
+    }
+
+    /**
+     * Scans alternative-syntax blocks (`for (...): ... endfor;` / `foreach (...): ... endforeach;`).
+     *
+     * @param array<string, true> $locals
+     * @param array<string, true> $captures
+     */
+    private static function scanAlternativeBlock(
+        TokenStream $stream,
+        int $endTokenId,
+        array $locals,
+        array &$captures,
+    ): void {
+        while (! $stream->eof()) {
+            $stream->skipTrivia();
+            $tok = $stream->current();
+            if ($tok === null || TokenStream::isCloseBrace($tok)) {
+                return;
+            }
+            if ($tok->id === $endTokenId) {
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($stream->currentText() === ';') {
+                    $stream->advance();
+                }
+
+                return;
+            }
+            self::scanSingleStatement($stream, $locals, $captures);
+        }
     }
 
     /**
@@ -776,14 +1192,16 @@ final class ClosureCaptureScanner
     }
 
     /**
+     * @param list<string> $stopChars
      * @param array<string, true> $locals
      * @param array<string, true> $captures
      */
     private static function scanExprUntil(
         TokenStream $stream,
-        string $stopChar,
+        array $stopChars,
         array &$locals,
         array &$captures,
+        bool $consumeStop = true,
     ): void {
         $paren = 0;
         $bracket = 0;
@@ -796,8 +1214,10 @@ final class ClosureCaptureScanner
                 return;
             }
 
-            if ($paren === 0 && $bracket === 0 && $brace === 0 && $tok->text === $stopChar) {
-                $stream->advance();
+            if ($paren === 0 && $bracket === 0 && $brace === 0 && \in_array($tok->text, $stopChars, true)) {
+                if ($consumeStop) {
+                    $stream->advance();
+                }
 
                 return;
             }
@@ -831,7 +1251,7 @@ final class ClosureCaptureScanner
                 if ($brace > 0) {
                     $brace--;
                 }
-            } elseif ($tok->id === \T_VARIABLE) {
+            } elseif ($tok->id === \T_VARIABLE && ! self::isPureWriteTarget($stream, $stream->index())) {
                 self::recordVariableRead($stream, $tok, $locals, $captures);
             }
 
@@ -904,7 +1324,7 @@ final class ClosureCaptureScanner
                 $ternary++;
             } elseif ($paren === 0 && $bracket === 0 && $brace === 0 && $tok->text === ':' && $ternary > 0) {
                 $ternary--;
-            } elseif ($tok->id === \T_VARIABLE) {
+            } elseif ($tok->id === \T_VARIABLE && ! self::isPureWriteTarget($stream, $stream->index())) {
                 self::recordVariableRead($stream, $tok, $locals, $captures);
             }
 
@@ -952,7 +1372,7 @@ final class ClosureCaptureScanner
                     if (self::isCapturableVarName($t->text)) {
                         $locals[$t->text] = true;
                     }
-                } else {
+                } elseif (! self::isPureWriteTarget($stream, $stream->index())) {
                     self::recordVariableRead($stream, $t, $locals, $captures);
                 }
             }
@@ -1233,6 +1653,28 @@ final class ClosureCaptureScanner
             }
             $stream->advance();
         }
+    }
+
+    /**
+     * Returns true when the variable at `$varIdx` is a direct plain-assignment LHS (`$x = ...`),
+     * excluding dynamic property/variable accesses (`$obj->$x =`, `Foo::$x =`, `$$x =`).
+     */
+    private static function isPureWriteTarget(TokenStream $stream, int $varIdx): bool
+    {
+        $nextSig = $stream->peekSignificant(1);
+        if ($nextSig === null || $nextSig->text !== '=') {
+            return false;
+        }
+
+        $prev = TphpSyntax::previousSignificantToken($stream, $varIdx);
+
+        return $prev === null
+            || (
+                $prev->id !== \T_OBJECT_OPERATOR
+                && $prev->id !== \T_NULLSAFE_OBJECT_OPERATOR
+                && $prev->id !== \T_DOUBLE_COLON
+                && $prev->text !== '$'
+            );
     }
 
     /**

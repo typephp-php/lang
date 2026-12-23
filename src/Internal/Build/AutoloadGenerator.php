@@ -6,6 +6,7 @@ namespace TypePHP\Lang\Internal\Build;
 
 use stdClass;
 use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
+use TypePHP\Lang\Internal\Util\PathUtil;
 
 /**
  * Generates standalone production autoloaders (`<out_dir>/autoload.php`) and committed
@@ -50,8 +51,8 @@ final class AutoloadGenerator
             @mkdir($normOutDir, 0775, true);
         }
 
-        $canonicalOutDir = self::canonicalizePath($normOutDir);
-        $canonicalRoot = self::canonicalizePath($projectRoot);
+        $canonicalOutDir = PathUtil::canonicalize($normOutDir);
+        $canonicalRoot = PathUtil::canonicalize($projectRoot);
         $autoloadPath = $normOutDir . '/' . self::OUT_DIR_AUTOLOAD_FILENAME;
 
         /** @var array<string, string> $classMap Original-cased FQCN => PHP path expression */
@@ -75,14 +76,14 @@ final class AutoloadGenerator
         $seenRequires = [];
 
         foreach ($langFiles as $entry) {
-            $absSource = self::resolveProjectFile($entry, $projectRoot);
+            $absSource = PathUtil::resolveProjectPath($entry, $projectRoot);
             $targetPhp = Builder::resolveOutputPath($absSource, $normOutDir, $projectRoot);
 
             $resolvedInclude = null;
             if (is_file($targetPhp)) {
-                $resolvedInclude = self::canonicalizePath($targetPhp);
+                $resolvedInclude = PathUtil::canonicalize($targetPhp);
             } elseif (str_ends_with(strtolower($absSource), '.php') && is_file($absSource)) {
-                $resolvedInclude = self::canonicalizePath($absSource);
+                $resolvedInclude = PathUtil::canonicalize($absSource);
             }
 
             if ($resolvedInclude === null || isset($seenRequires[$resolvedInclude])) {
@@ -188,11 +189,11 @@ final class AutoloadGenerator
         array $langFiles = [],
     ): string {
         $normBridge = str_replace('\\', '/', $bridgePath);
-        $bridgeDir = self::canonicalizePath(\dirname($normBridge));
+        $bridgeDir = PathUtil::canonicalize(\dirname($normBridge));
 
         if ($resolvedOutDir !== null) {
             $normOutDir = rtrim(str_replace('\\', '/', $resolvedOutDir), '/');
-            $outAutoloadAbs = self::canonicalizePath($normOutDir) . '/' . self::OUT_DIR_AUTOLOAD_FILENAME;
+            $outAutoloadAbs = PathUtil::canonicalize($normOutDir) . '/' . self::OUT_DIR_AUTOLOAD_FILENAME;
             $outAutoloadExpr = self::toPhpPathExpr($outAutoloadAbs, $bridgeDir);
             $distRelDisplay = self::relativePath($bridgeDir, $outAutoloadAbs) ?? $outAutoloadAbs;
             $missingMsg = var_export(
@@ -236,7 +237,7 @@ final class AutoloadGenerator
             if ($langFiles !== []) {
                 $lines[] = '$__tphpDevFiles = [';
                 foreach ($langFiles as $entry) {
-                    $absFile = self::canonicalizePath(self::resolveProjectFile($entry, $projectRoot));
+                    $absFile = PathUtil::canonicalize(PathUtil::resolveProjectPath($entry, $projectRoot));
                     $lines[] = '    ' . self::toPhpPathExpr($absFile, $bridgeDir) . ',';
                 }
                 $lines[] = '];';
@@ -272,7 +273,7 @@ final class AutoloadGenerator
         if ($langFiles !== []) {
             $lines[] = '$__tphpFiles = [';
             foreach ($langFiles as $entry) {
-                $absSrc = self::canonicalizePath(self::resolveProjectFile($entry, $projectRoot));
+                $absSrc = PathUtil::canonicalize(PathUtil::resolveProjectPath($entry, $projectRoot));
                 $lower = strtolower($absSrc);
                 $absCompiled = str_ends_with($lower, '.tphp')
                     ? (substr($absSrc, 0, -5) . '.php')
@@ -359,9 +360,9 @@ final class AutoloadGenerator
      */
     public static function registerBridgeInComposer(string $projectRoot, string $bridgePath): array
     {
-        $canonicalRoot = self::canonicalizePath($projectRoot);
+        $canonicalRoot = PathUtil::canonicalize($projectRoot);
         $composerFile = $canonicalRoot . '/composer.json';
-        $canonicalBridge = self::canonicalizePath($bridgePath);
+        $canonicalBridge = PathUtil::canonicalize($bridgePath);
         $entry = self::relativePath($canonicalRoot, $canonicalBridge) ?? str_replace('\\', '/', $bridgePath);
 
         if (! is_file($composerFile)) {
@@ -417,7 +418,7 @@ final class AutoloadGenerator
             if (! \is_string($existing) || trim($existing) === '') {
                 continue;
             }
-            $existingCanonical = self::canonicalizePath(self::resolveProjectFile($existing, $canonicalRoot));
+            $existingCanonical = PathUtil::canonicalize(PathUtil::resolveProjectPath($existing, $canonicalRoot));
             if ($existingCanonical === $canonicalBridge) {
                 return [
                     'status' => 'already_registered',
@@ -472,9 +473,9 @@ final class AutoloadGenerator
      */
     public static function unregisterBridgeFromComposer(string $projectRoot, string $bridgePath): array
     {
-        $canonicalRoot = self::canonicalizePath($projectRoot);
+        $canonicalRoot = PathUtil::canonicalize($projectRoot);
         $composerFile = $canonicalRoot . '/composer.json';
-        $canonicalBridge = self::canonicalizePath($bridgePath);
+        $canonicalBridge = PathUtil::canonicalize($bridgePath);
         $entry = self::relativePath($canonicalRoot, $canonicalBridge) ?? str_replace('\\', '/', $bridgePath);
 
         if (! is_file($composerFile)) {
@@ -545,7 +546,7 @@ final class AutoloadGenerator
 
         foreach ($files as $existing) {
             if (\is_string($existing) && trim($existing) !== '') {
-                $existingCanonical = self::canonicalizePath(self::resolveProjectFile($existing, $canonicalRoot));
+                $existingCanonical = PathUtil::canonicalize(PathUtil::resolveProjectPath($existing, $canonicalRoot));
                 $cmpExisting = $isWin ? strtolower($existingCanonical) : $existingCanonical;
 
                 if ($cmpExisting === $cmpTarget) {
@@ -666,7 +667,7 @@ final class AutoloadGenerator
             return;
         }
 
-        $expr = self::toPhpPathExpr(self::canonicalizePath($filePath), $canonicalBaseDir);
+        $expr = self::toPhpPathExpr(PathUtil::canonicalize($filePath), $canonicalBaseDir);
         foreach ($symbols as $fqcn) {
             $lower = strtolower($fqcn);
             if (isset($lowerToKey[$lower])) {
@@ -689,16 +690,6 @@ final class AutoloadGenerator
         }
 
         return '__DIR__ . ' . var_export('/' . $rel, true);
-    }
-
-    private static function resolveProjectFile(string $entry, string $projectRoot): string
-    {
-        $norm = str_replace('\\', '/', trim($entry));
-        if (self::isAbsolutePath($norm)) {
-            return $norm;
-        }
-
-        return rtrim(str_replace('\\', '/', $projectRoot), '/') . '/' . ltrim($norm, '/');
     }
 
     private static function writeIdempotent(string $path, string $contents): void
@@ -750,32 +741,6 @@ final class AutoloadGenerator
         }
 
         return ['root' => $root, 'segments' => $segments];
-    }
-
-    private static function isAbsolutePath(string $path): bool
-    {
-        if (str_starts_with($path, '/')) {
-            return true;
-        }
-
-        return \strlen($path) >= 3
-            && ctype_alpha($path[0])
-            && $path[1] === ':'
-            && $path[2] === '/';
-    }
-
-    private static function canonicalizePath(string $path): string
-    {
-        $real = realpath($path);
-        $norm = str_replace('\\', '/', $real !== false ? $real : $path);
-
-        if ($norm === '/') {
-            return '/';
-        }
-
-        $trimmed = rtrim($norm, '/');
-
-        return $trimmed !== '' ? $trimmed : '/';
     }
 
     private static function detectJsonIndent(string $raw): string

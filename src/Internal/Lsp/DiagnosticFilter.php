@@ -8,6 +8,7 @@ use PhpToken;
 use TypePHP\Lang\Exception\TranspileError;
 use TypePHP\Lang\Internal\Transpiler\NativeTypeLowerer;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
+use TypePHP\Lang\Internal\Util\Utf16;
 use TypePHP\Lang\SourceMap;
 
 /**
@@ -125,8 +126,8 @@ final class DiagnosticFilter
 
         foreach ($errors as $error) {
             if ($error->startOffset >= 0 && $error->endOffset > $error->startOffset) {
-                $startPos = self::byteOffsetToUtf16Position($source, $error->startOffset);
-                $endPos = self::byteOffsetToUtf16Position($source, $error->endOffset);
+                $startPos = Utf16::offsetToPosition($source, $error->startOffset);
+                $endPos = Utf16::offsetToPosition($source, $error->endOffset);
                 $range = [
                     'start' => ['line' => $startPos['line'], 'character' => $startPos['column']],
                     'end' => ['line' => $endPos['line'], 'character' => $endPos['column']],
@@ -136,7 +137,7 @@ final class DiagnosticFilter
                 $lineText = $lines[$lineIdx] ?? '';
                 $trimmed = ltrim($lineText, " \t");
                 $startCol = \strlen($lineText) - \strlen($trimmed);
-                $endCol = max($startCol + 1, \strlen($lineText));
+                $endCol = max($startCol + 1, Utf16::length($lineText));
                 $range = [
                     'start' => ['line' => $lineIdx, 'character' => $startCol],
                     'end' => ['line' => $lineIdx, 'character' => $endCol],
@@ -153,43 +154,6 @@ final class DiagnosticFilter
         }
 
         return $diagnostics;
-    }
-
-    /**
-     * @return array{line: int, column: int}
-     */
-    private static function byteOffsetToUtf16Position(string $source, int $byteOffset): array
-    {
-        $clamped = max(0, min($byteOffset, \strlen($source)));
-        $prefix = substr($source, 0, $clamped);
-        $line = substr_count($prefix, "\n");
-        $lastNl = strrpos($prefix, "\n");
-        $lineStart = $lastNl !== false ? $lastNl + 1 : 0;
-
-        $pos = $lineStart;
-        $units = 0;
-
-        while ($pos < $clamped) {
-            $byte = \ord($source[$pos]);
-            if ($byte < 0x80) {
-                $pos += 1;
-                $units += 1;
-            } elseif (($byte & 0xE0) === 0xC0) {
-                $pos += 2;
-                $units += 1;
-            } elseif (($byte & 0xF0) === 0xE0) {
-                $pos += 3;
-                $units += 1;
-            } elseif (($byte & 0xF8) === 0xF0) {
-                $pos += 4;
-                $units += 2;
-            } else {
-                $pos += 1;
-                $units += 1;
-            }
-        }
-
-        return ['line' => $line, 'column' => $units];
     }
 
     /**

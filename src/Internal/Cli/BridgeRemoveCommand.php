@@ -8,6 +8,7 @@ use TypePHP\Internal\Cli\CliFormatter;
 use TypePHP\Lang\Internal\Build\AutoloadGenerator;
 use TypePHP\Lang\Internal\Build\BuildAuditor;
 use TypePHP\Lang\Internal\Build\Config;
+use TypePHP\Lang\Internal\Util\PathUtil;
 
 /**
  * `tphp bridge:remove [--bridge=path] [--no-composer-update] [--keep-file]`
@@ -87,7 +88,7 @@ final class BridgeRemoveCommand
             : Config::getProjectRoot();
         $realRoot = realpath($rawRoot);
         $canonicalRoot = rtrim(str_replace('\\', '/', $realRoot !== false ? $realRoot : $rawRoot), '/');
-        $bridgePath = self::resolveBridgePath($bridgeOverride, $canonicalRoot);
+        $bridgePath = PathUtil::resolveBridgePath($bridgeOverride, $canonicalRoot, AutoloadGenerator::defaultBridgePath($canonicalRoot));
         $bridgeRel = AutoloadGenerator::relativePath($canonicalRoot, $bridgePath) ?? $bridgePath;
 
         if (! $keepFile && file_exists($bridgePath)) {
@@ -180,18 +181,5 @@ final class BridgeRemoveCommand
         $c = [CliFormatter::class, 'color'];
         fwrite($errorStream, "\n  " . $c(' TPHP ', 'badge_red') . ' ' . $c('Bridge Error', 'bold') . "\n\n");
         fwrite($errorStream, '  ' . $c('✗', 'red') . ' ' . $message . "\n\n");
-    }
-
-    private static function resolveBridgePath(?string $override, string $projectRoot): string
-    {
-        if ($override === null || trim($override) === '') {
-            return AutoloadGenerator::defaultBridgePath($projectRoot);
-        }
-
-        $norm = str_replace('\\', '/', trim($override));
-        $isAbs = str_starts_with($norm, '/')
-            || (\strlen($norm) >= 3 && ctype_alpha($norm[0]) && $norm[1] === ':' && $norm[2] === '/');
-
-        return $isAbs ? $norm : (rtrim(str_replace('\\', '/', $projectRoot), '/') . '/' . ltrim($norm, '/'));
     }
 }

@@ -12,6 +12,7 @@ use RecursiveIteratorIterator;
 use SplFileInfo;
 use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
 use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
+use TypePHP\Lang\Internal\Util\PathUtil;
 
 /**
  * Shared mtime-cached autoload index reading both `$projectRoot/composer.json`
@@ -410,10 +411,7 @@ final class ComposerProjectIndex
     private static function joinPath(string $baseDir, string $entry): string
     {
         $normEntry = rtrim(str_replace('\\', '/', trim($entry)), '/');
-        $isAbs = str_starts_with($normEntry, '/')
-            || (\strlen($normEntry) >= 3 && ctype_alpha($normEntry[0]) && $normEntry[1] === ':' && $normEntry[2] === '/');
-
-        if ($isAbs) {
+        if (PathUtil::isAbsolute($normEntry)) {
             return $normEntry;
         }
 

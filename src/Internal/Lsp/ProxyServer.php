@@ -6,6 +6,7 @@ namespace TypePHP\Lang\Internal\Lsp;
 
 use Closure;
 use TypePHP\Lang\Internal\Formatter\Formatter;
+use TypePHP\Lang\Internal\Util\Utf16;
 use TypePHP\Lang\Lang;
 use TypePHP\Lang\SourceMap;
 use TypePHP\Lang\TranspileResult;
@@ -961,7 +962,7 @@ final class ProxyServer
                 : $doc['result']->code;
 
             $probe = CompletionEnricher::buildTypeProbe($basePhp, $typePrefix);
-            $realPrefixStartPos = self::byteOffsetToUtf16Position(
+            $realPrefixStartPos = Utf16::offsetToPosition(
                 $doc['source'],
                 max(0, $prep['cursorOffset'] - \strlen($typePrefix)),
             );
@@ -3108,43 +3109,6 @@ final class ProxyServer
         $endOff = CompletionEnricher::utf16PositionToByteOffset($source, $eLine, $eChar);
 
         return substr($source, 0, $startOff) . $replacement . substr($source, $endOff);
-    }
-
-    /**
-     * @return array{line: int, column: int}
-     */
-    private static function byteOffsetToUtf16Position(string $source, int $byteOffset): array
-    {
-        $clamped = max(0, min($byteOffset, \strlen($source)));
-        $prefix = substr($source, 0, $clamped);
-        $line = substr_count($prefix, "\n");
-        $lastNl = strrpos($prefix, "\n");
-        $lineStart = $lastNl !== false ? $lastNl + 1 : 0;
-
-        $pos = $lineStart;
-        $units = 0;
-
-        while ($pos < $clamped) {
-            $byte = \ord($source[$pos]);
-            if ($byte < 0x80) {
-                $pos += 1;
-                $units += 1;
-            } elseif (($byte & 0xE0) === 0xC0) {
-                $pos += 2;
-                $units += 1;
-            } elseif (($byte & 0xF0) === 0xE0) {
-                $pos += 3;
-                $units += 1;
-            } elseif (($byte & 0xF8) === 0xF0) {
-                $pos += 4;
-                $units += 2;
-            } else {
-                $pos += 1;
-                $units += 1;
-            }
-        }
-
-        return ['line' => $line, 'column' => $units];
     }
 
     /**

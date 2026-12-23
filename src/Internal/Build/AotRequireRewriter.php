@@ -7,6 +7,7 @@ namespace TypePHP\Lang\Internal\Build;
 use PhpToken;
 use TypePHP\Lang\Internal\Transpiler\PatchSet;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
+use TypePHP\Lang\Internal\Util\PathUtil;
 
 /**
  * Pure `\PhpToken` AOT rewriter converting static literal `require`/`include` targets
@@ -80,13 +81,13 @@ final class AotRequireRewriter
 
         $sourceDir = \dirname(self::normalizePath($sourceFile));
         $targetDir = \dirname(self::normalizePath($targetPhp));
-        $normRoot = self::canonicalizePath($projectRoot);
-        $normOutDir = $resolvedOutDir !== null ? self::canonicalizePath($resolvedOutDir) : null;
+        $normRoot = PathUtil::canonicalize($projectRoot);
+        $normOutDir = $resolvedOutDir !== null ? PathUtil::canonicalize($resolvedOutDir) : null;
 
         /** @var array<string, true> $compiledOutputTargets */
         $compiledOutputTargets = [];
         foreach ($compiledSourceMap as $outPath) {
-            $compiledOutputTargets[self::canonicalizePath($outPath)] = true;
+            $compiledOutputTargets[PathUtil::canonicalize($outPath)] = true;
         }
 
         while (! $stream->eof()) {
@@ -135,7 +136,7 @@ final class AotRequireRewriter
                 $targetBase = $levels === 0 ? $targetDir : \dirname($targetDir, $levels);
                 $sourceEval = self::normalizePath($sourceBase . $tail);
                 $targetEvalBase = $targetBase;
-            } elseif (self::isAbsolutePath($tail)) {
+            } elseif (PathUtil::isAbsolute($tail)) {
                 $sourceEval = self::normalizePath($tail);
                 $targetEvalBase = null;
             } else {
@@ -143,10 +144,10 @@ final class AotRequireRewriter
                 $targetEvalBase = $targetDir;
             }
 
-            $canonicalSource = self::canonicalizePath($sourceEval);
+            $canonicalSource = PathUtil::canonicalize($sourceEval);
 
-            if ($isTphp && ! isset($compiledSourceMap[$canonicalSource]) && ! $isDirAnchored && ! self::isAbsolutePath($tail)) {
-                $rootCandidate = self::canonicalizePath(self::normalizePath($normRoot . '/' . $tail));
+            if ($isTphp && ! isset($compiledSourceMap[$canonicalSource]) && ! $isDirAnchored && ! PathUtil::isAbsolute($tail)) {
+                $rootCandidate = PathUtil::canonicalize(self::normalizePath($normRoot . '/' . $tail));
                 if (isset($compiledSourceMap[$rootCandidate])) {
                     $canonicalSource = $rootCandidate;
                     $targetEvalBase = $normRoot;
@@ -166,14 +167,14 @@ final class AotRequireRewriter
                     continue;
                 }
 
-                $expectedOutput = self::canonicalizePath($compiledSourceMap[$canonicalSource]);
+                $expectedOutput = PathUtil::canonicalize($compiledSourceMap[$canonicalSource]);
                 $rewrittenTail = substr($tail, 0, -5) . '.php';
                 $rewrittenEval = $targetEvalBase !== null
                     ? ($isDirAnchored
                         ? self::normalizePath($targetEvalBase . $rewrittenTail)
                         : self::normalizePath($targetEvalBase . '/' . $rewrittenTail))
                     : self::normalizePath(substr($sourceEval, 0, -5) . '.php');
-                $canonicalRewritten = self::canonicalizePath($rewrittenEval);
+                $canonicalRewritten = PathUtil::canonicalize($rewrittenEval);
 
                 if ($normOutDir !== null && $canonicalRewritten !== $expectedOutput) {
                     $diagnostics[] = [
@@ -208,7 +209,7 @@ final class AotRequireRewriter
             }
 
             if ($normOutDir !== null && ! $copyPhp && $isDirAnchored && $targetEvalBase !== null) {
-                $outputEval = self::canonicalizePath(self::normalizePath($targetEvalBase . $tail));
+                $outputEval = PathUtil::canonicalize(self::normalizePath($targetEvalBase . $tail));
 
                 if (isset($compiledOutputTargets[$outputEval])) {
                     continue;
@@ -542,31 +543,5 @@ final class AotRequireRewriter
         }
 
         return $prefix . ($joined !== '' ? $joined : '.');
-    }
-
-    private static function isAbsolutePath(string $path): bool
-    {
-        if (str_starts_with($path, '/')) {
-            return true;
-        }
-
-        return \strlen($path) >= 3
-            && ctype_alpha($path[0])
-            && $path[1] === ':'
-            && $path[2] === '/';
-    }
-
-    private static function canonicalizePath(string $path): string
-    {
-        $real = realpath($path);
-        $norm = str_replace('\\', '/', $real !== false ? $real : $path);
-
-        if ($norm === '/') {
-            return '/';
-        }
-
-        $trimmed = rtrim($norm, '/');
-
-        return $trimmed !== '' ? $trimmed : '/';
     }
 }

@@ -2943,109 +2943,10 @@ final class GenericArityChecker extends TphpWalker
      */
     private static function phpDocContainsAnyIdentifier(string $phpDoc, array $targetNames): bool
     {
-        $len = \strlen($phpDoc);
-        $inQuote = null;
-        /** @var list<string> $delimStack */
-        $delimStack = [];
-        $i = 0;
-
-        while ($i < $len) {
-            $ch = $phpDoc[$i];
-            if ($inQuote !== null) {
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $i += 2;
-
-                    continue;
-                }
-                if ($ch === $inQuote) {
-                    $inQuote = null;
-                }
-                $i++;
-
-                continue;
+        foreach (TphpSyntax::extractPhpDocTypeIdentifiers($phpDoc) as $ident) {
+            if (isset($targetNames[$ident])) {
+                return true;
             }
-
-            if ($ch === '\'' || $ch === '"') {
-                $inQuote = $ch;
-                $i++;
-
-                continue;
-            }
-            if ($ch === '{' || $ch === '(' || $ch === '<' || $ch === '[') {
-                $delimStack[] = $ch;
-                $i++;
-
-                continue;
-            }
-            if ($ch === '}' || $ch === ')' || $ch === '>' || $ch === ']') {
-                if ($delimStack !== []) {
-                    array_pop($delimStack);
-                }
-                $i++;
-
-                continue;
-            }
-            if ($ch === '$') {
-                $i++;
-                while ($i < $len && (ctype_alnum($phpDoc[$i]) || $phpDoc[$i] === '_' || \ord($phpDoc[$i]) >= 128)) {
-                    $i++;
-                }
-
-                continue;
-            }
-
-            if (ctype_alpha($ch) || $ch === '_' || \ord($ch) >= 128) {
-                $start = $i;
-                $i++;
-                while ($i < $len) {
-                    $c = $phpDoc[$i];
-                    if (ctype_alnum($c) || $c === '_' || \ord($c) >= 128) {
-                        $i++;
-
-                        continue;
-                    }
-                    if ($c === '-' && $i + 1 < $len && (ctype_alpha($phpDoc[$i + 1]) || $phpDoc[$i + 1] === '_')) {
-                        $i++;
-
-                        continue;
-                    }
-
-                    break;
-                }
-
-                $ident = substr($phpDoc, $start, $i - $start);
-                if (! isset($targetNames[$ident])) {
-                    continue;
-                }
-
-                $prevChar = $start > 0 ? $phpDoc[$start - 1] : '';
-                $prevTwo = $start > 1 ? substr($phpDoc, $start - 2, 2) : '';
-                $nextChar = $i < $len ? $phpDoc[$i] : '';
-
-                $inShapeBrace = $delimStack !== [] && $delimStack[\count($delimStack) - 1] === '{';
-                $isShapeKey = false;
-                if ($inShapeBrace) {
-                    $j = $i;
-                    while ($j < $len && ($phpDoc[$j] === ' ' || $phpDoc[$j] === "\t")) {
-                        $j++;
-                    }
-                    if ($j < $len && $phpDoc[$j] === '?') {
-                        $j++;
-                        while ($j < $len && ($phpDoc[$j] === ' ' || $phpDoc[$j] === "\t")) {
-                            $j++;
-                        }
-                    }
-                    $isShapeKey = $j < $len && $phpDoc[$j] === ':' && ($j + 1 >= $len || $phpDoc[$j + 1] !== ':');
-                }
-
-                if ($prevChar !== '\\' && $nextChar !== '\\' && $prevTwo !== '::' && ! $isShapeKey) {
-                    return true;
-                }
-
-                continue;
-            }
-
-            $i++;
         }
 
         return false;
@@ -3114,7 +3015,7 @@ final class GenericArityChecker extends TphpWalker
 
     private static function extractBareSingleClassToken(string $phpDocType): ?string
     {
-        $s = self::unwrapOuterParens(trim($phpDocType));
+        $s = TphpSyntax::unwrapOuterParens(trim($phpDocType));
         if ($s === '') {
             return null;
         }
@@ -3180,7 +3081,7 @@ final class GenericArityChecker extends TphpWalker
         }
 
         $single = ltrim($parts[0], '?');
-        $single = self::unwrapOuterParens(trim($single));
+        $single = TphpSyntax::unwrapOuterParens(trim($single));
         if ($single === '') {
             return null;
         }
@@ -3221,33 +3122,6 @@ final class GenericArityChecker extends TphpWalker
         }
 
         return $base;
-    }
-
-    private static function unwrapOuterParens(string $text): string
-    {
-        while (\strlen($text) >= 2 && $text[0] === '(' && $text[\strlen($text) - 1] === ')') {
-            $depth = 0;
-            $wrapsWhole = true;
-            $len = \strlen($text);
-            for ($i = 0; $i < $len; $i++) {
-                if ($text[$i] === '(') {
-                    $depth++;
-                } elseif ($text[$i] === ')') {
-                    $depth--;
-                    if ($depth === 0 && $i < $len - 1) {
-                        $wrapsWhole = false;
-
-                        break;
-                    }
-                }
-            }
-            if (! $wrapsWhole) {
-                break;
-            }
-            $text = trim(substr($text, 1, -1));
-        }
-
-        return $text;
     }
 
     private static function extractReturnTypeFromDocblock(string $docText): ?string

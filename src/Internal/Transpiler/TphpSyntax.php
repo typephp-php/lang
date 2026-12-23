@@ -461,4 +461,163 @@ final class TphpSyntax
 
         return $tags;
     }
+
+    public static function unwrapOuterParens(string $text): string
+    {
+        while (\strlen($text) >= 2 && $text[0] === '(' && $text[\strlen($text) - 1] === ')') {
+            $depth = 0;
+            $wrapsWhole = true;
+            $len = \strlen($text);
+            for ($i = 0; $i < $len; $i++) {
+                if ($text[$i] === '(') {
+                    $depth++;
+                } elseif ($text[$i] === ')') {
+                    $depth--;
+                    if ($depth === 0 && $i < $len - 1) {
+                        $wrapsWhole = false;
+
+                        break;
+                    }
+                }
+            }
+            if (! $wrapsWhole) {
+                break;
+            }
+            $text = trim(substr($text, 1, -1));
+        }
+
+        return $text;
+    }
+
+    public static function isFollowedByShapeColon(string $text, int $from, int $len): bool
+    {
+        $j = $from;
+        while ($j < $len && ($text[$j] === ' ' || $text[$j] === "\t")) {
+            $j++;
+        }
+        if ($j < $len && $text[$j] === '?') {
+            $j++;
+            while ($j < $len && ($text[$j] === ' ' || $text[$j] === "\t")) {
+                $j++;
+            }
+        }
+
+        return $j < $len && $text[$j] === ':' && ($j + 1 >= $len || $text[$j + 1] !== ':');
+    }
+
+    /**
+     * Extracts bare type identifiers referenced in a PHPDoc type string, ignoring quoted
+     * literals, `$vars`, `\qualified` names, `::CONST` suffixes, hyphenated refinements,
+     * and array/object shape keys.
+     *
+     * @param array<string, true> $excluded
+     *
+     * @return list<string>
+     */
+    public static function extractPhpDocTypeIdentifiers(string $phpDoc, array $excluded = []): array
+    {
+        $len = \strlen($phpDoc);
+        if ($len === 0) {
+            return [];
+        }
+
+        $inQuote = null;
+        /** @var list<string> $delimStack */
+        $delimStack = [];
+        /** @var array<string, true> $found */
+        $found = [];
+        $i = 0;
+
+        while ($i < $len) {
+            $ch = $phpDoc[$i];
+
+            if ($inQuote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i += 2;
+
+                    continue;
+                }
+                if ($ch === $inQuote) {
+                    $inQuote = null;
+                }
+                $i++;
+
+                continue;
+            }
+
+            if ($ch === '\'' || $ch === '"') {
+                $inQuote = $ch;
+                $i++;
+
+                continue;
+            }
+
+            if ($ch === '{' || $ch === '(' || $ch === '<' || $ch === '[') {
+                $delimStack[] = $ch;
+                $i++;
+
+                continue;
+            }
+
+            if ($ch === '}' || $ch === ')' || $ch === '>' || $ch === ']') {
+                if ($delimStack !== []) {
+                    array_pop($delimStack);
+                }
+                $i++;
+
+                continue;
+            }
+
+            if ($ch === '$') {
+                $i++;
+                while ($i < $len && (ctype_alnum($phpDoc[$i]) || $phpDoc[$i] === '_' || \ord($phpDoc[$i]) >= 128)) {
+                    $i++;
+                }
+
+                continue;
+            }
+
+            if (ctype_alpha($ch) || $ch === '_' || \ord($ch) >= 128) {
+                $start = $i;
+                $i++;
+                while ($i < $len) {
+                    $c = $phpDoc[$i];
+                    if (ctype_alnum($c) || $c === '_' || \ord($c) >= 128) {
+                        $i++;
+
+                        continue;
+                    }
+                    if ($c === '-' && $i + 1 < $len && (ctype_alpha($phpDoc[$i + 1]) || $phpDoc[$i + 1] === '_')) {
+                        $i++;
+
+                        continue;
+                    }
+
+                    break;
+                }
+
+                $ident = substr($phpDoc, $start, $i - $start);
+                if (isset($excluded[$ident]) || str_contains($ident, '-')) {
+                    continue;
+                }
+
+                $prevChar = $start > 0 ? $phpDoc[$start - 1] : '';
+                $prevTwo = $start > 1 ? substr($phpDoc, $start - 2, 2) : '';
+                $nextChar = $i < $len ? $phpDoc[$i] : '';
+
+                $inShapeBrace = $delimStack !== [] && $delimStack[\count($delimStack) - 1] === '{';
+                $isShapeKey = $inShapeBrace && self::isFollowedByShapeColon($phpDoc, $i, $len);
+
+                if ($prevChar !== '\\' && $nextChar !== '\\' && $prevTwo !== '::' && ! $isShapeKey) {
+                    $found[$ident] = true;
+                }
+
+                continue;
+            }
+
+            $i++;
+        }
+
+        return array_keys($found);
+    }
 }
