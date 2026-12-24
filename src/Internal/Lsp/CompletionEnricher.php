@@ -3152,7 +3152,7 @@ final class CompletionEnricher
             }
 
             if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
-                $doc = $stream->findPrecedingDocblock($stream->index());
+                $doc = TphpSyntax::findDeclarationDocblock($stream, $stream->index());
                 $stream->advance();
                 $stream->skipTrivia();
                 $nameTok = $stream->current();
@@ -3214,7 +3214,7 @@ final class CompletionEnricher
                                 $out[] = ['alias' => $aTok->text, 'sourceKind' => 'class', 'sourceFqcn' => $classFqcn, 'memberName' => null];
                             }
                         } elseif ($depth === 1 && $mt->id === \T_FUNCTION) {
-                            $mDoc = $stream->findPrecedingDocblock($stream->index());
+                            $mDoc = TphpSyntax::findDeclarationDocblock($stream, $stream->index());
                             $stream->advance();
                             $stream->skipTrivia();
                             if ($stream->currentText() === '&') {
@@ -4007,7 +4007,7 @@ final class CompletionEnricher
                 continue;
             }
             if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
-                $doc = $stream->findPrecedingDocblock($stream->index());
+                $doc = TphpSyntax::findDeclarationDocblock($stream, $stream->index());
                 $stream->advance();
                 $stream->skipTrivia();
                 $nameTok = $stream->current();
@@ -4152,7 +4152,7 @@ final class CompletionEnricher
                             continue;
                         }
                         if ($depth === 1 && $mt->id === \T_FUNCTION) {
-                            $doc = $stream->findPrecedingDocblock($stream->index());
+                            $doc = TphpSyntax::findDeclarationDocblock($stream, $stream->index());
                             $stream->advance();
                             $stream->skipTrivia();
                             if ($stream->currentText() === '&') {

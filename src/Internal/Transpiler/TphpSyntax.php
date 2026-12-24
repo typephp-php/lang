@@ -222,6 +222,30 @@ final class TphpSyntax
         return $idx !== null ? $stream->tokenAt($idx) : null;
     }
 
+    /**
+     * Finds the docblock attached to a declaration token, stepping backward across
+     * any preceding declaration modifiers (`abstract`, `final`, `readonly`, visibility, etc.)
+     * as well as trivia and PHP 8 `#[...]` attribute groups.
+     */
+    public static function findDeclarationDocblock(TokenStream $stream, int $declTokenIndex): ?PhpToken
+    {
+        $docSearchIdx = $declTokenIndex;
+
+        while (true) {
+            $prevIdx = self::previousSignificantIndex($stream, $docSearchIdx);
+            if ($prevIdx === null) {
+                break;
+            }
+            $prevTok = $stream->tokenAt($prevIdx);
+            if ($prevTok === null || ! self::isModifierToken($prevTok)) {
+                break;
+            }
+            $docSearchIdx = $prevIdx;
+        }
+
+        return $stream->findPrecedingDocblock($docSearchIdx);
+    }
+
     public static function skipAngles(TokenStream $stream): void
     {
         if ($stream->currentText() !== '<') {

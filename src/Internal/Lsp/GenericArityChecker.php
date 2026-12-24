@@ -1771,7 +1771,7 @@ final class GenericArityChecker extends TphpWalker
                     }
 
                     $kind = self::CLASSLIKE_KIND_MAP[$tok->id];
-                    $doc = $stream->findPrecedingDocblock($stream->index());
+                    $doc = TphpSyntax::findDeclarationDocblock($stream, $stream->index());
                     $stream->advance();
                     $stream->skipTrivia();
 
