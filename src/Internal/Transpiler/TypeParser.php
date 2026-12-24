@@ -210,6 +210,35 @@ final class TypeParser
 
             $prefix = '';
             $tok = $stream->current();
+            if ($tok !== null && ($tok->text === '+' || $tok->text === '-')) {
+                $nextSig = $stream->peekSignificant(1);
+                if (
+                    $nextSig !== null
+                    && TokenStream::isNameToken($nextSig)
+                    && ! \in_array(strtolower($nextSig->text), ['true', 'false', 'null'], true)
+                ) {
+                    $varianceKeyword = $tok->text === '+' ? 'covariant' : 'contravariant';
+                    $message = $allowVariance
+                        ? "Invalid variance syntax `{$tok->text}` in `<...>`; use `{$varianceKeyword}`"
+                        : "Invalid variance syntax `{$tok->text}` in `<...>`; variance modifiers are not allowed here";
+                    $err = new TranspileError(
+                        $message,
+                        $stream->sourceFile(),
+                        $tok->line,
+                        'invalid_template_variance',
+                        $tok->pos,
+                        $tok->pos + 1,
+                    );
+                    if (! $deferUnknownError) {
+                        throw $err;
+                    }
+                    $deferredError ??= $err;
+                    $stream->advance();
+                    $stream->skipTrivia();
+                    $tok = $stream->current();
+                }
+            }
+
             if ($allowVariance && $tok !== null && \in_array(strtolower($tok->text), ['covariant', 'contravariant'], true)) {
                 $nextSig = $stream->peekSignificant(1);
                 if ($nextSig !== null && $nextSig->text !== ',' && ! $stream->isClosingAngle()) {

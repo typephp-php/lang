@@ -279,4 +279,75 @@ TPHP;
             ShadowWorkspace::deleteDirectorySafe($realDir);
         }
     });
+
+    test('6. guides Scala-style `+T` / `-T` variance to `covariant` / `contravariant` without breaking negative ranges or comparisons', function () {
+        foreach (
+            [
+                ["<?php\nclass Producer<+T> {}\n", 'Invalid variance syntax `+` in `<...>`; use `covariant`'],
+                ["<?php\nclass Consumer<-T> {}\n", 'Invalid variance syntax `-` in `<...>`; use `contravariant`'],
+                ["<?php\nclass Producer<+T of Animal> {}\n", 'use `covariant`'],
+                ["<?php\nclass Pair<T, -U> {}\n", 'use `contravariant`'],
+                ["<?php\ninterface Repo<+ T> {}\n", 'use `covariant`'],
+                ["<?php\nfunction take(Producer<+Animal> \$p): void {}\n", 'use `covariant`'],
+                ["<?php\nfunction take(Consumer<-Dog> \$c): void {}\n", 'use `contravariant`'],
+                ["<?php\nProducer<+Animal> \$p = new Producer();\n", 'use `covariant`'],
+                ["<?php\n\$b = new Box<+Dog>();\n", 'variance modifiers are not allowed here'],
+                ["<?php\nfunction f<+T>(T \$x): void {}\n", 'declaration-site variance is not allowed on function/method templates'],
+                ["<?php\nfunction f<-T>(T \$x): void {}\n", 'declaration-site variance is not allowed on function/method templates'],
+                ["<?php\ntype Alias<+T> = list<T>;\n", 'declaration-site variance is not allowed on generic `type` aliases'],
+                ["<?php\ntype Alias<-T> = list<T>;\n", 'declaration-site variance is not allowed on generic `type` aliases'],
+            ] as [$badCode, $expectedMsg]
+        ) {
+            expect(static fn () => Transpiler::transpile($badCode, 'src/SignVariance.tphp'))
+                ->toThrow(TranspileError::class, $expectedMsg)
+            ;
+        }
+
+        $valid = <<<'TPHP'
+<?php
+
+function validSigns(int<-10, -1> $n, float<-0.5, 1.5> $f, int $a, int $b): bool
+{
+    $cmp = $a < -FOO && $b > 0;
+    foo($a < -BAR, $b);
+
+    return $cmp;
+}
+TPHP;
+
+        $php = Transpiler::transpile($valid, 'src/ValidSigns.tphp');
+        expect(substr_count($php, "\n"))->toBe(substr_count($valid, "\n"))
+            ->and($php)->toContain('@param int<-10, -1> $n')
+            ->and($php)->toContain('@param float<-0.5, 1.5> $f')
+            ->and($php)->toContain('$cmp = $a < -FOO && $b > 0;')
+            ->and($php)->toContain('foo($a < -BAR, $b);')
+            ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
+        ;
+
+        $lspCases = [
+            [
+                "<?php\n\nclass Producer<+T> {}\n",
+                ['start' => ['line' => 2, 'character' => 15], 'end' => ['line' => 2, 'character' => 16]],
+            ],
+            [
+                "<?php\n\nclass Consumer<-T> {}\n",
+                ['start' => ['line' => 2, 'character' => 15], 'end' => ['line' => 2, 'character' => 16]],
+            ],
+            [
+                "<?php\n\nfunction take(Producer<+Animal> \$p): void {}\n",
+                ['start' => ['line' => 2, 'character' => 23], 'end' => ['line' => 2, 'character' => 24]],
+            ],
+        ];
+
+        foreach ($lspCases as [$source, $expectedRange]) {
+            $res = Lang::transpileWithMap($source, 'src/SignVarianceLsp.tphp', tolerant: true, lspMode: true);
+            $diags = DiagnosticFilter::fromTranspileErrors($res->diagnostics, $source);
+
+            expect($diags)->toHaveCount(1)
+                ->and($diags[0]['severity'])->toBe(1)
+                ->and($diags[0]['code'])->toBe('invalid_template_variance')
+                ->and($diags[0]['range'])->toBe($expectedRange)
+            ;
+        }
+    });
 });

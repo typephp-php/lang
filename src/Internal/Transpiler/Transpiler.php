@@ -2221,6 +2221,30 @@ final class Transpiler
             }
 
             $lowerTok = strtolower($tok->text);
+            if ($tok->text === '+' || $tok->text === '-') {
+                $nextSig = $stream->peekSignificant(1);
+                if (
+                    $nextSig !== null
+                    && $nextSig->id === \T_STRING
+                    && strtolower($nextSig->text) !== 'of'
+                    && ! isset(self::RESERVED_TYPE_NAMES[strtolower($nextSig->text)])
+                ) {
+                    $varianceKeyword = $tok->text === '+' ? 'covariant' : 'contravariant';
+                    $message = $allowVariance
+                        ? "Invalid variance syntax `{$tok->text}` in `<...>`; use `{$varianceKeyword}`"
+                        : "Invalid variance syntax `{$tok->text}` in `<...>`; declaration-site variance is not allowed on function/method templates";
+
+                    throw new TranspileError(
+                        $message,
+                        $stream->sourceFile(),
+                        $tok->line,
+                        'invalid_template_variance',
+                        $tok->pos,
+                        $tok->pos + 1,
+                    );
+                }
+            }
+
             if ($lowerTok === 'out') {
                 throw new TranspileError(
                     'Invalid variance keyword `out` in `<...>`; use `covariant` (`out` is reserved for @param-out)',
@@ -5684,6 +5708,24 @@ final class Transpiler
             $tok = $stream->current();
             if ($tok !== null) {
                 $lowerAliasTpl = strtolower($tok->text);
+                if ($tok->text === '+' || $tok->text === '-') {
+                    $nextSig = $stream->peekSignificant(1);
+                    if (
+                        $nextSig !== null
+                        && $nextSig->id === \T_STRING
+                        && strtolower($nextSig->text) !== 'of'
+                        && ! isset(self::RESERVED_TYPE_NAMES[strtolower($nextSig->text)])
+                    ) {
+                        throw new TranspileError(
+                            "Invalid variance syntax `{$tok->text}` in `<...>`; declaration-site variance is not allowed on generic `type` aliases",
+                            $stream->sourceFile(),
+                            $tok->line,
+                            'invalid_template_variance',
+                            $tok->pos,
+                            $tok->pos + 1,
+                        );
+                    }
+                }
                 if ($lowerAliasTpl === 'out') {
                     throw new TranspileError(
                         'Invalid variance keyword `out` in `<...>`; declaration-site variance is not allowed on generic `type` aliases',
