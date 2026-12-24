@@ -23,5 +23,10 @@ if (! \defined('TYPEPHP_LANG_BOOTED')) {
         }
     } elseif ($mode === 'preprocessor') {
         Lang::bootPreprocessorOnly();
+    } elseif ($mode === 'skip') {
+        $checkAutoload = getenv('TPHP_CHECK_AUTOLOAD');
+        if (\is_string($checkAutoload) && $checkAutoload !== '' && is_file($checkAutoload)) {
+            require_once $checkAutoload;
+        }
     }
 }
