@@ -11,10 +11,13 @@ use RecursiveIteratorIterator;
 use SplFileInfo;
 use TypePHP\Internal\Cli\CliFormatter;
 use TypePHP\Lang\Internal\Build\Builder;
+use TypePHP\Lang\Internal\Formatter\FmtProgressRenderer;
 use TypePHP\Lang\Internal\Formatter\Formatter;
 
 /**
- * `tphp fmt [--check|--dry-run] [--tab-size=4] [--tabs] [file.tphp|dir ...]`
+ * `tphp fmt [--check|--dry-run] [--tab-size=4] [--tabs] [--no-progress] [file.tphp|dir ...]`
+ *
+ * @phpstan-import-type FmtProgressEvent from FmtProgressRenderer
  *
  * @internal
  */
@@ -24,11 +27,18 @@ final class FmtCommand
      * @param list<string> $args
      * @param resource $outputStream
      * @param resource $errorStream
+     * @param (callable(FmtProgressEvent): void)|null $onProgress
      */
-    public function execute(array $args, $outputStream = \STDOUT, $errorStream = \STDERR): int
-    {
+    public function execute(
+        array $args,
+        $outputStream = \STDOUT,
+        $errorStream = \STDERR,
+        ?callable $onProgress = null,
+    ): int {
+        $startedAt = hrtime(true);
         $c = [CliFormatter::class, 'color'];
         $checkOnly = false;
+        $noProgress = false;
         $insertSpaces = true;
         $tabSize = 4;
         /** @var list<string> $targets */
@@ -47,6 +57,11 @@ final class FmtCommand
             }
             if ($arg === '--tabs') {
                 $insertSpaces = false;
+
+                continue;
+            }
+            if ($arg === '--no-progress') {
+                $noProgress = true;
 
                 continue;
             }
@@ -95,38 +110,62 @@ final class FmtCommand
         /** @var list<string> $changedFiles */
         $changedFiles = [];
 
-        foreach ($files as $file) {
-            $source = @file_get_contents($file);
-            if ($source === false) {
-                $this->writeError($errorStream, 'Could not read file "' . $file . '".');
+        $progress = ($onProgress === null && ! $noProgress && TerminalProgress::isSupported($errorStream))
+            ? new FmtProgressRenderer($errorStream, initialDelaySec: 0.12)
+            : null;
+        $emitProgress = $noProgress
+            ? null
+            : ($onProgress ?? ($progress !== null ? $progress->handle(...) : null));
 
-                return 1;
+        $phase = $checkOnly ? 'check' : 'format';
+        $done = 0;
+
+        try {
+            foreach ($files as $file) {
+                $done++;
+                if ($emitProgress !== null) {
+                    $emitProgress(['phase' => $phase, 'done' => $done, 'total' => $total]);
+                }
+
+                $source = @file_get_contents($file);
+                if ($source === false) {
+                    $progress?->clear();
+                    $this->writeError($errorStream, 'Could not read file "' . $file . '".');
+
+                    return 1;
+                }
+
+                $formatted = Formatter::format($source, $file, $tabSize, $insertSpaces);
+                if ($formatted === $source) {
+                    $unchanged++;
+
+                    continue;
+                }
+
+                if (! $checkOnly && @file_put_contents($file, $formatted) === false) {
+                    $progress?->clear();
+                    $this->writeError($errorStream, 'Could not write formatted output to "' . $file . '".');
+
+                    return 1;
+                }
+
+                $changedFiles[] = $file;
             }
-
-            $formatted = Formatter::format($source, $file, $tabSize, $insertSpaces);
-            if ($formatted === $source) {
-                $unchanged++;
-
-                continue;
+        } finally {
+            if ($emitProgress !== null && $total > 0) {
+                $emitProgress(['phase' => 'done']);
             }
-
-            if (! $checkOnly && @file_put_contents($file, $formatted) === false) {
-                $this->writeError($errorStream, 'Could not write formatted output to "' . $file . '".');
-
-                return 1;
-            }
-
-            $changedFiles[] = $file;
         }
 
+        $durationLabel = DurationFormatter::format(DurationFormatter::elapsedMs($startedAt));
         $changedCount = \count($changedFiles);
-        fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('Format', 'bold') . "\n\n");
+        fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('Format', 'bold') . '  ' . $c($durationLabel, 'dim') . "\n\n");
 
         if ($checkOnly) {
             if ($changedCount > 0) {
                 fwrite(
                     $outputStream,
-                    '  ' . $c('✗', 'red') . ' ' . $c((string) $changedCount, 'bold') . " file(s) need formatting:\n",
+                    '  ' . $c('✗', 'red') . ' ' . $c((string) $changedCount, 'bold') . ' file(s) need formatting  ' . $c("({$durationLabel})", 'dim') . ":\n",
                 );
                 foreach ($changedFiles as $file) {
                     fwrite($outputStream, '    ' . $c('•', 'yellow') . ' ' . $file . "\n");
@@ -138,13 +177,13 @@ final class FmtCommand
 
             fwrite(
                 $outputStream,
-                '  ' . $c('✓', 'green') . ' All ' . $c((string) $total, 'bold') . " file(s) already formatted.\n\n",
+                '  ' . $c('✓', 'green') . ' All ' . $c((string) $total, 'bold') . ' file(s) already formatted.  ' . $c("({$durationLabel})", 'dim') . "\n\n",
             );
 
             return 0;
         }
 
-        fwrite($outputStream, '  ' . $c('✓ Format complete', 'green') . "\n");
+        fwrite($outputStream, '  ' . $c('✓ Format complete', 'green') . '  ' . $c("({$durationLabel})", 'dim') . "\n");
         fwrite($outputStream, '    ' . $c('•', 'cyan') . ' Scanned:   ' . $c((string) $total, 'bold') . " file(s)\n");
         fwrite($outputStream, '    ' . $c('•', 'cyan') . ' Formatted: ' . $c((string) $changedCount, 'bold') . " file(s)\n");
         fwrite($outputStream, '    ' . $c('•', 'cyan') . ' Unchanged: ' . $c((string) $unchanged, 'bold') . " file(s)\n\n");

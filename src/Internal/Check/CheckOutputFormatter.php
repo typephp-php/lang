@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TypePHP\Lang\Internal\Check;
 
 use TypePHP\Internal\Cli\CliFormatter;
+use TypePHP\Lang\Internal\Cli\DurationFormatter;
 
 /**
  * Formats normalized `tphp check` diagnostics as modern grouped TUI text (with clickable
@@ -57,7 +58,7 @@ final class CheckOutputFormatter
             $metaParts[] = $tool;
         }
         if ($durationMs > 0) {
-            $metaParts[] = self::formatDuration($durationMs);
+            $metaParts[] = DurationFormatter::format($durationMs);
         }
         $meta = $metaParts !== [] ? ('  ' . $c(implode(' · ', $metaParts), 'dim')) : '';
         $pathsLine = $targets !== []
@@ -192,7 +193,7 @@ final class CheckOutputFormatter
             $footerMeta[] = $tool;
         }
         if ($durationMs > 0) {
-            $footerMeta[] = self::formatDuration($durationMs);
+            $footerMeta[] = DurationFormatter::format($durationMs);
         }
         $metaSuffix = $footerMeta !== [] ? ('  ' . $c('(' . implode(' · ', $footerMeta) . ')', 'dim')) : '';
 
@@ -213,15 +214,6 @@ final class CheckOutputFormatter
         }
 
         return "{$file}:{$line}";
-    }
-
-    private static function formatDuration(int $durationMs): string
-    {
-        if ($durationMs < 1000) {
-            return $durationMs . 'ms';
-        }
-
-        return number_format($durationMs / 1000, 2) . 's';
     }
 
     /**
