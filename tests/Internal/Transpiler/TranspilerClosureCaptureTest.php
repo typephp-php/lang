@@ -403,4 +403,93 @@ TPHP;
             ->and($afterLabels)->not()->toContain('$alpha')
         ;
     });
+
+    test('does not spuriously capture parameters of nested shorthand generic arrows while still bubbling outer reads and defaults', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function shorthandArrowInFn(int $x, int $y, int $def, int $outer, int $a, int $b): array
+{
+    $before = <T>(T $onlyParam): T => $onlyParam;
+
+    $assigned = fn (): Closure {
+        $id = <T>(T $x): T => $x + $outer;
+
+        return $id;
+    };
+
+    $typedWithDefault = fn (): Closure {
+        Closure $fn = <T>(T $x = 70): T => $x + $def;
+
+        return $fn;
+    };
+
+    $returnedStatic = fn (): Closure {
+        return static <T>(T $x): T => $x + $outer;
+    };
+
+    $returnedUnspaced = fn (): Closure {
+        return static<T>(T $x): T => $x;
+    };
+
+    $curried = fn (): Closure {
+        return <T>(T $x): Closure => <U>(U $y): array => [$x, $y, $outer];
+    };
+
+    $nestedMulti = fn (): Closure {
+        return <T>(T $x): Closure => fn (int $y): array {
+            return [$x, $y, $outer];
+        };
+    };
+
+    $noLeakFromPrior = fn (): int {
+        return $onlyParam;
+    };
+
+    $stillCapturesComparison = fn (): bool {
+        return $a < ($b) && $x < ($y);
+    };
+
+    return [
+        $assigned,
+        $typedWithDefault,
+        $returnedStatic,
+        $returnedUnspaced,
+        $curried,
+        $nestedMulti,
+        $noLeakFromPrior,
+        $stillCapturesComparison,
+    ];
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/ShorthandArrowCapture.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
+            ->and($php)->toContain('$assigned = function () use ($outer): Closure {')
+            ->and($php)->toContain('$typedWithDefault = function () use ($def): Closure {')
+            ->and($php)->toContain('$returnedStatic = function () use ($outer): Closure {')
+            ->and($php)->toContain('$returnedUnspaced = function (): Closure {')
+            ->and($php)->toContain('$curried = function () use ($outer): Closure {')
+            ->and($php)->toContain('$nestedMulti = function () use ($outer): Closure {')
+            ->and($php)->toContain('function (int $y) use ($x, $outer): array {')
+            ->and($php)->toContain('$noLeakFromPrior = function (): int {')
+            ->and($php)->toContain('$stillCapturesComparison = function () use ($a, $b, $x, $y): bool {')
+        ;
+
+        $exec = preg_replace('/^<\?php\b/', '', $php) ?? $php;
+        eval($exec);
+
+        [$assigned, $typedWithDefault, $returnedStatic, $returnedUnspaced, $curried, $nestedMulti, , $cmp] = shorthandArrowInFn(10, 20, 77, 100, 1, 2);
+
+        expect($assigned()(5))->toBe(105)
+            ->and($typedWithDefault()())->toBe(147)
+            ->and($returnedStatic()(6))->toBe(106)
+            ->and($returnedUnspaced()(9))->toBe(9)
+            ->and($curried()(1)(2))->toBe([1, 2, 100])
+            ->and($nestedMulti()(3)(4))->toBe([3, 4, 100])
+            ->and($cmp())->toBeTrue()
+        ;
+    });
 });

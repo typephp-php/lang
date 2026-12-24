@@ -236,6 +236,10 @@ final class ClosureCaptureScanner
                     continue;
                 }
 
+                if ($tok->text === '<' && self::trySkipShorthandGenericArrow($stream, $beforeIdx)) {
+                    continue;
+                }
+
                 if ($tok->id === \T_VARIABLE && self::isCapturableVarName($tok->text)) {
                     $prev = TphpSyntax::previousSignificantToken($stream, $stream->index());
                     if ($prev?->id !== \T_DOUBLE_COLON) {
@@ -425,6 +429,12 @@ final class ClosureCaptureScanner
 
             if ($tok->id === \T_FUNCTION) {
                 self::scanNestedLongCallable($stream, $locals, $captures);
+                $atStmtStart = false;
+
+                continue;
+            }
+
+            if ($tok->text === '<' && self::tryScanNestedShorthandGenericArrow($stream, $locals, $captures)) {
                 $atStmtStart = false;
 
                 continue;
@@ -1234,6 +1244,10 @@ final class ClosureCaptureScanner
                 continue;
             }
 
+            if ($tok->text === '<' && self::tryScanNestedShorthandGenericArrow($stream, $locals, $captures)) {
+                continue;
+            }
+
             if ($tok->text === '(') {
                 $paren++;
             } elseif ($tok->text === ')' && $paren > 0) {
@@ -1305,6 +1319,10 @@ final class ClosureCaptureScanner
             if ($tok->id === \T_FUNCTION) {
                 self::scanNestedLongCallable($stream, $locals, $captures);
 
+                continue;
+            }
+
+            if ($tok->text === '<' && self::tryScanNestedShorthandGenericArrow($stream, $locals, $captures)) {
                 continue;
             }
 
@@ -1702,5 +1720,214 @@ final class ClosureCaptureScanner
     private static function isCapturableVarName(string $name): bool
     {
         return $name !== '$this' && ! isset(self::SUPERGLOBALS[$name]);
+    }
+
+    /**
+     * Speculatively scans a nested shorthand generic arrow (`<T>(T $x): T => expr`) starting at `<`,
+     * keeping its parameters local while still capturing default-value and body reads of outer variables.
+     *
+     * @param array<string, true> $outerLocals
+     * @param array<string, true> $outerCaptures
+     */
+    private static function tryScanNestedShorthandGenericArrow(
+        TokenStream $stream,
+        array $outerLocals,
+        array &$outerCaptures,
+    ): bool {
+        if ($stream->currentText() !== '<' || ! self::canStartShorthandGenericArrow($stream)) {
+            return false;
+        }
+
+        $cp = $stream->checkpoint();
+
+        if (! self::tryConsumeAngleHeaderForShorthandArrow($stream)) {
+            $stream->rollback($cp);
+
+            return false;
+        }
+
+        $stream->skipTrivia();
+        if ($stream->currentText() !== '(') {
+            $stream->rollback($cp);
+
+            return false;
+        }
+
+        $paramCp = $stream->checkpoint();
+        if (! $stream->skipBalanced('(', ')')) {
+            $stream->rollback($cp);
+
+            return false;
+        }
+
+        $stream->skipTrivia();
+        if ($stream->currentText() === ':') {
+            $stream->advance();
+            self::skipReturnTypeHeader($stream);
+            $stream->skipTrivia();
+        }
+
+        if ($stream->currentId() !== \T_DOUBLE_ARROW) {
+            $stream->rollback($cp);
+
+            return false;
+        }
+
+        $stream->rollback($paramCp);
+        $nestedLocals = $outerLocals;
+        foreach (self::consumeParamNamesAndScanDefaults($stream, $outerLocals, $outerCaptures) as $pName) {
+            $nestedLocals[$pName] = true;
+        }
+
+        $stream->skipTrivia();
+        if ($stream->currentText() === ':') {
+            $stream->advance();
+            self::skipReturnTypeHeader($stream);
+            $stream->skipTrivia();
+        }
+
+        if ($stream->currentId() === \T_DOUBLE_ARROW) {
+            $stream->advance();
+            self::scanArrowExpr($stream, $nestedLocals, $outerCaptures);
+        }
+
+        return true;
+    }
+
+    /**
+     * Speculatively skips a completed shorthand generic arrow inside `collectOuterVars()`
+     * so its parameter names do not leak into `$availableOuterVars`.
+     */
+    private static function trySkipShorthandGenericArrow(TokenStream $stream, int $beforeIdx): bool
+    {
+        if ($stream->currentText() !== '<' || ! self::canStartShorthandGenericArrow($stream)) {
+            return false;
+        }
+
+        $cp = $stream->checkpoint();
+
+        if (! self::tryConsumeAngleHeaderForShorthandArrow($stream) || $stream->index() >= $beforeIdx) {
+            $stream->rollback($cp);
+
+            return false;
+        }
+
+        $stream->skipTrivia();
+        if ($stream->currentText() !== '(' || ! $stream->skipBalanced('(', ')') || $stream->index() >= $beforeIdx) {
+            $stream->rollback($cp);
+
+            return false;
+        }
+
+        $stream->skipTrivia();
+        if ($stream->currentText() === ':') {
+            $stream->advance();
+            self::skipReturnTypeHeader($stream);
+            $stream->skipTrivia();
+        }
+
+        if ($stream->index() >= $beforeIdx || $stream->currentId() !== \T_DOUBLE_ARROW) {
+            $stream->rollback($cp);
+
+            return false;
+        }
+
+        self::skipArrowExpr($stream);
+        if ($stream->index() > $beforeIdx) {
+            $stream->rollback($cp);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    private static function canStartShorthandGenericArrow(TokenStream $stream): bool
+    {
+        $prev = TphpSyntax::previousSignificantToken($stream, $stream->index());
+        if ($prev === null) {
+            return true;
+        }
+
+        return $prev->id !== \T_VARIABLE
+            && $prev->id !== \T_LNUMBER
+            && $prev->id !== \T_DNUMBER
+            && $prev->id !== \T_CONSTANT_ENCAPSED_STRING
+            && $prev->id !== \T_STRING
+            && $prev->text !== ')'
+            && $prev->text !== ']'
+            && $prev->text !== '}';
+    }
+
+    private static function tryConsumeAngleHeaderForShorthandArrow(TokenStream $stream): bool
+    {
+        if ($stream->currentText() !== '<') {
+            return false;
+        }
+
+        $stream->advance();
+        $angleDepth = 1;
+        $parenDepth = 0;
+        $braceDepth = 0;
+        $bracketDepth = 0;
+
+        while (! $stream->eof() && $angleDepth > 0) {
+            $tok = $stream->current();
+            if ($tok === null) {
+                return false;
+            }
+
+            if (
+                $tok->text === ';'
+                || $tok->id === \T_DOUBLE_ARROW
+                || $tok->id === \T_BOOLEAN_AND
+                || $tok->id === \T_BOOLEAN_OR
+            ) {
+                return false;
+            }
+
+            if ($tok->id === \T_VARIABLE && $tok->text !== '$this' && $parenDepth === 0) {
+                return false;
+            }
+
+            if ($tok->text === '(') {
+                $parenDepth++;
+                $stream->advance();
+            } elseif ($tok->text === ')') {
+                if ($parenDepth === 0) {
+                    return false;
+                }
+                $parenDepth--;
+                $stream->advance();
+            } elseif (TokenStream::isOpenBrace($tok)) {
+                $braceDepth++;
+                $stream->advance();
+            } elseif (TokenStream::isCloseBrace($tok)) {
+                if ($braceDepth === 0) {
+                    return false;
+                }
+                $braceDepth--;
+                $stream->advance();
+            } elseif ($tok->text === '[') {
+                $bracketDepth++;
+                $stream->advance();
+            } elseif ($tok->text === ']') {
+                if ($bracketDepth === 0) {
+                    return false;
+                }
+                $bracketDepth--;
+                $stream->advance();
+            } elseif ($parenDepth === 0 && $braceDepth === 0 && $bracketDepth === 0 && $tok->text === '<') {
+                $angleDepth++;
+                $stream->advance();
+            } elseif ($parenDepth === 0 && $braceDepth === 0 && $bracketDepth === 0 && $stream->isClosingAngle()) {
+                $stream->consumeClosingAngle();
+                $angleDepth--;
+            } else {
+                $stream->advance();
+            }
+        }
+
+        return $angleDepth === 0 && $parenDepth === 0 && $braceDepth === 0 && $bracketDepth === 0;
     }
 }

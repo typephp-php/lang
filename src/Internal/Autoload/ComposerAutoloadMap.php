@@ -6,6 +6,7 @@ namespace TypePHP\Lang\Internal\Autoload;
 
 use Composer\Autoload\ClassLoader;
 use TypePHP\Internal\Util\Config as TypePHPConfig;
+use TypePHP\Lang\Internal\Util\PathUtil;
 
 /**
  * Resolves `.tphp` class files from Composer's active PSR-4 `ClassLoader` mappings
@@ -296,10 +297,7 @@ final class ComposerAutoloadMap
                     continue;
                 }
 
-                $normEntry = str_replace('\\', '/', trim($entry));
-                $isAbs = str_starts_with($normEntry, '/') || preg_match('#^[a-zA-Z]:/#', $normEntry) === 1;
-                $full = $isAbs ? $normEntry : ($projectRoot . '/' . ltrim($normEntry, '/'));
-                $full = rtrim($full, '/');
+                $full = PathUtil::resolveProjectPath($entry, $projectRoot);
 
                 if (! \in_array($full, $resolved, true)) {
                     $resolved[] = $full;
