@@ -9,11 +9,12 @@ use TypePHP\Internal\Cli\CliFormatter;
 use TypePHP\Lang\Internal\Build\AutoloadGenerator;
 use TypePHP\Lang\Internal\Build\BuildAuditor;
 use TypePHP\Lang\Internal\Build\Builder;
+use TypePHP\Lang\Internal\Build\BuildProgressRenderer;
 use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Util\PathUtil;
 
 /**
- * `tphp build [--out=dir|--side-by-side] [--force] [--emit-autoload|--no-autoload] [--copy-php] [--init-bridge] [--bridge=path] [--no-composer-update] [--strict]`
+ * `tphp build [--out=dir|--side-by-side] [--force] [--emit-autoload|--no-autoload] [--copy-php] [--init-bridge] [--bridge=path] [--no-composer-update] [--strict] [--no-progress]`
  *
  * @internal
  */
@@ -38,6 +39,7 @@ final class BuildCommand
         $strict = false;
         $runHooks = true;
         $incremental = true;
+        $noProgress = false;
         $count = \count($args);
 
         for ($i = 0; $i < $count; $i++) {
@@ -92,6 +94,11 @@ final class BuildCommand
             }
             if ($arg === '--no-incremental') {
                 $incremental = false;
+
+                continue;
+            }
+            if ($arg === '--no-progress') {
+                $noProgress = true;
 
                 continue;
             }
@@ -179,6 +186,10 @@ final class BuildCommand
             }
         }
 
+        $progress = (! $noProgress && TerminalProgress::isSupported($errorStream))
+            ? new BuildProgressRenderer($errorStream, initialDelaySec: 0.12)
+            : null;
+
         try {
             $result = Builder::build(
                 outDirOverride: $outDir,
@@ -188,14 +199,18 @@ final class BuildCommand
                 sideBySide: $sideBySide,
                 runHooks: $runHooks,
                 incremental: $incremental,
+                onProgress: $progress !== null ? $progress->handle(...) : null,
             );
         } catch (Throwable $e) {
+            $progress?->clear();
             $this->writeCliError(
                 $errorStream,
                 $e->getMessage() . ' in ' . $e->getFile() . ' on line ' . $e->getLine(),
             );
 
             return 1;
+        } finally {
+            $progress?->clear();
         }
 
         fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('AOT Build', 'bold') . "\n\n");
