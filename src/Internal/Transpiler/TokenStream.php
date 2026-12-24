@@ -24,7 +24,8 @@ final class TokenStream
     private int $index = 0;
 
     /**
-     * True when the first `>` of a `T_SR` (`>>`) token has been consumed and the second `>` remains.
+     * True when the first half of a split `T_SR` (`>>`) or `T_COALESCE` (`??`) token
+     * has been consumed and the second character remains.
      */
     private bool $srHalf = false;
 
@@ -121,7 +122,7 @@ final class TokenStream
 
         $tok = $this->tokens[$this->index];
         if ($this->srHalf) {
-            return new PhpToken(\ord('>'), '>', $tok->line, $tok->pos + 1);
+            return self::secondHalfToken($tok);
         }
 
         return $tok;
@@ -206,9 +207,7 @@ final class TokenStream
         $seen = 0;
         if ($this->srHalf) {
             if ($offset === 0) {
-                $tok = $this->tokens[$this->index];
-
-                return new PhpToken(\ord('>'), '>', $tok->line, $tok->pos + 1);
+                return self::secondHalfToken($this->tokens[$this->index]);
             }
             $seen = 1;
             $i = $this->index + 1;
@@ -244,7 +243,7 @@ final class TokenStream
             $this->srHalf = false;
             $this->index++;
 
-            return new PhpToken(\ord('>'), '>', $tok->line, $tok->pos + 1);
+            return self::secondHalfToken($tok);
         }
 
         $this->index++;
@@ -261,11 +260,10 @@ final class TokenStream
             return false;
         }
 
-        if ($this->srHalf) {
-            return true;
-        }
-
         $tok = $this->tokens[$this->index];
+        if ($this->srHalf) {
+            return $tok->id === \T_SR;
+        }
 
         return $tok->text === '>' || $tok->id === \T_SR;
     }
@@ -283,6 +281,9 @@ final class TokenStream
         $tok = $this->tokens[$this->index];
 
         if ($this->srHalf) {
+            if ($tok->id !== \T_SR) {
+                return null;
+            }
             $this->srHalf = false;
             $this->index++;
 
@@ -302,6 +303,52 @@ final class TokenStream
         }
 
         return null;
+    }
+
+    /**
+     * Consumes a single `?`, splitting a `T_COALESCE` (`??`) token into two virtual `?` tokens
+     * with exact byte offsets so compact conditional types like `($x is true??string:?int)` parse cleanly.
+     */
+    public function consumeQuestionMark(): ?PhpToken
+    {
+        if ($this->index >= $this->count) {
+            return null;
+        }
+
+        $tok = $this->tokens[$this->index];
+
+        if ($this->srHalf) {
+            if ($tok->id !== \T_COALESCE) {
+                return null;
+            }
+            $this->srHalf = false;
+            $this->index++;
+
+            return new PhpToken(\ord('?'), '?', $tok->line, $tok->pos + 1);
+        }
+
+        if ($tok->id === \T_COALESCE) {
+            $this->srHalf = true;
+
+            return new PhpToken(\ord('?'), '?', $tok->line, $tok->pos);
+        }
+
+        if ($tok->text === '?') {
+            $this->index++;
+
+            return $tok;
+        }
+
+        return null;
+    }
+
+    private static function secondHalfToken(PhpToken $tok): PhpToken
+    {
+        if ($tok->id === \T_COALESCE) {
+            return new PhpToken(\ord('?'), '?', $tok->line, $tok->pos + 1);
+        }
+
+        return new PhpToken(\ord('>'), '>', $tok->line, $tok->pos + 1);
     }
 
     /**
