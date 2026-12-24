@@ -96,7 +96,6 @@ final class ConfigInitCommand
         $realBase = realpath($rawBase);
         $baseDir = rtrim(str_replace('\\', '/', $realBase !== false ? $realBase : $rawBase), '/');
         $targetFile = $baseDir . '/typephp.php';
-        $configStatus = 'created';
 
         if (! is_file($targetFile)) {
             if (@file_put_contents($targetFile, self::getFullTemplate()) === false) {
@@ -118,7 +117,6 @@ final class ConfigInitCommand
             $result = self::appendLangSection($existing);
 
             if ($result['status'] === 'already_exists') {
-                $configStatus = 'already_exists';
                 fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('Configuration Initializer', 'bold') . "\n\n");
                 fwrite($outputStream, '  ' . $c('•', 'cyan') . ' Configuration file ' . $c('"typephp.php"', 'bold') . ' already contains a ' . $c("'lang'", 'bold') . " section.\n");
             } elseif ($result['status'] === 'unsupported') {
@@ -133,7 +131,6 @@ final class ConfigInitCommand
 
                     return 1;
                 }
-                $configStatus = 'updated';
                 fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('Configuration Initializer', 'bold') . "\n\n");
                 fwrite($outputStream, '  ' . $c('✓', 'green') . ' Appended ' . $c("'lang'", 'bold') . ' configuration section to existing ' . $c('"typephp.php"', 'bold') . ".\n");
             }
@@ -141,16 +138,25 @@ final class ConfigInitCommand
 
         $shouldSetupBridge = ! $noBridge && (
             $forceBridge
-            || ($configStatus !== 'already_exists' && is_file($baseDir . '/composer.json'))
+            || is_file($baseDir . '/composer.json')
         );
 
+        $exitCode = 0;
         if ($shouldSetupBridge) {
-            $this->setupAutoloadBridge($baseDir, $targetFile, $bridgeOverride, $forceBridge, $updateComposer, $outputStream);
+            $exitCode = $this->setupAutoloadBridge(
+                $baseDir,
+                $targetFile,
+                $bridgeOverride,
+                $forceBridge,
+                $updateComposer,
+                $outputStream,
+                $errorStream,
+            );
         }
 
         fwrite($outputStream, "\n");
 
-        return 0;
+        return $exitCode;
     }
 
     /**
@@ -326,6 +332,7 @@ final class ConfigInitCommand
 
     /**
      * @param resource $outputStream
+     * @param resource $errorStream
      */
     private function setupAutoloadBridge(
         string $baseDir,
@@ -334,10 +341,12 @@ final class ConfigInitCommand
         bool $forceBridge,
         bool $updateComposer,
         $outputStream,
-    ): void {
+        $errorStream,
+    ): int {
         $c = [CliFormatter::class, 'color'];
 
         $outDirRaw = 'dist';
+        $emitAutoload = true;
         /** @var list<string> $langFiles */
         $langFiles = [];
 
@@ -349,6 +358,9 @@ final class ConfigInitCommand
                     $rawOut = $langSection['out_dir'];
                     $outDirRaw = (\is_string($rawOut) && trim($rawOut) !== '') ? trim($rawOut) : null;
                 }
+                if (\array_key_exists('emit_autoload', $langSection) && \is_bool($langSection['emit_autoload'])) {
+                    $emitAutoload = $langSection['emit_autoload'];
+                }
                 if (isset($langSection['files']) && \is_array($langSection['files'])) {
                     foreach ($langSection['files'] as $item) {
                         if (\is_string($item) && trim($item) !== '') {
@@ -359,8 +371,13 @@ final class ConfigInitCommand
             }
         }
 
-        if (! $forceBridge && $outDirRaw === null && $langFiles === []) {
-            return;
+        if (! $forceBridge) {
+            if ($outDirRaw === null && $langFiles === []) {
+                return 0;
+            }
+            if ($outDirRaw !== null && ! $emitAutoload && $langFiles === []) {
+                return 0;
+            }
         }
 
         $resolvedOutDir = null;
@@ -370,10 +387,11 @@ final class ConfigInitCommand
         }
 
         if (! $forceBridge && $resolvedOutDir !== null && BuildAuditor::hasPsr4ForOutDir($baseDir, $resolvedOutDir)) {
-            return;
+            return 0;
         }
 
         $bridgePath = PathUtil::resolveBridgePath($bridgeOverride, $baseDir, AutoloadGenerator::defaultBridgePath($baseDir));
+        $bridgeRel = AutoloadGenerator::relativePath($baseDir, $bridgePath) ?? $bridgePath;
         $bridgeResult = AutoloadGenerator::writeBridge($bridgePath, $baseDir, $resolvedOutDir, $langFiles);
         $bridgeStatus = $bridgeResult['created']
             ? 'created'
@@ -381,7 +399,7 @@ final class ConfigInitCommand
 
         fwrite(
             $outputStream,
-            '  ' . $c('✓', 'green') . ' Bridge ' . $c('"' . (AutoloadGenerator::relativePath($baseDir, $bridgeResult['path']) ?? $bridgeResult['path']) . '"', 'bold') . " ({$bridgeStatus}).\n",
+            '  ' . $c('✓', 'green') . ' Bridge ' . $c('"' . $bridgeRel . '"', 'bold') . " ({$bridgeStatus}).\n",
         );
 
         if ($updateComposer) {
@@ -391,8 +409,32 @@ final class ConfigInitCommand
                     $outputStream,
                     '  ' . $c('✓', 'green') . ' Registered ' . $c('"' . $reg['entry'] . '"', 'bold') . ' in composer.json "autoload.files" (run `composer dump-autoload` to activate).' . "\n",
                 );
+            } elseif ($reg['status'] === 'already_registered') {
+                fwrite(
+                    $outputStream,
+                    '  ' . $c('•', 'cyan') . ' ' . $c('"' . $reg['entry'] . '"', 'bold') . ' is already registered in composer.json "autoload.files".' . "\n",
+                );
+            } elseif ($reg['status'] === 'invalid_json' || $reg['status'] === 'write_failed') {
+                if ($bridgeResult['created']) {
+                    @unlink($bridgeResult['path']);
+                }
+                $this->writeError(
+                    $errorStream,
+                    $reg['status'] === 'invalid_json'
+                        ? 'Could not parse composer.json to register the bridge.'
+                        : 'Could not update composer.json to register the bridge.',
+                );
+
+                return 1;
             }
+        } elseif (! BuildAuditor::isBridgeRegisteredInComposer($baseDir, $bridgeResult['path'])) {
+            fwrite(
+                $outputStream,
+                '  ' . $c('!', 'yellow') . ' Register "' . $bridgeRel . '" in composer.json under "autoload.files" and run `composer dump-autoload`.' . "\n",
+            );
         }
+
+        return 0;
     }
 
     /**

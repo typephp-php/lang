@@ -92,7 +92,7 @@ final class BridgeRemoveCommand
         $bridgeRel = AutoloadGenerator::relativePath($canonicalRoot, $bridgePath) ?? $bridgePath;
 
         if (! $keepFile && file_exists($bridgePath)) {
-            if (is_link($bridgePath) || ! is_file($bridgePath) || ! self::isManagedBridgeFile($bridgePath)) {
+            if (is_link($bridgePath) || ! is_file($bridgePath) || ! AutoloadGenerator::isManagedBridgeFile($bridgePath)) {
                 $this->writeError(
                     $errorStream,
                     "Refusing to remove '{$bridgeRel}': file does not look like a generated TypePHP bridge (pass --keep-file to only unregister it from composer.json).",
@@ -162,15 +162,6 @@ final class BridgeRemoveCommand
         fwrite($outputStream, "\n");
 
         return 0;
-    }
-
-    private static function isManagedBridgeFile(string $path): bool
-    {
-        $contents = @file_get_contents($path);
-
-        return \is_string($contents)
-            && str_contains($contents, 'TphpAutoloader::isRegistered')
-            && str_contains($contents, 'Bridge autoloader for TypePHP');
     }
 
     /**

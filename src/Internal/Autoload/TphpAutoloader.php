@@ -16,6 +16,13 @@ final class TphpAutoloader
 {
     private static bool $registered = false;
 
+    private static bool $loadingStale = false;
+
+    /**
+     * @var (Closure(string): void)|null
+     */
+    private static ?Closure $staleClassMapCallback = null;
+
     /**
      * @var (Closure(string): void)|null
      */
@@ -26,6 +33,13 @@ final class TphpAutoloader
         if (self::$registered) {
             return;
         }
+
+        class_exists(ComposerAutoloadMap::class);
+
+        self::$staleClassMapCallback = static function (string $fqcn): void {
+            self::loadStaleClassMapClass($fqcn);
+        };
+        spl_autoload_register(self::$staleClassMapCallback, prepend: true);
 
         self::$autoloadCallback = static function (string $fqcn): void {
             self::loadClass($fqcn);
@@ -40,6 +54,10 @@ final class TphpAutoloader
             return;
         }
 
+        if (self::$staleClassMapCallback !== null) {
+            spl_autoload_unregister(self::$staleClassMapCallback);
+            self::$staleClassMapCallback = null;
+        }
         if (self::$autoloadCallback !== null) {
             spl_autoload_unregister(self::$autoloadCallback);
             self::$autoloadCallback = null;
@@ -60,6 +78,25 @@ final class TphpAutoloader
     public static function loadClass(string $fqcn): void
     {
         $file = self::findFile($fqcn);
+        if ($file !== null && is_file($file)) {
+            require_once $file;
+        }
+    }
+
+    private static function loadStaleClassMapClass(string $fqcn): void
+    {
+        if (self::$loadingStale) {
+            return;
+        }
+
+        self::$loadingStale = true;
+
+        try {
+            $file = ComposerAutoloadMap::findStaleClassMapTphpFile($fqcn);
+        } finally {
+            self::$loadingStale = false;
+        }
+
         if ($file !== null && is_file($file)) {
             require_once $file;
         }

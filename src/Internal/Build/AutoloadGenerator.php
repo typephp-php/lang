@@ -26,6 +26,15 @@ final class AutoloadGenerator
         return rtrim(str_replace('\\', '/', $projectRoot), '/') . '/' . self::DEFAULT_BRIDGE_FILENAME;
     }
 
+    public static function isManagedBridgeFile(string $path): bool
+    {
+        $contents = @file_get_contents($path);
+
+        return \is_string($contents)
+            && str_contains($contents, 'TphpAutoloader::isRegistered')
+            && str_contains($contents, 'Bridge autoloader for TypePHP');
+    }
+
     /**
      * Generates `<out_dir>/autoload.php` idempotently (byte-comparing before writing)
      * with an exact-cased static classmap across `$emittedFiles` (taking precedence)
