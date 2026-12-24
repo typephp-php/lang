@@ -210,6 +210,35 @@ final class TypeParser
 
             $prefix = '';
             $tok = $stream->current();
+            if ($tok !== null && ($tok->text === '+' || $tok->text === '-')) {
+                $nextSig = $stream->peekSignificant(1);
+                if (
+                    $nextSig !== null
+                    && TokenStream::isNameToken($nextSig)
+                    && ! \in_array(strtolower($nextSig->text), ['true', 'false', 'null'], true)
+                ) {
+                    $varianceKeyword = $tok->text === '+' ? 'covariant' : 'contravariant';
+                    $message = $allowVariance
+                        ? "Invalid variance syntax `{$tok->text}` in `<...>`; use `{$varianceKeyword}`"
+                        : "Invalid variance syntax `{$tok->text}` in `<...>`; variance modifiers are not allowed here";
+                    $err = new TranspileError(
+                        $message,
+                        $stream->sourceFile(),
+                        $tok->line,
+                        'invalid_template_variance',
+                        $tok->pos,
+                        $tok->pos + 1,
+                    );
+                    if (! $deferUnknownError) {
+                        throw $err;
+                    }
+                    $deferredError ??= $err;
+                    $stream->advance();
+                    $stream->skipTrivia();
+                    $tok = $stream->current();
+                }
+            }
+
             if ($allowVariance && $tok !== null && \in_array(strtolower($tok->text), ['covariant', 'contravariant'], true)) {
                 $nextSig = $stream->peekSignificant(1);
                 if ($nextSig !== null && $nextSig->text !== ',' && ! $stream->isClosingAngle()) {
@@ -1615,6 +1644,77 @@ final class TypeParser
                 'endOffset' => $closeTok->pos + 1,
                 'endLine' => $closeTok->line,
             ];
+        }
+
+        $rawNext = $stream->rawPeek();
+        if ($rawNext !== null && $rawNext->id === \T_CLOSE_TAG) {
+            $afterClose = $stream->rawPeek(1);
+            $followedByCallParen = $afterClose !== null
+                && $afterClose->id === \T_INLINE_HTML
+                && str_starts_with(ltrim($afterClose->text, " \t"), '(');
+
+            if (! $deferUnknownError || $followedByCallParen) {
+                throw new TranspileError(
+                    "Use `?{$base['phpDoc']}` instead of postfix `{$base['phpDoc']}?` for nullable types (`?>` closes the PHP tag)",
+                    $stream->sourceFile(),
+                    $rawNext->line,
+                    'postfix_nullable_type',
+                    $rawNext->pos,
+                    $rawNext->pos + 1,
+                );
+            }
+        }
+
+        if ($rawNext !== null && $rawNext->text === '?') {
+            $afterQ = $stream->peekSignificant(1);
+            $isGenericArgFollow = $afterQ !== null && (
+                $afterQ->text === ','
+                || $afterQ->text === '>'
+                || $afterQ->id === \T_SR
+            );
+            $isDefinitiveFollow = $isGenericArgFollow || (
+                $afterQ !== null && (
+                    ($afterQ->id === \T_VARIABLE && $afterQ->text !== '$this')
+                    || $afterQ->text === '&'
+                    || $afterQ->text === '|'
+                    || $afterQ->id === \T_ELLIPSIS
+                    || $afterQ->text === ')'
+                    || $afterQ->text === '}'
+                    || $afterQ->text === '{'
+                    || $afterQ->text === ';'
+                    || $afterQ->text === '='
+                )
+            );
+
+            if (! $deferUnknownError && $isDefinitiveFollow) {
+                throw new TranspileError(
+                    "Use `?{$base['phpDoc']}` instead of postfix `{$base['phpDoc']}?` for nullable types",
+                    $stream->sourceFile(),
+                    $rawNext->line,
+                    'postfix_nullable_type',
+                    $rawNext->pos,
+                    $rawNext->pos + 1,
+                );
+            }
+
+            if ($deferUnknownError && $isGenericArgFollow) {
+                $deferredError ??= new TranspileError(
+                    "Use `?{$base['phpDoc']}` instead of postfix `{$base['phpDoc']}?` for nullable types",
+                    $stream->sourceFile(),
+                    $rawNext->line,
+                    'postfix_nullable_type',
+                    $rawNext->pos,
+                    $rawNext->pos + 1,
+                );
+                $stream->advance();
+                $base = [
+                    'phpDoc' => $base['phpDoc'] . '?',
+                    'native' => $base['native'],
+                    'isRich' => true,
+                    'endOffset' => $rawNext->pos + 1,
+                    'endLine' => $rawNext->line,
+                ];
+            }
         }
 
         return $base;

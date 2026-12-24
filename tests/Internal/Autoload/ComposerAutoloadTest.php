@@ -265,4 +265,27 @@ PHP;
             removeTempDirRecursive($tmpDir);
         }
     });
+
+    test('resolves absolute and relative classmap paths in composer.json via PathUtil without regexes', function () {
+        $projectDir = createTempAutoloadDir();
+        $externalDir = createTempAutoloadDir();
+
+        try {
+            $extFile = $externalDir . '/AbsClass.tphp';
+            file_put_contents($extFile, "<?php\nnamespace AbsNs;\nclass AbsClass {}\n");
+
+            file_put_contents($projectDir . '/composer.json', (string) json_encode([
+                'autoload' => [
+                    'classmap' => [$externalDir . '/'],
+                ],
+            ]));
+
+            ComposerAutoloadMap::setProjectRoot($projectDir);
+
+            expect(TphpAutoloader::findFile('AbsNs\\AbsClass'))->toBe($extFile);
+        } finally {
+            removeTempDirRecursive($projectDir);
+            removeTempDirRecursive($externalDir);
+        }
+    });
 });
