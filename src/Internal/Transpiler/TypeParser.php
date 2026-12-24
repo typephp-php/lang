@@ -1617,6 +1617,68 @@ final class TypeParser
             ];
         }
 
+        $rawNext = $stream->rawPeek();
+        if ($rawNext !== null && $rawNext->id === \T_CLOSE_TAG) {
+            $afterClose = $stream->rawPeek(1);
+            $followedByCallParen = $afterClose !== null
+                && $afterClose->id === \T_INLINE_HTML
+                && str_starts_with(ltrim($afterClose->text, " \t"), '(');
+
+            if (! $deferUnknownError || $followedByCallParen) {
+                throw new TranspileError(
+                    "Use `?{$base['phpDoc']}` instead of postfix `{$base['phpDoc']}?` for nullable types (`?>` closes the PHP tag)",
+                    $stream->sourceFile(),
+                    $rawNext->line,
+                );
+            }
+        }
+
+        if ($rawNext !== null && $rawNext->text === '?') {
+            $afterQ = $stream->peekSignificant(1);
+            $isGenericArgFollow = $afterQ !== null && (
+                $afterQ->text === ','
+                || $afterQ->text === '>'
+                || $afterQ->id === \T_SR
+            );
+            $isDefinitiveFollow = $isGenericArgFollow || (
+                $afterQ !== null && (
+                    ($afterQ->id === \T_VARIABLE && $afterQ->text !== '$this')
+                    || $afterQ->text === '&'
+                    || $afterQ->text === '|'
+                    || $afterQ->id === \T_ELLIPSIS
+                    || $afterQ->text === ')'
+                    || $afterQ->text === '}'
+                    || $afterQ->text === '{'
+                    || $afterQ->text === ';'
+                    || $afterQ->text === '='
+                )
+            );
+
+            if (! $deferUnknownError && $isDefinitiveFollow) {
+                throw new TranspileError(
+                    "Use `?{$base['phpDoc']}` instead of postfix `{$base['phpDoc']}?` for nullable types",
+                    $stream->sourceFile(),
+                    $rawNext->line,
+                );
+            }
+
+            if ($deferUnknownError && $isGenericArgFollow) {
+                $deferredError ??= new TranspileError(
+                    "Use `?{$base['phpDoc']}` instead of postfix `{$base['phpDoc']}?` for nullable types",
+                    $stream->sourceFile(),
+                    $rawNext->line,
+                );
+                $stream->advance();
+                $base = [
+                    'phpDoc' => $base['phpDoc'] . '?',
+                    'native' => $base['native'],
+                    'isRich' => true,
+                    'endOffset' => $rawNext->pos + 1,
+                    'endLine' => $rawNext->line,
+                ];
+            }
+        }
+
         return $base;
     }
 
