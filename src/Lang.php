@@ -148,9 +148,8 @@ final class Lang
 
     private static function registerRuntimeHooks(): void
     {
-        TphpAutoloader::register();
-
         TypePHP::registerInternalPath(__DIR__);
+        TphpAutoloader::register();
         TypePHP::registerPreprocessor('tphp', Transpiler::transpile(...), Transpiler::CACHE_VERSION);
 
         if (! self::$locatorRegistered) {

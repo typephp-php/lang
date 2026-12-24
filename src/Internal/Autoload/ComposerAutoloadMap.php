@@ -157,6 +157,43 @@ final class ComposerAutoloadMap
     }
 
     /**
+     * Resolves a `.tphp` file when Composer's optimized classmap holds a stale entry
+     * pointing to a `.php` file that was renamed to `.tphp` (before `composer dump-autoload`).
+     */
+    public static function findStaleClassMapTphpFile(string $fqcn): ?string
+    {
+        $fqcn = ltrim($fqcn, '\\');
+        if ($fqcn === '') {
+            return null;
+        }
+
+        foreach (self::getComposerLoaders() as $loader) {
+            $classMap = $loader->getClassMap();
+            if (! isset($classMap[$fqcn])) {
+                continue;
+            }
+
+            $mapped = $classMap[$fqcn];
+            if (is_file($mapped)) {
+                return null;
+            }
+
+            if (str_ends_with(strtolower($mapped), '.php')) {
+                $tphpSibling = substr($mapped, 0, -4) . '.tphp';
+                if (is_file($tphpSibling)) {
+                    $real = realpath($tphpSibling);
+
+                    return str_replace('\\', '/', $real !== false ? $real : $tphpSibling);
+                }
+            }
+
+            return self::findFile($fqcn);
+        }
+
+        return null;
+    }
+
+    /**
      * @return array<string, list<string>>
      */
     private static function collectPsr4Prefixes(): array
