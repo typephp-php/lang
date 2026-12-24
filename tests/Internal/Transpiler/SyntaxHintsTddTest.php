@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 use TypePHP\Internal\Io\StreamWrapper;
 use TypePHP\Lang\Exception\TranspileError;
+use TypePHP\Lang\Internal\Lsp\DiagnosticFilter;
+use TypePHP\Lang\Internal\Lsp\ProxyServer;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
+use TypePHP\Lang\Internal\Lsp\UriMapper;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\Lang\Lang;
 
@@ -160,5 +164,119 @@ TPHP;
 
         $normalPhp = "<?php\nfunction export(): int { return 1; }\nexport();\n";
         expect(Transpiler::transpile($normalPhp, 'src/NormalExport.tphp'))->toContain('export();');
+    });
+
+    test('5. emits pinpoint UTF-16 token ranges and specific error codes in LSP diagnostics and ProxyServer', function () {
+        $cases = [
+            [
+                "<?php\n\nexport type UserId = positive-int;\n",
+                'export_type_not_supported',
+                ['start' => ['line' => 2, 'character' => 0], 'end' => ['line' => 2, 'character' => 6]],
+            ],
+            [
+                "<?php\n\nclass Box<T extends Animal> {}\n",
+                'invalid_template_bound',
+                ['start' => ['line' => 2, 'character' => 12], 'end' => ['line' => 2, 'character' => 19]],
+            ],
+            [
+                "<?php\n\n/* café 🚀 */ class Box<T extends Animal> {}\n",
+                'invalid_template_bound',
+                ['start' => ['line' => 2, 'character' => 26], 'end' => ['line' => 2, 'character' => 33]],
+            ],
+            [
+                "<?php\n\nclass Consumer<in T> {}\n",
+                'invalid_template_variance',
+                ['start' => ['line' => 2, 'character' => 15], 'end' => ['line' => 2, 'character' => 17]],
+            ],
+            [
+                "<?php\n\ntype Alias<covariant T> = list<T>;\n",
+                'invalid_template_variance',
+                ['start' => ['line' => 2, 'character' => 11], 'end' => ['line' => 2, 'character' => 20]],
+            ],
+            [
+                "<?php\n\nfunction bad(string? \$x): void {}\n",
+                'postfix_nullable_type',
+                ['start' => ['line' => 2, 'character' => 19], 'end' => ['line' => 2, 'character' => 20]],
+            ],
+            [
+                "<?php\n\nfunction badBox(Box<User?> \$b): void {}\n",
+                'postfix_nullable_type',
+                ['start' => ['line' => 2, 'character' => 24], 'end' => ['line' => 2, 'character' => 25]],
+            ],
+        ];
+
+        foreach ($cases as [$source, $expectedCode, $expectedRange]) {
+            $res = Lang::transpileWithMap($source, 'src/HintLsp.tphp', tolerant: true, lspMode: true);
+            $merged = DiagnosticFilter::merge(
+                $res->diagnostics,
+                $source,
+                $res->sourceMap,
+                [[
+                    'range' => ['start' => ['line' => 2, 'character' => 0], 'end' => ['line' => 2, 'character' => 5]],
+                    'severity' => 1,
+                    'code' => 'syntax_error',
+                    'message' => 'Cascading PHP syntax error should be suppressed',
+                ]],
+            );
+
+            expect($merged)->toHaveCount(1)
+                ->and($merged[0]['severity'])->toBe(1)
+                ->and($merged[0]['source'])->toBe('tphp')
+                ->and($merged[0]['code'])->toBe($expectedCode)
+                ->and($merged[0]['range'])->toBe($expectedRange)
+            ;
+        }
+
+        $tmpDir = sys_get_temp_dir() . '/tphp-hint-lsp-' . bin2hex(random_bytes(4));
+        $shadowDir = sys_get_temp_dir() . '/tphp-hint-lsp-shadow-' . bin2hex(random_bytes(4));
+        mkdir($tmpDir . '/src', 0777, true);
+        $realDir = str_replace('\\', '/', (string) realpath($tmpDir));
+
+        try {
+            $file = $realDir . '/src/Box.tphp';
+            $src = "<?php\n\nclass Box<T extends Animal> {}\n";
+            file_put_contents($file, $src);
+
+            /** @var list<array<string, mixed>> $clientInbox */
+            $clientInbox = [];
+            $proxy = new ProxyServer(
+                sendToClient: static function (array $msg) use (&$clientInbox): void {
+                    $clientInbox[] = $msg;
+                },
+                sendToUpstream: static function (array $msg): void {
+                },
+                workspace: new ShadowWorkspace($realDir, $shadowDir),
+            );
+
+            $uri = UriMapper::pathToUri($file);
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => ['rootUri' => UriMapper::pathToUri($realDir)],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => [
+                    'textDocument' => ['uri' => $uri, 'languageId' => 'tphp', 'version' => 1, 'text' => $src],
+                ],
+            ]);
+
+            $published = end($clientInbox);
+            expect($published['method'])->toBe('textDocument/publishDiagnostics')
+                ->and($published['params']['diagnostics'])->toHaveCount(1)
+                ->and($published['params']['diagnostics'][0]['code'])->toBe('invalid_template_bound')
+                ->and($published['params']['diagnostics'][0]['range'])->toBe([
+                    'start' => ['line' => 2, 'character' => 12],
+                    'end' => ['line' => 2, 'character' => 19],
+                ])
+            ;
+        } finally {
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($realDir);
+        }
     });
 });

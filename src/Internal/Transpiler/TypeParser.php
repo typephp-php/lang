@@ -1629,6 +1629,9 @@ final class TypeParser
                     "Use `?{$base['phpDoc']}` instead of postfix `{$base['phpDoc']}?` for nullable types (`?>` closes the PHP tag)",
                     $stream->sourceFile(),
                     $rawNext->line,
+                    'postfix_nullable_type',
+                    $rawNext->pos,
+                    $rawNext->pos + 1,
                 );
             }
         }
@@ -1659,6 +1662,9 @@ final class TypeParser
                     "Use `?{$base['phpDoc']}` instead of postfix `{$base['phpDoc']}?` for nullable types",
                     $stream->sourceFile(),
                     $rawNext->line,
+                    'postfix_nullable_type',
+                    $rawNext->pos,
+                    $rawNext->pos + 1,
                 );
             }
 
@@ -1667,6 +1673,9 @@ final class TypeParser
                     "Use `?{$base['phpDoc']}` instead of postfix `{$base['phpDoc']}?` for nullable types",
                     $stream->sourceFile(),
                     $rawNext->line,
+                    'postfix_nullable_type',
+                    $rawNext->pos,
+                    $rawNext->pos + 1,
                 );
                 $stream->advance();
                 $base = [

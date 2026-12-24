@@ -576,6 +576,9 @@ final class Transpiler
                                 "Remove `export` before `type {$third->text}`; `.tphp` type aliases are automatically importable via `import type`",
                                 $stream->sourceFile(),
                                 $tok->line,
+                                'export_type_not_supported',
+                                $tok->pos,
+                                $tok->pos + \strlen($tok->text),
                             );
                         }
                     }
@@ -2223,6 +2226,9 @@ final class Transpiler
                     'Invalid variance keyword `out` in `<...>`; use `covariant` (`out` is reserved for @param-out)',
                     $stream->sourceFile(),
                     $tok->line,
+                    'invalid_template_variance',
+                    $tok->pos,
+                    $tok->pos + \strlen($tok->text),
                 );
             }
 
@@ -2238,6 +2244,9 @@ final class Transpiler
                         'Invalid variance keyword `in` in `<...>`; use `contravariant`',
                         $stream->sourceFile(),
                         $tok->line,
+                        'invalid_template_variance',
+                        $tok->pos,
+                        $tok->pos + \strlen($tok->text),
                     );
                 }
             }
@@ -2248,6 +2257,9 @@ final class Transpiler
                         "Declaration-site variance `{$lowerTok}` is not allowed on function/method templates",
                         $stream->sourceFile(),
                         $tok->line,
+                        'invalid_template_variance',
+                        $tok->pos,
+                        $tok->pos + \strlen($tok->text),
                     );
                 }
                 $tagName = $lowerTok === 'covariant' ? '@template-covariant' : '@template-contravariant';
@@ -2291,27 +2303,37 @@ final class Transpiler
             $stream->advance();
             $stream->skipTrivia();
 
-            if ($stream->currentText() === ':') {
+            $boundOpTok = $stream->current();
+            if ($boundOpTok !== null && $boundOpTok->text === ':') {
                 throw new TranspileError(
                     "Use `{$tName} of Bound` instead of `{$tName}: Bound` for template upper bounds",
                     $stream->sourceFile(),
-                    $stream->currentLine(),
+                    $boundOpTok->line,
+                    'invalid_template_bound',
+                    $boundOpTok->pos,
+                    $boundOpTok->pos + \strlen($boundOpTok->text),
                 );
             }
 
-            if ($stream->currentId() === \T_EXTENDS) {
+            if ($boundOpTok !== null && $boundOpTok->id === \T_EXTENDS) {
                 throw new TranspileError(
                     "Use `{$tName} of Bound` instead of `{$tName} extends Bound` for template upper bounds",
                     $stream->sourceFile(),
-                    $stream->currentLine(),
+                    $boundOpTok->line,
+                    'invalid_template_bound',
+                    $boundOpTok->pos,
+                    $boundOpTok->pos + \strlen($boundOpTok->text),
                 );
             }
 
-            if ($stream->currentId() === \T_AS) {
+            if ($boundOpTok !== null && $boundOpTok->id === \T_AS) {
                 throw new TranspileError(
                     "Use `{$tName} of Bound` instead of `{$tName} as Bound` for template upper bounds",
                     $stream->sourceFile(),
-                    $stream->currentLine(),
+                    $boundOpTok->line,
+                    'invalid_template_bound',
+                    $boundOpTok->pos,
+                    $boundOpTok->pos + \strlen($boundOpTok->text),
                 );
             }
 
@@ -5667,6 +5689,9 @@ final class Transpiler
                         'Invalid variance keyword `out` in `<...>`; declaration-site variance is not allowed on generic `type` aliases',
                         $stream->sourceFile(),
                         $tok->line,
+                        'invalid_template_variance',
+                        $tok->pos,
+                        $tok->pos + \strlen($tok->text),
                     );
                 }
                 if ($lowerAliasTpl === 'in') {
@@ -5681,8 +5706,21 @@ final class Transpiler
                             'Invalid variance keyword `in` in `<...>`; declaration-site variance is not allowed on generic `type` aliases',
                             $stream->sourceFile(),
                             $tok->line,
+                            'invalid_template_variance',
+                            $tok->pos,
+                            $tok->pos + \strlen($tok->text),
                         );
                     }
+                }
+                if ($lowerAliasTpl === 'covariant' || $lowerAliasTpl === 'contravariant') {
+                    throw new TranspileError(
+                        "Declaration-site variance `{$lowerAliasTpl}` is not allowed on generic `type` aliases",
+                        $stream->sourceFile(),
+                        $tok->line,
+                        'invalid_template_variance',
+                        $tok->pos,
+                        $tok->pos + \strlen($tok->text),
+                    );
                 }
             }
 
@@ -5716,27 +5754,37 @@ final class Transpiler
             $stream->advance();
             $stream->skipTrivia();
 
-            if ($stream->currentText() === ':') {
+            $boundOpTok = $stream->current();
+            if ($boundOpTok !== null && $boundOpTok->text === ':') {
                 throw new TranspileError(
                     "Use `{$tName} of Bound` instead of `{$tName}: Bound` for template upper bounds",
                     $stream->sourceFile(),
-                    $stream->currentLine(),
+                    $boundOpTok->line,
+                    'invalid_template_bound',
+                    $boundOpTok->pos,
+                    $boundOpTok->pos + \strlen($boundOpTok->text),
                 );
             }
 
-            if ($stream->currentId() === \T_EXTENDS) {
+            if ($boundOpTok !== null && $boundOpTok->id === \T_EXTENDS) {
                 throw new TranspileError(
                     "Use `{$tName} of Bound` instead of `{$tName} extends Bound` for template upper bounds",
                     $stream->sourceFile(),
-                    $stream->currentLine(),
+                    $boundOpTok->line,
+                    'invalid_template_bound',
+                    $boundOpTok->pos,
+                    $boundOpTok->pos + \strlen($boundOpTok->text),
                 );
             }
 
-            if ($stream->currentId() === \T_AS) {
+            if ($boundOpTok !== null && $boundOpTok->id === \T_AS) {
                 throw new TranspileError(
                     "Use `{$tName} of Bound` instead of `{$tName} as Bound` for template upper bounds",
                     $stream->sourceFile(),
-                    $stream->currentLine(),
+                    $boundOpTok->line,
+                    'invalid_template_bound',
+                    $boundOpTok->pos,
+                    $boundOpTok->pos + \strlen($boundOpTok->text),
                 );
             }
 
