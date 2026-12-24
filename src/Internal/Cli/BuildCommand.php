@@ -27,6 +27,7 @@ final class BuildCommand
      */
     public function execute(array $args, $outputStream = \STDOUT, $errorStream = \STDERR): int
     {
+        $startedAt = hrtime(true);
         $c = [CliFormatter::class, 'color'];
         $outDir = null;
         $sideBySide = false;
@@ -213,8 +214,9 @@ final class BuildCommand
             $progress?->clear();
         }
 
-        fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('AOT Build', 'bold') . "\n\n");
-        fwrite($outputStream, '  ' . $c('✓ Build complete', 'green') . "\n");
+        $durationLabel = DurationFormatter::format(DurationFormatter::elapsedMs($startedAt));
+        fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('AOT Build', 'bold') . '  ' . $c($durationLabel, 'dim') . "\n\n");
+        fwrite($outputStream, '  ' . $c('✓ Build complete', 'green') . '  ' . $c("({$durationLabel})", 'dim') . "\n");
         fwrite($outputStream, '    ' . $c('•', 'cyan') . ' Scanned:  ' . $c((string) $result['total'], 'bold') . " file(s)\n");
         fwrite($outputStream, '    ' . $c('•', 'cyan') . ' Compiled: ' . $c((string) $result['compiled'], 'bold') . " file(s)\n");
         fwrite($outputStream, '    ' . $c('•', 'cyan') . ' Skipped:  ' . $c((string) $result['skipped'], 'bold') . " file(s)\n");

@@ -14,6 +14,7 @@ use SplFileInfo;
 use TypePHP\Internal\Util\PathMatcher;
 use TypePHP\Lang\Build\AfterBuildHook;
 use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
+use TypePHP\Lang\Internal\Cli\DurationFormatter;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
@@ -64,7 +65,8 @@ final class Builder
      *     copied_files: list<string>,
      *     overwritten_unmarked: list<string>,
      *     diagnostics: list<BuildDiagnostic>,
-     *     out_dir: ?string
+     *     out_dir: ?string,
+     *     duration_ms: int
      * }
      */
     public static function build(
@@ -78,6 +80,7 @@ final class Builder
         bool $incremental = true,
         ?callable $onProgress = null,
     ): array {
+        $startedAt = hrtime(true);
         $projectRoot = Config::getProjectRoot();
         $effectiveOutDir = $sideBySide ? null : ($outDirOverride ?? Config::getOutDir());
         $resolvedOutDir = self::resolveOutDir($effectiveOutDir, $projectRoot);
@@ -628,6 +631,7 @@ final class Builder
             'overwritten_unmarked' => $overwrittenUnmarked,
             'diagnostics' => $diagnostics,
             'out_dir' => $resolvedOutDir,
+            'duration_ms' => DurationFormatter::elapsedMs($startedAt),
         ];
     }
 

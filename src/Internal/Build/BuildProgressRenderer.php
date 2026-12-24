@@ -77,6 +77,11 @@ final class BuildProgressRenderer
         $spinner = self::SPINNER_FRAMES[$this->frameIndex % \count(self::SPINNER_FRAMES)];
         $this->frameIndex++;
 
+        $elapsed = $event['elapsed'] ?? ($now - $this->startedAt);
+        $elapsedSuffix = $elapsed >= 0.1
+            ? ('  ' . CliFormatter::color(number_format($elapsed, 1) . 's', 'dim'))
+            : '';
+
         $line = match ($phase) {
             'compile' => self::formatBarLine($spinner, 'Building', '  ', $done, $total),
             'copy' => self::formatBarLine($spinner, 'Copying', '   ', $done, $total),
@@ -85,9 +90,8 @@ final class BuildProgressRenderer
             'audit' => '  ' . CliFormatter::color($spinner, 'cyan') . ' ' . CliFormatter::color('Auditing', 'bold')
                 . '  Checking production readiness...',
             'hooks' => '  ' . CliFormatter::color($spinner, 'cyan') . ' ' . CliFormatter::color('Hooks', 'bold')
-                . '     Running after_build hooks...'
-                . (($event['elapsed'] ?? 0.0) > 0.0 ? ('  ' . CliFormatter::color(number_format($event['elapsed'] ?? 0.0, 1) . 's', 'dim')) : ''),
-        };
+                . '     Running after_build hooks...',
+        } . $elapsedSuffix;
 
         @fwrite($this->stream, "\r\033[2K" . $line);
         @fflush($this->stream);
