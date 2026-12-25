@@ -11,6 +11,7 @@ use RecursiveIteratorIterator;
 use SplFileInfo;
 use TypePHP\Internal\Cli\CliFormatter;
 use TypePHP\Lang\Internal\Build\Builder;
+use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Formatter\FmtProgressRenderer;
 use TypePHP\Lang\Internal\Formatter\Formatter;
 
@@ -39,8 +40,8 @@ final class FmtCommand
         $c = [CliFormatter::class, 'color'];
         $checkOnly = false;
         $noProgress = false;
-        $insertSpaces = true;
-        $tabSize = 4;
+        $insertSpacesOverride = null;
+        $tabSizeOverride = null;
         /** @var list<string> $targets */
         $targets = [];
         $count = \count($args);
@@ -56,7 +57,7 @@ final class FmtCommand
                 continue;
             }
             if ($arg === '--tabs') {
-                $insertSpaces = false;
+                $insertSpacesOverride = false;
 
                 continue;
             }
@@ -72,7 +73,7 @@ final class FmtCommand
 
                     return 1;
                 }
-                $tabSize = min(16, (int) $rawSize);
+                $tabSizeOverride = min(16, (int) $rawSize);
 
                 continue;
             }
@@ -83,7 +84,7 @@ final class FmtCommand
 
                     return 1;
                 }
-                $tabSize = min(16, (int) $next);
+                $tabSizeOverride = min(16, (int) $next);
                 $i++;
 
                 continue;
@@ -119,6 +120,10 @@ final class FmtCommand
 
         $phase = $checkOnly ? 'check' : 'format';
         $done = 0;
+        $formatOptions = Config::getFormatOptions()->withIndentOverrides(
+            tabSize: $tabSizeOverride,
+            insertSpaces: $insertSpacesOverride,
+        );
 
         try {
             foreach ($files as $file) {
@@ -135,7 +140,7 @@ final class FmtCommand
                     return 1;
                 }
 
-                $formatted = Formatter::format($source, $file, $tabSize, $insertSpaces);
+                $formatted = Formatter::format($source, $file, options: $formatOptions);
                 if ($formatted === $source) {
                     $unchanged++;
 

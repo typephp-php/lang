@@ -9,10 +9,13 @@ use ReflectionClass;
 use TypePHP\Extension\ExtensionInterface;
 use TypePHP\Internal\Util\Config as TypePHPConfig;
 use TypePHP\Lang\Build\AfterBuildHook;
+use TypePHP\Lang\Internal\Formatter\FormatOptions;
 
 /**
  * Loads and manages the `'lang'` section of `typephp.php`
  * (`paths`, `exclude`, `out_dir`, `emit_autoload`, `copy_php`, `files`, `rewrite_requires`, `hooks.after_build`).
+ *
+ * @phpstan-import-type FmtConfig from FormatOptions
  *
  * @phpstan-type AfterBuildHookEntry callable(list<string>, ?string): void|AfterBuildHook|class-string<AfterBuildHook>
  * @phpstan-type BuildConfig array{
@@ -23,7 +26,8 @@ use TypePHP\Lang\Build\AfterBuildHook;
  *     copy_php: bool,
  *     files: list<string>,
  *     rewrite_requires: bool,
- *     hooks: array{after_build: list<AfterBuildHookEntry>}
+ *     hooks: array{after_build: list<AfterBuildHookEntry>},
+ *     fmt: FmtConfig
  * }
  *
  * @internal
@@ -52,6 +56,8 @@ final class Config
 
     private static ?string $projectRootOverride = null;
 
+    private static ?FormatOptions $cachedFormatOptions = null;
+
     public static function reset(): void
     {
         self::$cached = null;
@@ -59,6 +65,7 @@ final class Config
         self::$manualOverrides = null;
         self::$lastLoadedRootConfig = null;
         self::$projectRootOverride = null;
+        self::$cachedFormatOptions = null;
     }
 
     public static function setProjectRoot(?string $projectRoot): void
@@ -69,6 +76,7 @@ final class Config
         self::$cached = null;
         self::$extensionPaths = [];
         self::$lastLoadedRootConfig = null;
+        self::$cachedFormatOptions = null;
     }
 
     public static function getProjectRoot(): string
@@ -117,6 +125,7 @@ final class Config
 
         $configuredExtensions = \is_array($rootConfig['extensions'] ?? null) ? $rootConfig['extensions'] : [];
         self::$extensionPaths = self::loadExtensionLangPaths($configuredExtensions);
+        self::$cachedFormatOptions = null;
 
         return self::$cached = $resolved;
     }
@@ -130,6 +139,7 @@ final class Config
         self::$manualOverrides = self::$manualOverrides !== null
             ? self::mergeOverrideArrays(self::$manualOverrides, $overrides)
             : $overrides;
+        self::$cachedFormatOptions = null;
         self::$cached = self::normalize($current, $overrides);
     }
 
@@ -143,8 +153,8 @@ final class Config
     {
         $merged = $base;
         foreach ($overrides as $k => $v) {
-            if ($k === 'hooks' && \is_array($v) && isset($base['hooks']) && \is_array($base['hooks'])) {
-                $merged['hooks'] = [...$base['hooks'], ...$v];
+            if (($k === 'hooks' || $k === 'fmt') && \is_array($v) && isset($base[$k]) && \is_array($base[$k])) {
+                $merged[$k] = [...$base[$k], ...$v];
             } else {
                 $merged[$k] = $v;
             }
@@ -203,6 +213,21 @@ final class Config
     public static function getAfterBuildHooks(): array
     {
         return self::get()['hooks']['after_build'];
+    }
+
+    /**
+     * @return FmtConfig
+     */
+    public static function getFmt(): array
+    {
+        return self::get()['fmt'];
+    }
+
+    public static function getFormatOptions(): FormatOptions
+    {
+        self::get();
+
+        return self::$cachedFormatOptions ??= FormatOptions::fromConfigArray(self::get()['fmt']);
     }
 
     /**
@@ -296,6 +321,7 @@ final class Config
             'hooks' => [
                 'after_build' => [],
             ],
+            'fmt' => FormatOptions::defaultConfigArray(),
         ];
     }
 
@@ -386,6 +412,11 @@ final class Config
             }
         }
 
+        $fmt = $base['fmt'];
+        if (isset($overrides['fmt']) && \is_array($overrides['fmt'])) {
+            $fmt = FormatOptions::normalizeConfigArray($fmt, $overrides['fmt']);
+        }
+
         return [
             'paths' => $paths,
             'exclude' => $exclude,
@@ -397,6 +428,7 @@ final class Config
             'hooks' => [
                 'after_build' => $afterBuild,
             ],
+            'fmt' => $fmt,
         ];
     }
 
