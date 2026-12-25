@@ -154,6 +154,10 @@ final class FmtCommand
 
         $phase = $checkOnly ? 'check' : 'format';
         $done = 0;
+        $formatOptions = Config::getFormatOptions()->withIndentOverrides(
+            tabSize: $tabSizeOverride,
+            insertSpaces: $insertSpacesOverride,
+        );
 
         try {
             foreach ($files as $file) {
