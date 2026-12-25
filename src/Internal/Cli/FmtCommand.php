@@ -107,12 +107,25 @@ final class FmtCommand
             $targets[] = $arg;
         }
 
+        $projectRoot = Config::getProjectRoot();
+        $formatOptions = Config::getFormatOptions()->withIndentOverrides(
+            tabSize: $tabSizeOverride,
+            insertSpaces: $insertSpacesOverride,
+        );
+
         $files = $targets === []
             ? Builder::findSourceFiles(includeExtensions: false)
             : $this->resolveTargetFiles($targets, $errorStream);
 
         if ($files === null) {
             return 1;
+        }
+
+        if ($formatOptions->exclude !== []) {
+            $files = array_values(array_filter(
+                $files,
+                static fn (string $file): bool => ! $formatOptions->isPathExcluded($file, $projectRoot),
+            ));
         }
 
         $total = \count($files);
@@ -127,11 +140,6 @@ final class FmtCommand
             ? null
             : ($onProgress ?? ($progress !== null ? $progress->handle(...) : null));
 
-        $formatOptions = Config::getFormatOptions()->withIndentOverrides(
-            tabSize: $tabSizeOverride,
-            insertSpaces: $insertSpacesOverride,
-        );
-
         $useCache = ! $noCache;
         $manifestPath = '';
         $optionsHash = '';
@@ -142,7 +150,7 @@ final class FmtCommand
         $manifestDirty = false;
 
         if ($useCache && $total > 0) {
-            $manifestPath = FmtManifest::resolvePath(Config::getProjectRoot());
+            $manifestPath = FmtManifest::resolvePath($projectRoot);
             $optionsHash = $formatOptions->cacheHash();
             $prevManifest = FmtManifest::load($manifestPath, Transpiler::CACHE_VERSION, $optionsHash);
             $prevSavedAt = $prevManifest !== null ? $prevManifest['saved_at'] : 0;
@@ -154,10 +162,6 @@ final class FmtCommand
 
         $phase = $checkOnly ? 'check' : 'format';
         $done = 0;
-        $formatOptions = Config::getFormatOptions()->withIndentOverrides(
-            tabSize: $tabSizeOverride,
-            insertSpaces: $insertSpacesOverride,
-        );
 
         try {
             foreach ($files as $file) {

@@ -31,9 +31,6 @@
         "bin/tphp"
     ],
     "scripts": {
-        "post-autoload-dump": [
-            "TypePHP\\Lang\\Internal\\Cli\\ShimInstaller::installFromComposer"
-        ],
         "qa": [
             "vendor/bin/pint --parallel",
             "vendor/bin/phpstan analyse",

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Internal\Formatter;
 
+use TypePHP\Internal\Util\PathMatcher;
 use TypePHP\Lang\Internal\Util\PathUtil;
 
 /**
@@ -21,7 +22,8 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  *     sort_imports: false|'alpha'|'length',
  *     new_without_parentheses: bool|'auto',
  *     sort_methods: false|list<MethodSortBucket>,
- *     sort_properties: false|list<PropertySortBucket>
+ *     sort_properties: false|list<PropertySortBucket>,
+ *     exclude: list<string>
  * }
  *
  * @internal
@@ -88,6 +90,7 @@ final class FormatOptions
      * @param bool|'auto' $newWithoutParentheses
      * @param false|list<MethodSortBucket> $sortMethods
      * @param false|list<PropertySortBucket> $sortProperties
+     * @param list<string> $exclude
      */
     public function __construct(
         public readonly int $tabSize = 4,
@@ -100,6 +103,7 @@ final class FormatOptions
         public readonly bool|string $newWithoutParentheses = false,
         public readonly false|array $sortMethods = false,
         public readonly false|array $sortProperties = false,
+        public readonly array $exclude = [],
     ) {
     }
 
@@ -124,6 +128,7 @@ final class FormatOptions
             'new_without_parentheses' => false,
             'sort_methods' => false,
             'sort_properties' => false,
+            'exclude' => [],
         ];
     }
 
@@ -240,6 +245,20 @@ final class FormatOptions
             }
         }
 
+        $exclude = $base['exclude'];
+        if (\array_key_exists('exclude', $overrides) && \is_array($overrides['exclude'])) {
+            /** @var list<string> $exclude */
+            $exclude = [];
+            foreach ($overrides['exclude'] as $item) {
+                if (\is_string($item) && trim($item) !== '') {
+                    $normalized = str_replace('\\', '/', trim($item));
+                    if (! \in_array($normalized, $exclude, true)) {
+                        $exclude[] = $normalized;
+                    }
+                }
+            }
+        }
+
         return [
             'indent_size' => $indentSize,
             'use_tabs' => $useTabs,
@@ -251,6 +270,7 @@ final class FormatOptions
             'new_without_parentheses' => $newWithoutParens,
             'sort_methods' => $sortMethods,
             'sort_properties' => $sortProperties,
+            'exclude' => $exclude,
         ];
     }
 
@@ -270,6 +290,7 @@ final class FormatOptions
             newWithoutParentheses: $config['new_without_parentheses'],
             sortMethods: $config['sort_methods'],
             sortProperties: $config['sort_properties'],
+            exclude: $config['exclude'],
         );
     }
 
@@ -349,6 +370,7 @@ final class FormatOptions
             newWithoutParentheses: $this->newWithoutParentheses,
             sortMethods: $this->sortMethods,
             sortProperties: $this->sortProperties,
+            exclude: $this->exclude,
         );
     }
 
@@ -369,6 +391,7 @@ final class FormatOptions
             newWithoutParentheses: $this->newWithoutParentheses,
             sortMethods: $this->sortMethods,
             sortProperties: $this->sortProperties,
+            exclude: $this->exclude,
         );
     }
 
@@ -389,6 +412,7 @@ final class FormatOptions
             newWithoutParentheses: $this->newWithoutParentheses,
             sortMethods: false,
             sortProperties: false,
+            exclude: $this->exclude,
         );
     }
 
@@ -404,6 +428,21 @@ final class FormatOptions
     public function indentUnit(): string
     {
         return $this->insertSpaces ? str_repeat(' ', max(1, min(16, $this->tabSize))) : "\t";
+    }
+
+    public function isPathExcluded(string $filePath, string $projectRoot): bool
+    {
+        if ($this->exclude === [] || $filePath === '' || $projectRoot === '') {
+            return false;
+        }
+
+        return ! PathMatcher::isPathIncluded(
+            PathUtil::canonicalize($filePath),
+            ['**'],
+            $this->exclude,
+            '',
+            PathUtil::canonicalize($projectRoot),
+        );
     }
 
     public function cacheHash(?int $phpVersionId = null): string

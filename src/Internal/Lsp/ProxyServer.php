@@ -1276,6 +1276,15 @@ final class ProxyServer
         $formatOptions = FormatOptions::forProjectRoot($this->projectRoot(), $tabSize, $insertSpaces);
         $doc = $this->documents[$realUri];
 
+        $projectRoot = $this->projectRoot();
+        if ($projectRoot !== null && $formatOptions->isPathExcluded($doc['realPath'], $projectRoot)) {
+            if ($id !== null) {
+                ($this->sendToClient)(['jsonrpc' => '2.0', 'id' => $id, 'result' => []]);
+            }
+
+            return;
+        }
+
         if ($id !== null) {
             ($this->sendToClient)([
                 'jsonrpc' => '2.0',
@@ -1319,6 +1328,15 @@ final class ProxyServer
         $insertSpaces = \is_bool($opts['insertSpaces'] ?? null) ? $opts['insertSpaces'] : true;
         $formatOptions = FormatOptions::forProjectRoot($this->projectRoot(), $tabSize, $insertSpaces);
         $doc = $this->documents[$realUri];
+
+        $projectRoot = $this->projectRoot();
+        if ($projectRoot !== null && $formatOptions->isPathExcluded($doc['realPath'], $projectRoot)) {
+            if ($id !== null) {
+                ($this->sendToClient)(['jsonrpc' => '2.0', 'id' => $id, 'result' => []]);
+            }
+
+            return;
+        }
 
         if ($id !== null) {
             ($this->sendToClient)([
