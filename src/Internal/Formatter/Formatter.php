@@ -169,6 +169,12 @@ final class Formatter
         if ($opts->sortImports !== false) {
             $working = ImportSorter::sort($working, $opts->sortImports);
         }
+        if ($opts->sortProperties !== false) {
+            $working = ClassPropertySorter::sort($working, $opts->sortProperties);
+        }
+        if ($opts->sortMethods !== false) {
+            $working = ClassMethodSorter::sort($working, $opts->sortMethods);
+        }
         if ($opts->shouldRemoveNewParentheses()) {
             $working = NewParenSimplifier::simplify($working);
         }
@@ -234,7 +240,7 @@ final class Formatter
         bool $insertSpaces = true,
         ?FormatOptions $options = null,
     ): array {
-        $effectiveOptions = $options?->withoutImportSorting();
+        $effectiveOptions = $options?->withoutRangeUnsafeTransforms();
         $formatted = self::format($source, $filePath, $tabSize, $insertSpaces, $effectiveOptions);
         if ($formatted === $source) {
             return [];

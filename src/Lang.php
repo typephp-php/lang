@@ -254,7 +254,9 @@ final class Lang
      *         blank_line_between_enum_cases: bool,
      *         multiline_docblocks: bool,
      *         sort_imports: false|'alpha'|'length',
-     *         new_without_parentheses: bool|'auto'
+     *         new_without_parentheses: bool|'auto',
+     *         sort_methods: false|list<'construct'|'destruct'|'magic'|'static'|'public_static'|'protected_static'|'private_static'|'public'|'protected'|'private'>,
+     *         sort_properties: false|list<'static'|'public_static'|'protected_static'|'private_static'|'public'|'protected'|'private'>
      *     }
      * }
      */
