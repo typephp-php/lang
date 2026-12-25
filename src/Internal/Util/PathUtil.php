@@ -62,4 +62,28 @@ final class PathUtil
 
         return self::resolveProjectPath($override, $projectRoot);
     }
+
+    public static function pathsEqual(string $a, string $b): bool
+    {
+        $normA = str_replace('\\', '/', $a);
+        $normB = str_replace('\\', '/', $b);
+
+        if ($normA !== '/') {
+            $normA = rtrim($normA, '/');
+        }
+        if ($normB !== '/') {
+            $normB = rtrim($normB, '/');
+        }
+
+        if (\DIRECTORY_SEPARATOR === '\\' || self::isWindowsDrivePath($normA) || self::isWindowsDrivePath($normB)) {
+            return strtolower($normA) === strtolower($normB);
+        }
+
+        return $normA === $normB;
+    }
+
+    private static function isWindowsDrivePath(string $normPath): bool
+    {
+        return \strlen($normPath) >= 2 && ctype_alpha($normPath[0]) && $normPath[1] === ':';
+    }
 }
