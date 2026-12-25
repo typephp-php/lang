@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use TypePHP\Internal\Util\Config;
 use TypePHP\Lang\Internal\Lsp\GenericArityChecker;
 use TypePHP\Lang\Lang;
 
@@ -704,6 +705,72 @@ TPHP;
                 ->and($warnings[4]['code'])->toBe('invalid_type_argument_count')
                 ->and($warnings[4]['message'])->toContain('at most 1')
                 ->and($warnings[4]['range']['start']['line'])->toBe($lineOf('$validRes->map<string, int>'))
+            ;
+        } finally {
+            arityTestRemoveDir($tmpDir);
+        }
+    });
+
+    test('uses @template from a stub for a class whose own file has none', function () {
+        $tmpDir = arityTestCreateDir('tphp-arity-stubs');
+
+        try {
+            mkdir($tmpDir . '/src', 0777, true);
+            mkdir($tmpDir . '/stubs', 0777, true);
+
+            file_put_contents($tmpDir . '/composer.json', (string) json_encode([
+                'autoload' => ['psr-4' => ['StubDemo\\' => 'src/']],
+            ]));
+            file_put_contents($tmpDir . '/src/Box.php', <<<'PHP'
+<?php
+
+namespace StubDemo;
+
+class Box {}
+PHP);
+            file_put_contents($tmpDir . '/src/Plain.php', <<<'PHP'
+<?php
+
+namespace StubDemo;
+
+class Plain {}
+PHP);
+            file_put_contents($tmpDir . '/stubs/Box.stubphp', <<<'PHP'
+<?php
+
+namespace StubDemo;
+
+/** @template T */
+class Box {}
+PHP);
+            Config::set(['stubs' => [$tmpDir . '/stubs/Box.stubphp']]);
+
+            $callerTphp = <<<'TPHP'
+<?php
+
+namespace StubDemo;
+
+class Caller
+{
+    public function valid(Box<int> $box): void {}
+
+    public function tooMany(Box<int, int> $box): void {}
+
+    public function notStubbed(Plain<int> $plain): void {}
+}
+TPHP;
+            $callerPath = $tmpDir . '/src/Caller.tphp';
+            file_put_contents($callerPath, $callerTphp);
+
+            $warnings = GenericArityChecker::check($callerTphp, $callerPath, $tmpDir);
+
+            expect($warnings)->toHaveCount(2)
+                ->and($warnings[0]['code'])->toBe('invalid_type_argument_count')
+                ->and($warnings[0]['message'])->toContain('at most 1')
+                ->and($warnings[0]['range']['start']['line'])->toBe(8)
+                ->and($warnings[1]['code'])->toBe('non_generic_type_arguments')
+                ->and($warnings[1]['message'])->toContain('Plain')
+                ->and($warnings[1]['range']['start']['line'])->toBe(10)
             ;
         } finally {
             arityTestRemoveDir($tmpDir);

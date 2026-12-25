@@ -8,6 +8,7 @@ use PhpToken;
 use ReflectionClass;
 use ReflectionFunction;
 use ReflectionNamedType;
+use TypePHP\Internal\Util\StubManager;
 use TypePHP\Lang\Exception\TranspileError;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
@@ -834,6 +835,16 @@ final class GenericArityChecker extends TphpWalker
         $meta = $this->resolveClassMeta($fqcn);
         if ($meta === null || $meta['isInternal']) {
             return;
+        }
+
+        // a stub can make a vendor class generic
+        $stubDoc = StubManager::getClassDoc(ltrim($fqcn, '\\'));
+        if ($stubDoc !== null) {
+            $stubCounts = self::countTemplatesMap(self::extractDocblockTemplates($stubDoc));
+            if ($stubCounts['maxTemplates'] > 0) {
+                $meta['minTemplates'] = $stubCounts['minTemplates'];
+                $meta['maxTemplates'] = $stubCounts['maxTemplates'];
+            }
         }
 
         $kindLabel = match ($meta['kind']) {
