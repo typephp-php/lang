@@ -335,6 +335,8 @@ final class AotRequireRewriter
             && $term->text !== ','
             && $term->text !== ']'
             && $term->text !== ')'
+            && $term->text !== ':'
+            && $term->text !== '}'
             && ! isset(self::VALID_EXPR_TERMINATORS[$term->id])
         ) {
             return null;

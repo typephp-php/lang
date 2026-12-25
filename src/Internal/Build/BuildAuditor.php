@@ -357,7 +357,7 @@ final class BuildAuditor
                 continue;
             }
             $entryCanonical = PathUtil::canonicalize(PathUtil::resolveProjectPath($entry, $normRoot));
-            if ($entryCanonical === $targetCanonical) {
+            if (PathUtil::pathsEqual($entryCanonical, $targetCanonical)) {
                 return true;
             }
         }
@@ -398,7 +398,7 @@ final class BuildAuditor
 
             $abs = PathUtil::canonicalize(PathUtil::resolveProjectPath($entry, $normRoot));
             if (
-                $abs === $canonicalOutAutoload
+                PathUtil::pathsEqual($abs, $canonicalOutAutoload)
                 || strtolower(basename($abs)) === AutoloadGenerator::DEFAULT_BRIDGE_FILENAME
             ) {
                 return true;

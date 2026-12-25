@@ -430,7 +430,7 @@ final class AutoloadGenerator
                 continue;
             }
             $existingCanonical = PathUtil::canonicalize(PathUtil::resolveProjectPath($existing, $canonicalRoot));
-            if ($existingCanonical === $canonicalBridge) {
+            if (PathUtil::pathsEqual($existingCanonical, $canonicalBridge)) {
                 return [
                     'status' => 'already_registered',
                     'composerFile' => $composerFile,
@@ -549,8 +549,6 @@ final class AutoloadGenerator
             ];
         }
 
-        $isWin = \DIRECTORY_SEPARATOR === '\\';
-        $cmpTarget = $isWin ? strtolower($canonicalBridge) : $canonicalBridge;
         /** @var list<mixed> $remaining */
         $remaining = [];
         $removed = false;
@@ -558,9 +556,8 @@ final class AutoloadGenerator
         foreach ($files as $existing) {
             if (\is_string($existing) && trim($existing) !== '') {
                 $existingCanonical = PathUtil::canonicalize(PathUtil::resolveProjectPath($existing, $canonicalRoot));
-                $cmpExisting = $isWin ? strtolower($existingCanonical) : $existingCanonical;
 
-                if ($cmpExisting === $cmpTarget) {
+                if (PathUtil::pathsEqual($existingCanonical, $canonicalBridge)) {
                     $removed = true;
 
                     continue;

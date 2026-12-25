@@ -15,6 +15,7 @@ use TypePHP\Internal\Util\PathMatcher;
 use TypePHP\Lang\Build\AfterBuildHook;
 use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
 use TypePHP\Lang\Internal\Cli\DurationFormatter;
+use TypePHP\Lang\Internal\Lsp\ComposerProjectIndex;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
@@ -254,6 +255,7 @@ final class Builder
 
                     $ancestorsHash = self::resolveAncestorsHash(
                         $canonicalSrc,
+                        $projectRoot,
                         $fileDirectParents,
                         $buildSymbolMap,
                         $sourceStates,
@@ -969,8 +971,9 @@ final class Builder
      */
     private static function resolveAncestorsHash(
         string $canonicalSource,
+        string $projectRoot,
         array $fileDirectParents,
-        array $buildSymbolMap,
+        array &$buildSymbolMap,
         array $sourceStates,
         array $prevExternalAncestors,
         int $prevBuiltAt,
@@ -998,7 +1001,9 @@ final class Builder
             }
             $visitedFqcns[$lowerFqcn] = true;
 
-            $parentFile = $buildSymbolMap[$lowerFqcn] ?? HierarchySymbolScanner::locateClassFile($parentFqcn);
+            $parentFile = $buildSymbolMap[$lowerFqcn]
+                ?? ComposerProjectIndex::locateClassFile($parentFqcn, $projectRoot)
+                ?? HierarchySymbolScanner::locateClassFile($parentFqcn);
             if ($parentFile === null || ! is_file($parentFile)) {
                 $ancestorHashes['missing:' . $lowerFqcn] = '';
 
@@ -1006,6 +1011,10 @@ final class Builder
             }
 
             $canonicalParent = PathUtil::canonicalize($parentFile);
+            if (! isset($buildSymbolMap[$lowerFqcn])) {
+                $buildSymbolMap[$lowerFqcn] = $canonicalParent;
+                HierarchySymbolScanner::setSourceOverrides($buildSymbolMap);
+            }
             if (isset($visitedFiles[$canonicalParent])) {
                 continue;
             }

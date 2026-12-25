@@ -250,7 +250,13 @@ final class ShadowChecker
             ];
         }
 
-        $remapped = $this->remapDiagnostics($parsed['diagnostics'], $normProject, $shadowRoot, $onProgress);
+        $remapped = $this->remapDiagnostics(
+            $parsed['diagnostics'],
+            $normProject,
+            $shadowRoot,
+            $onProgress,
+            $syncResult['symbolMap'],
+        );
         if ($onProgress !== null) {
             $onProgress(['phase' => 'done']);
         }
@@ -275,6 +281,7 @@ final class ShadowChecker
      *
      * @param list<CheckDiagnostic> $diagnostics
      * @param (callable(ProgressEvent): void)|null $onProgress
+     * @param array<string, string> $symbolMap Lowercased FQCN => canonical source file path
      *
      * @return list<CheckDiagnostic>
      */
@@ -283,6 +290,7 @@ final class ShadowChecker
         string $projectRoot,
         string $shadowRoot,
         ?callable $onProgress = null,
+        array $symbolMap = [],
     ): array {
         $normProject = UriMapper::normalizePath($projectRoot);
         $realShadow = realpath($shadowRoot);
@@ -293,79 +301,89 @@ final class ShadowChecker
         /** @var list<CheckDiagnostic> $remapped */
         $remapped = [];
 
-        $totalDiags = \count($diagnostics);
-        foreach ($diagnostics as $idx => $diag) {
-            if ($onProgress !== null) {
-                $onProgress(['phase' => 'remap', 'done' => $idx + 1, 'total' => $totalDiags]);
-            }
-            $rawFile = $diag['file'];
-            if ($rawFile === '') {
-                $remapped[] = $diag;
+        if ($symbolMap !== []) {
+            HierarchySymbolScanner::setSourceOverrides($symbolMap);
+        }
 
-                continue;
-            }
-
-            $normRaw = str_replace('\\', '/', $rawFile);
-            if (str_starts_with($normRaw, '//?/')) {
-                $normRaw = substr($normRaw, 4);
-            }
-
-            $absFile = PathUtil::isAbsolute($normRaw) ? $normRaw : ($normShadow . '/' . ltrim($normRaw, '/'));
-            $realFile = realpath($absFile);
-            $normFile = UriMapper::normalizePath($realFile !== false ? $realFile : $absFile);
-
-            $rel = UriMapper::relativePathIfInside($normFile, $normShadow);
-            if ($rel === null) {
-                $relProject = UriMapper::relativePathIfInside($normFile, $normProject);
-                $diag['file'] = $relProject ?? $normFile;
-                $remapped[] = $diag;
-
-                continue;
-            }
-
-            if (str_ends_with(strtolower($rel), '.php')) {
-                $tphpRel = substr($rel, 0, -4) . '.tphp';
-                $tphpAbs = $normProject . '/' . $tphpRel;
-
-                if (is_file($tphpAbs)) {
-                    if (! \array_key_exists($tphpAbs, $mapCache)) {
-                        $src = @file_get_contents($tphpAbs);
-                        if (\is_string($src)) {
-                            $res = Lang::transpileWithMap($src, $tphpAbs, tolerant: true, lspMode: true);
-                            $mapCache[$tphpAbs] = [
-                                'source' => $src,
-                                'code' => $res->code,
-                                'map' => $res->sourceMap,
-                                'genLineStarts' => self::computeLineStarts($res->code),
-                            ];
-                        } else {
-                            $mapCache[$tphpAbs] = null;
-                        }
-                    }
-
-                    $entry = $mapCache[$tphpAbs];
-                    $diag['file'] = $tphpRel;
-
-                    if ($entry !== null && $diag['line'] > 0) {
-                        $mappedPos = self::remapSinglePosition(
-                            $entry['map'],
-                            $entry['genLineStarts'],
-                            $entry['code'],
-                            $diag['line'],
-                            $diag['column'],
-                        );
-                        $diag['line'] = $mappedPos['line'];
-                        $diag['column'] = $mappedPos['column'];
-                    }
-
+        try {
+            $totalDiags = \count($diagnostics);
+            foreach ($diagnostics as $idx => $diag) {
+                if ($onProgress !== null) {
+                    $onProgress(['phase' => 'remap', 'done' => $idx + 1, 'total' => $totalDiags]);
+                }
+                $rawFile = $diag['file'];
+                if ($rawFile === '') {
                     $remapped[] = $diag;
 
                     continue;
                 }
-            }
 
-            $diag['file'] = $rel;
-            $remapped[] = $diag;
+                $normRaw = str_replace('\\', '/', $rawFile);
+                if (str_starts_with($normRaw, '//?/')) {
+                    $normRaw = substr($normRaw, 4);
+                }
+
+                $absFile = PathUtil::isAbsolute($normRaw) ? $normRaw : ($normShadow . '/' . ltrim($normRaw, '/'));
+                $realFile = realpath($absFile);
+                $normFile = UriMapper::normalizePath($realFile !== false ? $realFile : $absFile);
+
+                $rel = UriMapper::relativePathIfInside($normFile, $normShadow);
+                if ($rel === null) {
+                    $relProject = UriMapper::relativePathIfInside($normFile, $normProject);
+                    $diag['file'] = $relProject ?? $normFile;
+                    $remapped[] = $diag;
+
+                    continue;
+                }
+
+                if (str_ends_with(strtolower($rel), '.php')) {
+                    $tphpRel = substr($rel, 0, -4) . '.tphp';
+                    $tphpAbs = $normProject . '/' . $tphpRel;
+
+                    if (is_file($tphpAbs)) {
+                        if (! \array_key_exists($tphpAbs, $mapCache)) {
+                            $src = @file_get_contents($tphpAbs);
+                            if (\is_string($src)) {
+                                $res = Lang::transpileWithMap($src, $tphpAbs, tolerant: true, lspMode: true);
+                                $mapCache[$tphpAbs] = [
+                                    'source' => $src,
+                                    'code' => $res->code,
+                                    'map' => $res->sourceMap,
+                                    'genLineStarts' => self::computeLineStarts($res->code),
+                                ];
+                            } else {
+                                $mapCache[$tphpAbs] = null;
+                            }
+                        }
+
+                        $entry = $mapCache[$tphpAbs];
+                        $diag['file'] = $tphpRel;
+
+                        if ($entry !== null && $diag['line'] > 0) {
+                            $mappedPos = self::remapSinglePosition(
+                                $entry['map'],
+                                $entry['genLineStarts'],
+                                $entry['code'],
+                                $diag['line'],
+                                $diag['column'],
+                            );
+                            $diag['line'] = $mappedPos['line'];
+                            $diag['column'] = $mappedPos['column'];
+                        }
+
+                        $remapped[] = $diag;
+
+                        continue;
+                    }
+                }
+
+                $diag['file'] = $rel;
+                $remapped[] = $diag;
+            }
+        } finally {
+            if ($symbolMap !== []) {
+                HierarchySymbolScanner::setSourceOverrides([]);
+            }
         }
 
         return $remapped;
@@ -454,7 +472,7 @@ final class ShadowChecker
      * @param list<string>|null $targetAbsPaths Null means check all project `.tphp` files
      * @param (callable(ProgressEvent): void)|null $onProgress
      *
-     * @return array{diagnostics: list<CheckDiagnostic>, checkedFiles: int, recompiledFiles: int, skippedFiles: int, shadowAutoloadPath: string}
+     * @return array{diagnostics: list<CheckDiagnostic>, checkedFiles: int, recompiledFiles: int, skippedFiles: int, shadowAutoloadPath: string, symbolMap: array<string, string>}
      */
     private function syncShadowWorkspace(
         ShadowWorkspace $workspace,
@@ -835,6 +853,7 @@ final class ShadowChecker
             'recompiledFiles' => $recompiledFiles,
             'skippedFiles' => $skippedFiles,
             'shadowAutoloadPath' => $shadowAutoloadPath,
+            'symbolMap' => $symbolMap,
         ];
     }
 
