@@ -15,7 +15,7 @@ use TypePHP\Lang\Internal\Util\Utf16;
 use TypePHP\Lang\Lang;
 
 /**
- * Token-based, 100% regex-free `.tphp` code formatter supporting PSR-12 / PER-CS 2.0
+ * Token-based, 100% regex-free `.tphp` code formatter supporting PER Coding Style 3.1
  * conventions plus `.tphp` generics, shapes, arrow callables, aliases, imports,
  * typestates, `out` params, pipes, typed locals, and PHP 8.4 property hooks.
  *
@@ -29,6 +29,17 @@ use TypePHP\Lang\Lang;
  *     newlinesBefore: int,
  *     spaceBefore: bool,
  *     isPipe: bool
+ * }
+ * @phpstan-type FmtStackFrame array{
+ *     kind: 'block'|'classlike'|'hook'|'shape'|'import_brace'|'generic_decl'|'generic_args'|'callable_paren'|'type_paren'|'paren'|'bracket'|'attr'|'declare_paren',
+ *     multiline: bool,
+ *     indentAdded: bool,
+ *     seenVarOrEq: bool,
+ *     expectBound: bool,
+ *     condState: 'none'|'after_is'|'after_q',
+ *     isDecl: bool,
+ *     isDo: bool,
+ *     ternaryDepth: int
  * }
  * @phpstan-type LspTextEdit array{
  *     range: array{
@@ -51,7 +62,6 @@ final class Formatter
         \T_SWITCH => true,
         \T_MATCH => true,
         \T_CATCH => true,
-        \T_FN => true,
         \T_RETURN => true,
         \T_THROW => true,
         \T_ECHO => true,
@@ -59,7 +69,6 @@ final class Formatter
         \T_YIELD => true,
         \T_YIELD_FROM => true,
         \T_NEW => true,
-        \T_CLONE => true,
         \T_CASE => true,
         \T_USE => true,
         \T_AS => true,
@@ -257,29 +266,25 @@ final class Formatter
         $count = \count($items);
         $out = '';
 
-        /**
-         * @var list<array{
-         *     kind: 'block'|'classlike'|'hook'|'shape'|'import_brace'|'generic_decl'|'generic_args'|'callable_paren'|'type_paren'|'paren'|'bracket'|'attr'|'declare_paren',
-         *     multiline: bool,
-         *     indentAdded: bool,
-         *     seenVarOrEq: bool,
-         *     expectBound: bool,
-         *     condState: 'none'|'after_is'|'after_q'
-         * }> $stack
-         */
+        /** @var list<FmtStackFrame> $stack */
         $stack = [];
         $indentLevel = 0;
         $continuationActive = false;
-        $ternaryDepth = 0;
+        $rootTernaryDepth = 0;
 
         $atStatementStart = true;
         $pendingClassLike = false;
+        $pendingDeclBlock = false;
         $pendingNamedCallable = false;
         $pendingClosureOrFn = false;
         $pendingPropertyHook = false;
         $pendingDeclare = false;
+        $pendingDeclareStmt = false;
+        $pendingFileUseStmt = false;
         $pendingImport = false;
         $pendingTypeAlias = false;
+        $pendingNew = false;
+        $pendingDo = false;
         $justClosedCallableParen = false;
         $justClosedCallableOnly = false;
         $justClosedTemplateDecl = false;
@@ -291,19 +296,25 @@ final class Formatter
         $inMutates = false;
         $inExtendsOrImplements = false;
         $inHeaderBeforeBrace = false;
+        $forceSameLineBrace = false;
         $prevWasDeclBlockClose = false;
+        $prevClosedDoBlock = false;
+        $prevWasDeclareStmt = false;
         $prevWasNamespaceStmt = false;
+        $prevWasFileUseStmt = false;
         $prevWasAliasStmt = false;
         $prevWasOpenTag = false;
         $prevWasCommentOrAttr = false;
-        $prevClassMemberEnded = false;
-        $prevClassMemberWasUseOrAlias = false;
-        $currentStmtStartedWithUseOrAlias = false;
+        /** @var 'none'|'other'|'use_or_alias'|'enum_case' $prevClassMemberKind */
+        $prevClassMemberKind = 'none';
+        /** @var 'other'|'use_or_alias'|'enum_case' $currentStmtKind */
+        $currentStmtKind = 'other';
         $pendingNamespaceStmt = false;
         $lastAmpWasByRef = false;
         $lastSignWasUnary = false;
         $lastIncDecWasPrefix = false;
         $lastConditionalQuestion = false;
+        $prevWasIdentName = false;
 
         /** @var FmtToken|null $prev */
         $prev = null;
@@ -320,10 +331,15 @@ final class Formatter
             $isPipe = $item['isPipe'] || ($hasPipeTokenConst && $tok->id === $pipeTokenId);
             $nextItem = ($i + 1 < $count) ? $items[$i + 1] : null;
 
-            $topKind = $stack !== [] ? $stack[\count($stack) - 1]['kind'] : null;
-            $topCondState = ($stack !== [] && $topKind === 'type_paren')
-                ? $stack[\count($stack) - 1]['condState']
+            $stackCount = \count($stack);
+            $topFrame = $stackCount > 0 ? $stack[$stackCount - 1] : null;
+            $topKind = $topFrame !== null ? $topFrame['kind'] : null;
+            $topMultiline = $topFrame !== null && $topFrame['multiline'];
+            $topCondState = ($topFrame !== null && $topKind === 'type_paren')
+                ? $topFrame['condState']
                 : 'none';
+            $activeTernaryDepth = $topFrame !== null ? $topFrame['ternaryDepth'] : $rootTernaryDepth;
+
             $prevCondQuestion = $lastConditionalQuestion;
             $currIsCondQuestion = $text === '?'
                 && $topKind === 'type_paren'
@@ -341,6 +357,7 @@ final class Formatter
                 && $topKind === 'type_paren'
                 && $topCondState === 'after_q'
                 && ! $justClosedCallableOnly;
+
             $inClasslike = $topKind === 'classlike';
             $inDeclare = $topKind === 'declare_paren';
             $inAttr = $topKind === 'attr';
@@ -353,6 +370,27 @@ final class Formatter
                 $inTypedLocal,
                 $inMutates,
             );
+
+            $isAfterMemberOp = $prev !== null && (
+                $prev['tok']->id === \T_OBJECT_OPERATOR
+                || $prev['tok']->id === \T_NULLSAFE_OBJECT_OPERATOR
+                || $prev['tok']->id === \T_DOUBLE_COLON
+            );
+            $isMethodDeclName = $pendingNamedCallable && $prev !== null && (
+                $prev['tok']->id === \T_FUNCTION
+                || ($prev['text'] === '&' && $prev2 !== null && $prev2['tok']->id === \T_FUNCTION)
+            );
+            $isNamedArgLabel = $activeTernaryDepth === 0
+                && $nextItem !== null
+                && $nextItem['text'] === ':'
+                && ! $nextItem['spaceBefore']
+                && $nextItem['newlinesBefore'] === 0
+                && ($topKind === 'paren' || $topKind === 'attr');
+            $isGluedHyphenType = $nextItem !== null
+                && $nextItem['text'] === '-'
+                && ! $nextItem['spaceBefore']
+                && $nextItem['newlinesBefore'] === 0;
+            $isIdentName = $isAfterMemberOp || $isMethodDeclName || $isNamedArgLabel;
 
             if (
                 $atStatementStart
@@ -411,28 +449,50 @@ final class Formatter
                     || (! $inHeaderBeforeBrace && ! $inReturnType)
                     || ($inReturnType && $this->isReturnShapeOpenAt($prev, $item))
                 );
-            $isAllmanBrace = $text === '{' && $inHeaderBeforeBrace && ! $isShapeOpen && ! $pendingImport && ! self::isEmptyBracesAhead($items, $i, $count);
-            $isEmptyBracePair = $text === '{' && ! $isShapeOpen && ! $pendingImport && self::isEmptyBracesAhead($items, $i, $count);
+            $isAllmanBrace = $text === '{'
+                && $inHeaderBeforeBrace
+                && ! $isShapeOpen
+                && ! $pendingImport
+                && ! $pendingFileUseStmt
+                && ! self::isEmptyBracesAhead($items, $i, $count);
+            $isEmptyBracePair = $text === '{'
+                && ! $isShapeOpen
+                && ! $pendingImport
+                && ! $pendingFileUseStmt
+                && self::isEmptyBracesAhead($items, $i, $count);
 
             $isClosingBlockBrace = $text === '}' && ($topKind === 'block' || $topKind === 'classlike' || $topKind === 'hook' || $topKind === 'shape' || $topKind === 'import_brace');
             $isClosingMultiline = false;
             if (
-                ($isClosingBlockBrace && $topKind !== 'shape' && $topKind !== 'import_brace')
-                || ($text === ')' && $stack !== [] && $stack[\count($stack) - 1]['multiline'] && ($topKind === 'paren' || $topKind === 'callable_paren' || $topKind === 'type_paren'))
-                || ($text === ']' && $stack !== [] && $stack[\count($stack) - 1]['multiline'] && $topKind === 'bracket')
-                || ($isClosingGeneric && $stack !== [] && $stack[\count($stack) - 1]['multiline'])
-                || ($text === '}' && $topKind === 'shape' && $stack !== [] && $stack[\count($stack) - 1]['multiline'])
+                ($isClosingBlockBrace && $topKind !== 'shape' && $topKind !== 'import_brace' && $topMultiline)
+                || ($text === ')' && $topMultiline && ($topKind === 'paren' || $topKind === 'callable_paren' || $topKind === 'type_paren'))
+                || ($text === ']' && $topMultiline && $topKind === 'bracket')
+                || ($isClosingGeneric && $topMultiline)
+                || ($text === '}' && $topKind === 'shape' && $topMultiline)
             ) {
                 $isClosingMultiline = true;
             }
+
+            $isSameLineControlCont = $prev !== null
+                && $prev['text'] === '}'
+                && ! $isIdentName
+                && (
+                    $tok->id === \T_ELSE
+                    || $tok->id === \T_ELSEIF
+                    || $tok->id === \T_CATCH
+                    || $tok->id === \T_FINALLY
+                    || ($tok->id === \T_WHILE && $prevClosedDoBlock)
+                );
 
             $needNewline = false;
             $wantBlankLine = false;
 
             if ($prev !== null) {
-                if ($isAllmanBrace) {
+                if ($isSameLineControlCont || ($text === '{' && $forceSameLineBrace && ! $isShapeOpen)) {
+                    $needNewline = false;
+                } elseif ($isAllmanBrace) {
                     $needNewline = true;
-                } elseif ($text === '}' && ($topKind === 'block' || $topKind === 'classlike' || $topKind === 'hook')) {
+                } elseif ($text === '}' && ($topKind === 'block' || $topKind === 'classlike' || ($topKind === 'hook' && $topMultiline))) {
                     if ($prev['text'] === '{') {
                         $needNewline = false;
                     } else {
@@ -445,19 +505,28 @@ final class Formatter
                     }
                 } elseif ($isClosingMultiline && $item['newlinesBefore'] > 0) {
                     $needNewline = true;
-                } elseif ($prev['text'] === '{' && ($topKind === 'block' || $topKind === 'classlike' || $topKind === 'hook') && $text !== '}') {
+                } elseif ($prev['text'] === '{' && ($topKind === 'block' || $topKind === 'classlike' || ($topKind === 'hook' && $topMultiline)) && $text !== '}') {
                     $needNewline = true;
-                } elseif ($prev['text'] === ';' && $topKind !== 'paren' && $topKind !== 'declare_paren') {
+                } elseif ($prev['text'] === ';' && $topKind !== 'paren' && $topKind !== 'declare_paren' && ! ($topKind === 'hook' && ! $topMultiline)) {
                     $needNewline = true;
                 } elseif ($prev['tok']->id === \T_OPEN_TAG) {
                     $needNewline = true;
                     $wantBlankLine = $text !== '}' && $tok->id !== \T_COMMENT && $tok->id !== \T_DOC_COMMENT;
                 }
 
-                if ($prev['tok']->id === \T_OPEN_TAG && $tok->id !== \T_CLOSE_TAG) {
+                if ($isSameLineControlCont) {
+                    $needNewline = false;
+                    $wantBlankLine = false;
+                } elseif ($prev['tok']->id === \T_OPEN_TAG && $tok->id !== \T_CLOSE_TAG) {
                     $needNewline = true;
                     $wantBlankLine = true;
-                } elseif ($prevWasNamespaceStmt && ! $prevWasCommentOrAttr) {
+                } elseif ($prevWasDeclareStmt && ! $prevWasCommentOrAttr && $tok->id !== \T_DECLARE && $text !== '}') {
+                    $needNewline = true;
+                    $wantBlankLine = true;
+                } elseif ($prevWasNamespaceStmt && ! $prevWasCommentOrAttr && $text !== '}') {
+                    $needNewline = true;
+                    $wantBlankLine = true;
+                } elseif ($prevWasFileUseStmt && ! $prevWasCommentOrAttr && $tok->id !== \T_USE && ! \in_array($text, ['}', ';', ',', ')', ']'], true)) {
                     $needNewline = true;
                     $wantBlankLine = true;
                 } elseif (
@@ -474,9 +543,16 @@ final class Formatter
                 } elseif ($topKind === null && $atStatementStart && ! $prevWasOpenTag && ! $prevWasCommentOrAttr && self::startsMajorDeclaration($items, $i, $count)) {
                     $needNewline = true;
                     $wantBlankLine = true;
-                } elseif ($inClasslike && $prevClassMemberEnded && ! $prevWasCommentOrAttr && $text !== '}') {
+                } elseif (
+                    $inClasslike
+                    && $prevClassMemberKind !== 'none'
+                    && ! $prevWasCommentOrAttr
+                    && ! \in_array($text, ['}', ';', ',', ')', ']'], true)
+                ) {
                     $nextIsUseOrAlias = self::startsImportOrTypeAlias($items, $i, $count) || $tok->id === \T_USE;
-                    if (! ($prevClassMemberWasUseOrAlias && $nextIsUseOrAlias)) {
+                    $sameCompactGroup = ($prevClassMemberKind === 'use_or_alias' && $nextIsUseOrAlias)
+                        || ($prevClassMemberKind === 'enum_case' && $tok->id === \T_CASE);
+                    if (! $sameCompactGroup) {
                         $needNewline = true;
                         $wantBlankLine = true;
                     }
@@ -521,6 +597,7 @@ final class Formatter
                 && ($needNewline || ! self::canEndValueExpr($prev));
             $currIncDecIsPrefix = ($tok->id === \T_INC || $tok->id === \T_DEC)
                 && ($needNewline || ! self::canEndValueExpr($prev));
+            $emittedText = $currIsCondCoalesce ? '? ?' : $text;
 
             if ($needNewline) {
                 if ($isContinuationLine) {
@@ -537,8 +614,6 @@ final class Formatter
 
                 $effectiveIndent = $indentLevel + ($continuationActive && $isContinuationLine ? 1 : 0);
                 $indentStr = str_repeat($this->indentUnit, max(0, $effectiveIndent));
-
-                $emittedText = $currIsCondCoalesce ? '? ?' : $text;
 
                 if ($tok->id === \T_DOC_COMMENT || ($tok->id === \T_COMMENT && str_starts_with($text, '/*'))) {
                     $out .= self::reindentBlockComment($text, $indentStr);
@@ -572,7 +647,7 @@ final class Formatter
                         $isShapeOpen,
                         $inDeclare,
                         $inMutates,
-                        $ternaryDepth,
+                        $activeTernaryDepth,
                         $pendingNamedCallable,
                         $pendingClosureOrFn,
                         $pendingImport,
@@ -583,12 +658,13 @@ final class Formatter
                         $currIsCondQuestion || $currIsCondCoalesce,
                         $currIsCondColon,
                         $prevCondQuestion,
+                        $prevWasIdentName,
                     );
                     if ($space) {
                         $out .= ' ';
                     }
                 }
-                $out .= $currIsCondCoalesce ? '? ?' : $text;
+                $out .= $emittedText;
             }
 
             if ($tok->id === \T_DOC_COMMENT || $tok->id === \T_COMMENT) {
@@ -597,14 +673,26 @@ final class Formatter
                 $lastSignWasUnary = false;
                 $lastIncDecWasPrefix = false;
                 $lastConditionalQuestion = false;
+                $prevWasIdentName = false;
                 $prev = $item;
 
                 continue;
             }
 
             if ($tok->id === \T_ATTRIBUTE) {
-                $stack[] = ['kind' => 'attr', 'multiline' => $nextItem !== null && $nextItem['newlinesBefore'] > 0, 'indentAdded' => false, 'seenVarOrEq' => false, 'expectBound' => false, 'condState' => 'none'];
+                $stack[] = [
+                    'kind' => 'attr',
+                    'multiline' => $nextItem !== null && $nextItem['newlinesBefore'] > 0,
+                    'indentAdded' => false,
+                    'seenVarOrEq' => false,
+                    'expectBound' => false,
+                    'condState' => 'none',
+                    'isDecl' => false,
+                    'isDo' => false,
+                    'ternaryDepth' => 0,
+                ];
                 $prevWasCommentOrAttr = true;
+                $prevWasIdentName = false;
                 $prev2 = $prev;
                 $prev = $item;
 
@@ -613,39 +701,50 @@ final class Formatter
 
             $prevWasOpenTag = $tok->id === \T_OPEN_TAG;
             $prevWasCommentOrAttr = false;
+            $prevWasDeclareStmt = false;
             $prevWasNamespaceStmt = false;
+            $prevWasFileUseStmt = false;
             $prevWasAliasStmt = false;
             $prevWasDeclBlockClose = false;
-            $prevClassMemberEnded = false;
-            $prevClassMemberWasUseOrAlias = false;
+            $prevClosedDoBlock = false;
+            $prevClassMemberKind = 'none';
 
-            if ($tok->id === \T_NAMESPACE) {
+            if (! $inAttr && $tok->id !== \T_NEW && $tok->id !== \T_READONLY && ! isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id])) {
+                $pendingNew = false;
+            }
+
+            if (! $isIdentName && ! $inTypeSlot && $tok->id === \T_NAMESPACE) {
                 $pendingNamespaceStmt = true;
                 $atStatementStart = false;
             } elseif ($text === ';') {
-                if ($pendingNamespaceStmt) {
+                if ($pendingDeclareStmt && $topKind === null) {
+                    $prevWasDeclareStmt = true;
+                    $pendingDeclareStmt = false;
+                } elseif ($pendingNamespaceStmt && $topKind === null) {
                     $prevWasNamespaceStmt = true;
                     $pendingNamespaceStmt = false;
+                } elseif ($pendingFileUseStmt && $topKind === null) {
+                    $prevWasFileUseStmt = true;
+                    $pendingFileUseStmt = false;
                 } else {
-                    $prevWasAliasStmt = $currentStmtStartedWithUseOrAlias;
+                    $prevWasAliasStmt = $currentStmtKind === 'use_or_alias';
                 }
+
                 if ($inClasslike) {
-                    $prevClassMemberEnded = true;
-                    $prevClassMemberWasUseOrAlias = $currentStmtStartedWithUseOrAlias;
-                } else {
-                    $prevClassMemberEnded = false;
-                    $prevClassMemberWasUseOrAlias = false;
+                    $prevClassMemberKind = $currentStmtKind;
                 }
-                $prevWasDeclBlockClose = false;
-                $currentStmtStartedWithUseOrAlias = false;
+                $currentStmtKind = 'other';
                 $atStatementStart = true;
                 $pendingClassLike = false;
+                $pendingDeclBlock = false;
                 $pendingNamedCallable = false;
                 $pendingClosureOrFn = false;
                 $pendingPropertyHook = false;
                 $pendingDeclare = false;
                 $pendingImport = false;
                 $pendingTypeAlias = false;
+                $pendingNew = false;
+                $pendingDo = false;
                 $justClosedCallableParen = false;
                 $justClosedCallableOnly = false;
                 $justClosedTemplateDecl = false;
@@ -657,28 +756,50 @@ final class Formatter
                 $inMutates = false;
                 $inExtendsOrImplements = false;
                 $inHeaderBeforeBrace = false;
-                $ternaryDepth = 0;
+                $forceSameLineBrace = false;
                 $continuationActive = false;
+
+                if ($stack !== []) {
+                    $tIdx = \count($stack) - 1;
+                    $tFrame = $stack[$tIdx];
+                    $tFrame['ternaryDepth'] = 0;
+                    $stack[$tIdx] = $tFrame;
+                } else {
+                    $rootTernaryDepth = 0;
+                }
             } elseif ($text === '{') {
                 $kind = 'block';
-                if ($pendingImport) {
+                if (
+                    $pendingImport
+                    || ($pendingFileUseStmt && ! $isShapeOpen && self::isSingleLineSimpleBraceAhead($items, $i, $count))
+                ) {
                     $kind = 'import_brace';
                 } elseif ($isShapeOpen) {
                     $kind = 'shape';
-                } elseif ($pendingPropertyHook) {
-                    $kind = 'hook';
                 } elseif ($pendingClassLike) {
                     $kind = 'classlike';
+                } elseif ($pendingPropertyHook && ! $pendingClosureOrFn && $inClasslike) {
+                    $kind = 'hook';
                 }
 
-                $isMultiline = $kind !== 'import_brace' && ! $isEmptyBracePair && ($nextItem !== null && ($nextItem['newlinesBefore'] > 0 || $kind === 'block' || $kind === 'classlike' || $kind === 'hook'));
-                if ($isEmptyBracePair) {
+                if ($kind === 'hook') {
+                    $isMultiline = ! $isEmptyBracePair && ! self::isSingleLineSimpleBraceAhead($items, $i, $count);
+                } elseif ($kind === 'import_brace' || $isEmptyBracePair) {
                     $isMultiline = false;
+                } else {
+                    $isMultiline = $nextItem !== null && ($nextItem['newlinesBefore'] > 0 || $kind === 'block' || $kind === 'classlike');
                 }
+
                 $indentAdded = $isMultiline;
                 if ($indentAdded) {
                     $indentLevel++;
                 }
+
+                $isOuterDeclBrace = $kind !== 'shape'
+                    && $kind !== 'import_brace'
+                    && $kind !== 'hook'
+                    && $pendingDeclBlock
+                    && ($topKind === null || $topKind === 'classlike');
 
                 $stack[] = [
                     'kind' => $kind,
@@ -687,27 +808,31 @@ final class Formatter
                     'seenVarOrEq' => false,
                     'expectBound' => false,
                     'condState' => 'none',
+                    'isDecl' => $isOuterDeclBrace,
+                    'isDo' => $kind === 'block' && $pendingDo,
+                    'ternaryDepth' => 0,
                 ];
 
                 if ($kind !== 'shape' && $kind !== 'import_brace') {
                     $pendingClassLike = false;
+                    if ($isOuterDeclBrace) {
+                        $pendingDeclBlock = false;
+                        $inHeaderBeforeBrace = false;
+                        $forceSameLineBrace = false;
+                    }
                     $pendingNamedCallable = false;
                     $pendingClosureOrFn = false;
                     $pendingPropertyHook = false;
+                    $pendingDo = false;
                     $inReturnType = false;
                     $inAliasRhs = false;
                     $inPropertyType = false;
                     $inTypedLocal = false;
                     $inMutates = false;
                     $inExtendsOrImplements = false;
-                    $inHeaderBeforeBrace = false;
                     $atStatementStart = true;
-                    $prevClassMemberEnded = false;
-                    $prevClassMemberWasUseOrAlias = false;
-                    $prevWasNamespaceStmt = false;
-                    $prevWasAliasStmt = false;
-                    $prevWasDeclBlockClose = false;
-                    $currentStmtStartedWithUseOrAlias = false;
+                    $prevClassMemberKind = 'none';
+                    $currentStmtKind = 'other';
                     $continuationActive = false;
                 }
             } elseif ($text === '}') {
@@ -717,18 +842,14 @@ final class Formatter
                 }
 
                 $newTop = $stack !== [] ? $stack[\count($stack) - 1]['kind'] : null;
-                if ($popped !== null && $popped['kind'] === 'import_brace') {
-                    $atStatementStart = false;
-                } elseif ($popped !== null && $popped['kind'] === 'shape') {
+                if ($popped !== null && ($popped['kind'] === 'import_brace' || $popped['kind'] === 'shape')) {
                     $atStatementStart = false;
                 } else {
                     $atStatementStart = true;
-                    $prevWasNamespaceStmt = false;
-                    $prevWasAliasStmt = false;
-                    if ($newTop === 'classlike') {
-                        $prevClassMemberEnded = true;
-                        $prevClassMemberWasUseOrAlias = false;
-                    } elseif ($newTop === null) {
+                    $prevClosedDoBlock = $popped !== null && $popped['isDo'];
+                    if ($newTop === 'classlike' && $popped !== null && ($popped['isDecl'] || $popped['kind'] === 'hook')) {
+                        $prevClassMemberKind = 'other';
+                    } elseif ($newTop === null && $popped !== null && $popped['isDecl']) {
                         $prevWasDeclBlockClose = true;
                     }
                     $continuationActive = false;
@@ -763,6 +884,9 @@ final class Formatter
                     'seenVarOrEq' => false,
                     'expectBound' => false,
                     'condState' => 'none',
+                    'isDecl' => false,
+                    'isDo' => false,
+                    'ternaryDepth' => 0,
                 ];
 
                 $pendingNamedCallable = false;
@@ -780,6 +904,10 @@ final class Formatter
                     if ($popped['kind'] === 'callable_paren' || $popped['kind'] === 'type_paren') {
                         $justClosedCallableParen = true;
                         $justClosedCallableOnly = $popped['kind'] === 'callable_paren';
+                        if ($popped['kind'] === 'callable_paren' && $popped['multiline'] && $inHeaderBeforeBrace) {
+                            $inHeaderBeforeBrace = false;
+                            $forceSameLineBrace = true;
+                        }
                     }
                 }
                 $atStatementStart = false;
@@ -796,6 +924,9 @@ final class Formatter
                     'seenVarOrEq' => false,
                     'expectBound' => false,
                     'condState' => 'none',
+                    'isDecl' => false,
+                    'isDo' => false,
+                    'ternaryDepth' => 0,
                 ];
                 $atStatementStart = false;
             } elseif ($text === ']') {
@@ -817,6 +948,9 @@ final class Formatter
                     'seenVarOrEq' => false,
                     'expectBound' => false,
                     'condState' => 'none',
+                    'isDecl' => false,
+                    'isDo' => false,
+                    'ternaryDepth' => 0,
                 ];
                 $atStatementStart = false;
             } elseif ($isClosingGeneric) {
@@ -836,38 +970,69 @@ final class Formatter
                     }
                 }
                 $atStatementStart = false;
-            } elseif ($tok->id === \T_DECLARE) {
+            } elseif (! $isIdentName && ! $inTypeSlot && $tok->id === \T_DECLARE) {
                 $pendingDeclare = true;
+                if ($topKind === null) {
+                    $pendingDeclareStmt = true;
+                }
                 $atStatementStart = false;
-            } elseif (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && ($prev === null || $prev['tok']->id !== \T_DOUBLE_COLON)) {
+            } elseif (! $isIdentName && ! $inTypeSlot && $tok->id === \T_NEW) {
+                $pendingNew = true;
+                $atStatementStart = false;
+            } elseif (! $isIdentName && ! $inTypeSlot && $tok->id === \T_DO) {
+                $pendingDo = true;
+                $atStatementStart = false;
+            } elseif (
+                ! $isIdentName
+                && ! $inTypeSlot
+                && ! $inAttr
+                && ! $isGluedHyphenType
+                && isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id])
+            ) {
+                $isAnonClass = $pendingNew;
+                $pendingNew = false;
                 $pendingClassLike = true;
-                $inHeaderBeforeBrace = true;
+                $pendingDeclBlock = ! $isAnonClass;
+                $inHeaderBeforeBrace = ! $isAnonClass;
+                $forceSameLineBrace = false;
                 $inPropertyType = false;
-                $prevWasNamespaceStmt = false;
-                $prevWasAliasStmt = false;
                 $atStatementStart = false;
-            } elseif ($tok->id === \T_FUNCTION) {
+            } elseif (
+                ! $isIdentName
+                && ! $insideHeaderSubDelim
+                && ! $inReturnType
+                && ! $inAliasRhs
+                && ! $inTypedLocal
+                && ! $inMutates
+                && ! $pendingFileUseStmt
+                && ! $pendingImport
+                && $tok->id === \T_FUNCTION
+            ) {
                 $nextNonTrivia = $nextItem;
                 $afterAmp = ($nextNonTrivia !== null && $nextNonTrivia['text'] === '&' && $i + 2 < $count) ? $items[$i + 2] : $nextNonTrivia;
                 if ($afterAmp !== null && ($afterAmp['text'] === '(' || $afterAmp['text'] === '<')) {
                     $pendingClosureOrFn = true;
                 } else {
                     $pendingNamedCallable = true;
+                    $pendingDeclBlock = true;
                     $inHeaderBeforeBrace = true;
+                    $forceSameLineBrace = false;
                 }
                 $inPropertyType = false;
-                $prevWasNamespaceStmt = false;
-                $prevWasAliasStmt = false;
                 $atStatementStart = false;
-            } elseif ($tok->id === \T_FN) {
+            } elseif (! $isIdentName && ! $inTypeSlot && $tok->id === \T_FN) {
                 $pendingClosureOrFn = true;
                 $inPropertyType = false;
                 $atStatementStart = false;
-            } elseif ($tok->id === \T_EXTENDS || $tok->id === \T_IMPLEMENTS) {
+            } elseif (! $isIdentName && ! $inTypeSlot && ($tok->id === \T_EXTENDS || $tok->id === \T_IMPLEMENTS)) {
                 $inExtendsOrImplements = true;
                 $atStatementStart = false;
-            } elseif ($tok->id === \T_CASE || $tok->id === \T_DEFAULT) {
-                $justSawCaseOrDefault = true;
+            } elseif (! $isIdentName && ! $inTypeSlot && ($tok->id === \T_CASE || $tok->id === \T_DEFAULT)) {
+                if ($inClasslike && $tok->id === \T_CASE && $atStatementStart) {
+                    $currentStmtKind = 'enum_case';
+                } else {
+                    $justSawCaseOrDefault = true;
+                }
                 $atStatementStart = false;
             } elseif ($tok->id === \T_VARIABLE) {
                 if ($stack !== []) {
@@ -884,25 +1049,33 @@ final class Formatter
                 $inPropertyType = false;
                 $inTypedLocal = false;
                 $atStatementStart = false;
-            } elseif (TphpSyntax::isModifierToken($tok) && $inClasslike) {
+            } elseif (! $isIdentName && ! $inTypeSlot && ! $isGluedHyphenType && TphpSyntax::isModifierToken($tok) && $inClasslike) {
                 $inPropertyType = true;
-                $prevWasNamespaceStmt = false;
                 $atStatementStart = false;
             } elseif ($atStatementStart && $tok->id === \T_STRING && strtolower($tok->text) === 'import' && $nextItem !== null && strtolower($nextItem['text']) === 'type') {
                 $pendingImport = true;
-                $currentStmtStartedWithUseOrAlias = true;
-                $prevWasNamespaceStmt = false;
+                $currentStmtKind = 'use_or_alias';
                 $atStatementStart = false;
             } elseif ($atStatementStart && $tok->id === \T_STRING && strtolower($tok->text) === 'type' && $nextItem !== null && TokenStream::isIdentifierLike($nextItem['tok'])) {
                 $pendingTypeAlias = true;
-                $currentStmtStartedWithUseOrAlias = true;
-                $prevWasNamespaceStmt = false;
+                $currentStmtKind = 'use_or_alias';
                 $atStatementStart = false;
-            } elseif ($atStatementStart && $tok->id === \T_USE && $inClasslike) {
-                $currentStmtStartedWithUseOrAlias = true;
+            } elseif (! $isIdentName && ! $inTypeSlot && $atStatementStart && $tok->id === \T_USE) {
+                if ($inClasslike) {
+                    $currentStmtKind = 'use_or_alias';
+                } elseif ($topKind === null && ($nextItem === null || $nextItem['text'] !== '(')) {
+                    $pendingFileUseStmt = true;
+                }
                 $atStatementStart = false;
             } elseif ($tok->text === '?' && ! $inTypeSlot && ! $inPropertyType && ! $inReturnType && ! $inAliasRhs && $topKind !== 'shape' && ! $justClosedCallableParen) {
-                $ternaryDepth++;
+                if ($stack !== []) {
+                    $tIdx = \count($stack) - 1;
+                    $tFrame = $stack[$tIdx];
+                    $tFrame['ternaryDepth']++;
+                    $stack[$tIdx] = $tFrame;
+                } else {
+                    $rootTernaryDepth++;
+                }
                 $atStatementStart = false;
             } elseif ($tok->text === ':') {
                 if ($justClosedCallableParen) {
@@ -911,8 +1084,15 @@ final class Formatter
                     }
                     $justClosedCallableParen = false;
                     $justClosedCallableOnly = false;
-                } elseif ($ternaryDepth > 0 && $topKind !== 'shape') {
-                    $ternaryDepth--;
+                } elseif ($activeTernaryDepth > 0 && $topKind !== 'shape') {
+                    if ($stack !== []) {
+                        $tIdx = \count($stack) - 1;
+                        $tFrame = $stack[$tIdx];
+                        $tFrame['ternaryDepth']--;
+                        $stack[$tIdx] = $tFrame;
+                    } else {
+                        $rootTernaryDepth--;
+                    }
                 } elseif ($justSawCaseOrDefault) {
                     $justSawCaseOrDefault = false;
                     $atStatementStart = true;
@@ -952,8 +1132,9 @@ final class Formatter
             } elseif ($tok->id === \T_DOUBLE_ARROW) {
                 $inReturnType = false;
                 $inMutates = false;
+                $justSawCaseOrDefault = false;
                 $atStatementStart = false;
-            } elseif (strtolower($tok->text) === 'mutates' && ($prev === null || ($prev['tok']->id !== \T_OBJECT_OPERATOR && $prev['tok']->id !== \T_DOUBLE_COLON))) {
+            } elseif (! $isIdentName && strtolower($tok->text) === 'mutates') {
                 $inMutates = true;
                 $inReturnType = false;
                 $atStatementStart = false;
@@ -995,6 +1176,7 @@ final class Formatter
             $lastSignWasUnary = $currIsUnarySign;
             $lastIncDecWasPrefix = $currIncDecIsPrefix;
             $lastConditionalQuestion = $currIsCondQuestion;
+            $prevWasIdentName = $isIdentName;
 
             if ($stack !== [] && $stack[\count($stack) - 1]['kind'] === 'type_paren') {
                 $topIdx = \count($stack) - 1;
@@ -1053,6 +1235,7 @@ final class Formatter
         bool $currIsCondQuestion = false,
         bool $currIsCondColon = false,
         bool $prevCondQuestion = false,
+        bool $prevWasIdentName = false,
     ): bool {
         $pText = $prev['text'];
         $cText = $curr['text'];
@@ -1086,6 +1269,7 @@ final class Formatter
             || $cId === \T_OBJECT_OPERATOR
             || $cId === \T_NULLSAFE_OBJECT_OPERATOR
             || $cId === \T_DOUBLE_COLON
+            || $cId === \T_NS_SEPARATOR
             || $cText === ')'
             || $cText === ']'
         ) {
@@ -1099,6 +1283,7 @@ final class Formatter
             || $pId === \T_OBJECT_OPERATOR
             || $pId === \T_NULLSAFE_OBJECT_OPERATOR
             || $pId === \T_DOUBLE_COLON
+            || $pId === \T_NS_SEPARATOR
             || $pText === '~'
             || $pText === '@'
             || $pId === \T_ELLIPSIS
@@ -1168,7 +1353,10 @@ final class Formatter
         }
 
         if ($cText === '(') {
-            if ($pId === \T_FN || ($pendingClosureOrFn && $pId === \T_FUNCTION)) {
+            if ($prevWasIdentName) {
+                return false;
+            }
+            if ($pendingClosureOrFn && $pId === \T_FUNCTION) {
                 return true;
             }
             if (isset(self::SPACE_BEFORE_PAREN_KEYWORDS[$pId])) {
@@ -1269,7 +1457,7 @@ final class Formatter
         }
 
         if ($cText === ':') {
-            return $ternaryDepth > 0 && $topKind !== 'shape' && ! $inMutates && ! $inTypeSlot;
+            return $ternaryDepth > 0 && $topKind !== 'shape' && ! $inMutates;
         }
         if ($pText === ':') {
             return true;
@@ -1300,14 +1488,7 @@ final class Formatter
     }
 
     /**
-     * @param list<array{
-     *     kind: 'block'|'classlike'|'hook'|'shape'|'import_brace'|'generic_decl'|'generic_args'|'callable_paren'|'type_paren'|'paren'|'bracket'|'attr'|'declare_paren',
-     *     multiline: bool,
-     *     indentAdded: bool,
-     *     seenVarOrEq: bool,
-     *     expectBound: bool,
-     *     condState: 'none'|'after_is'|'after_q'
-     * }> $stack
+     * @param list<FmtStackFrame> $stack
      */
     private function isInTypeSlot(
         array $stack,
@@ -1526,6 +1707,27 @@ final class Formatter
     private static function isEmptyBracesAhead(array $items, int $openIdx, int $count): bool
     {
         return $openIdx + 1 < $count && $items[$openIdx + 1]['text'] === '}';
+    }
+
+    /**
+     * @param list<FmtToken> $items
+     */
+    private static function isSingleLineSimpleBraceAhead(array $items, int $openIdx, int $count): bool
+    {
+        for ($i = $openIdx + 1; $i < $count; $i++) {
+            if ($items[$i]['newlinesBefore'] > 0) {
+                return false;
+            }
+            $t = $items[$i]['text'];
+            if ($t === '{') {
+                return false;
+            }
+            if ($t === '}') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

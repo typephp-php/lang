@@ -44,7 +44,7 @@ class Box<covariant T of Animal = Dog> extends BaseBox<T> implements Countable
     {
         UserId $id = 1;
         $neg = -10;
-        $res = $this->get()->map<string>(fn ($x) => (string) $x);
+        $res = $this->get()->map<string>(fn($x) => (string) $x);
         $piped = ' 42 '
             |> trim(...)
             |> id<positive-int>(...);
@@ -181,7 +181,7 @@ TPHP;
 
         $formatted = Formatter::format($src, 'src/ClosureBlockFmt.tphp');
 
-        expect($formatted)->toContain("\$func = fn (int \$num1, \$num2) {\n    echo \$num1 + \$num2 . PHP_EOL;\n};")
+        expect($formatted)->toContain("\$func = fn(int \$num1, \$num2) {\n    echo \$num1 + \$num2 . PHP_EOL;\n};")
             ->and($formatted)->toContain("\$long = function (int \$a): int {\n    return \$a;\n};")
             ->and($formatted)->toContain('}, $func);')
             ->and($formatted)->toContain('}];')

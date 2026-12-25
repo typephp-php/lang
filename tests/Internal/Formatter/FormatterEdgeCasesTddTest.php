@@ -117,7 +117,7 @@ TPHP;
             ->and($formatted)->toContain('$un5 = -foo();')
             ->and($formatted)->toContain('$un6 = [-1, -$a, +$b];')
             ->and($formatted)->toContain('$un7 = (int) -1;')
-            ->and($formatted)->toContain('$fn = fn (int $x): int => -$x;')
+            ->and($formatted)->toContain('$fn = fn(int $x): int => -$x;')
             ->and(Formatter::format($formatted, 'src/MathBox.tphp'))->toBe($formatted)
         ;
     });
@@ -150,6 +150,132 @@ TPHP;
             ->and($formatted)->toContain("\$elvis = \$input ?: 'guest';")
             ->and($formatted)->toContain("\$ternary = \$i > 0 ? \$elvis : 'none';")
             ->and(Formatter::format($formatted, 'src/Counters.tphp'))->toBe($formatted)
+        ;
+    });
+
+    test('5. keeps keyword method declarations and calls tight (new, match, print, fn, class, use, declare) and preserves code after class-string', function () {
+        $src = <<<'TPHP'
+<?php
+
+declare(strict_types=1);
+
+namespace App;
+
+use Foo\Bar;
+use Foo\Baz\{Alpha, Beta};
+
+class Registry
+{
+    public function new(): void {}
+
+    public function print(): void {}
+
+    public function match(): void {}
+
+    public function fn(): void {}
+
+    public function class(): void {}
+
+    public function use(): void {}
+
+    public function lookup(class-string $name, interface-string $iface): string
+    {
+        $this->new();
+        $this->print();
+        $this->match();
+        self::new();
+
+        try {
+            return match ($name) {
+                self::class => 'foo',
+                default => 'other',
+            };
+        } catch (\Throwable $e) {
+            return 'err';
+        }
+    }
+}
+
+TPHP;
+
+        $formatted = Formatter::format($src, 'src/Registry.tphp');
+
+        expect($formatted)->toBe($src)
+            ->and(Formatter::format($formatted, 'src/Registry.tphp'))->toBe($formatted)
+        ;
+    });
+
+    test('6. aligns with PER-CS 3.1: fn(, multiline params ) {, inline hooks, enum cases, same-line catch/else/while, anonymous classes, clone(), and named args in ternaries', function () {
+        $dirty = <<<'TPHP'
+<?php
+declare(strict_types=1);
+namespace App;
+use Foo\A;
+use Foo\B;
+
+enum Suit: string
+{
+    case Hearts = 'H';
+    case Diamonds = 'D';
+    public const Wild = self::Hearts;
+}
+
+interface Contract
+{
+    public non-empty-string $name{get;set;}
+}
+
+class Demo
+{
+    public function multi(
+        int $a,
+        string $b,
+    ): string
+    {
+        $arrow = fn (int $x): int => $x;
+        $staticArrow = static fn (int $x): int => $x;
+        $closure = function (int $x) use ($a): int {
+            return $x + $a;
+        };
+        $copy = clone ($this);
+        $val = $a > 0 ? foo(bar: 1) : foo(bar: 2);
+        $anon = new class extends Base {
+            public int $n = 1;
+        };
+        try {
+            do {
+                $a--;
+            }
+            while ($a > 0);
+        }
+        catch (\Throwable $e) {
+            return $b;
+        }
+        finally {
+            echo $val;
+        }
+
+        return $b;
+    }
+}
+TPHP;
+
+        $formatted = Formatter::format($dirty, 'src/PerCs.tphp');
+
+        expect($formatted)->toContain("declare(strict_types=1);\n\nnamespace App;\n\nuse Foo\\A;\nuse Foo\\B;\n\nenum Suit: string")
+            ->and($formatted)->toContain("    case Hearts = 'H';\n    case Diamonds = 'D';\n\n    public const Wild = self::Hearts;")
+            ->and($formatted)->toContain('public non-empty-string $name { get; set; }')
+            ->and($formatted)->toContain("    public function multi(\n        int \$a,\n        string \$b,\n    ): string {")
+            ->and($formatted)->toContain('$arrow = fn(int $x): int => $x;')
+            ->and($formatted)->toContain('$staticArrow = static fn(int $x): int => $x;')
+            ->and($formatted)->toContain('$closure = function (int $x) use ($a): int {')
+            ->and($formatted)->toContain('$copy = clone($this);')
+            ->and($formatted)->toContain('$val = $a > 0 ? foo(bar: 1) : foo(bar: 2);')
+            ->and($formatted)->toContain("\$anon = new class extends Base {\n            public int \$n = 1;\n        };")
+            ->and($formatted)->toContain('} while ($a > 0);')
+            ->and($formatted)->toContain('} catch (\\Throwable $e) {')
+            ->and($formatted)->toContain('} finally {')
+            ->and(Formatter::format($formatted, 'src/PerCs.tphp'))->toBe($formatted)
         ;
     });
 });
