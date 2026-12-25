@@ -108,6 +108,8 @@ PHP);
                 'multiline_docblocks' => false,
                 'sort_imports' => false,
                 'new_without_parentheses' => false,
+                'sort_methods' => false,
+                'sort_properties' => false,
             ]);
 
             $opts1 = Config::getFormatOptions();

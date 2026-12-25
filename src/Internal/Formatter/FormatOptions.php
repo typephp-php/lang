@@ -9,6 +9,8 @@ use TypePHP\Lang\Internal\Util\PathUtil;
 /**
  * Immutable formatter configuration with PER-CS 3.1 defaults and mtime-cached project lookup.
  *
+ * @phpstan-type MethodSortBucket 'construct'|'destruct'|'magic'|'static'|'public_static'|'protected_static'|'private_static'|'public'|'protected'|'private'
+ * @phpstan-type PropertySortBucket 'static'|'public_static'|'protected_static'|'private_static'|'public'|'protected'|'private'
  * @phpstan-type FmtConfig array{
  *     indent_size: int,
  *     use_tabs: bool,
@@ -17,13 +19,58 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  *     blank_line_between_enum_cases: bool,
  *     multiline_docblocks: bool,
  *     sort_imports: false|'alpha'|'length',
- *     new_without_parentheses: bool|'auto'
+ *     new_without_parentheses: bool|'auto',
+ *     sort_methods: false|list<MethodSortBucket>,
+ *     sort_properties: false|list<PropertySortBucket>
  * }
  *
  * @internal
  */
 final class FormatOptions
 {
+    private const VALID_METHOD_SORT_BUCKETS = [
+        'construct' => true,
+        'destruct' => true,
+        'magic' => true,
+        'static' => true,
+        'public_static' => true,
+        'protected_static' => true,
+        'private_static' => true,
+        'public' => true,
+        'protected' => true,
+        'private' => true,
+    ];
+
+    /**
+     * @var list<MethodSortBucket>
+     */
+    private const DEFAULT_SORT_METHODS_ORDER = [
+        'construct',
+        'magic',
+        'public',
+        'protected',
+        'private',
+    ];
+
+    private const VALID_PROPERTY_SORT_BUCKETS = [
+        'static' => true,
+        'public_static' => true,
+        'protected_static' => true,
+        'private_static' => true,
+        'public' => true,
+        'protected' => true,
+        'private' => true,
+    ];
+
+    /**
+     * @var list<PropertySortBucket>
+     */
+    private const DEFAULT_SORT_PROPERTIES_ORDER = [
+        'public',
+        'protected',
+        'private',
+    ];
+
     /**
      * @var array<string, array{
      *     mtime: int,
@@ -37,6 +84,8 @@ final class FormatOptions
     /**
      * @param false|'alpha'|'length' $sortImports
      * @param bool|'auto' $newWithoutParentheses
+     * @param false|list<MethodSortBucket> $sortMethods
+     * @param false|list<PropertySortBucket> $sortProperties
      */
     public function __construct(
         public readonly int $tabSize = 4,
@@ -47,6 +96,8 @@ final class FormatOptions
         public readonly bool $multilineDocblocks = false,
         public readonly false|string $sortImports = false,
         public readonly bool|string $newWithoutParentheses = false,
+        public readonly false|array $sortMethods = false,
+        public readonly false|array $sortProperties = false,
     ) {
     }
 
@@ -69,6 +120,8 @@ final class FormatOptions
             'multiline_docblocks' => false,
             'sort_imports' => false,
             'new_without_parentheses' => false,
+            'sort_methods' => false,
+            'sort_properties' => false,
         ];
     }
 
@@ -137,6 +190,54 @@ final class FormatOptions
             }
         }
 
+        $sortMethods = $base['sort_methods'];
+        if (\array_key_exists('sort_methods', $overrides)) {
+            $rawMethods = $overrides['sort_methods'];
+            if ($rawMethods === true) {
+                $sortMethods = self::DEFAULT_SORT_METHODS_ORDER;
+            } elseif ($rawMethods === false) {
+                $sortMethods = false;
+            } elseif (\is_array($rawMethods)) {
+                /** @var list<MethodSortBucket> $parsedBuckets */
+                $parsedBuckets = [];
+                foreach ($rawMethods as $bucket) {
+                    if (! \is_string($bucket)) {
+                        continue;
+                    }
+                    $lowerBucket = strtolower(trim($bucket));
+                    if (isset(self::VALID_METHOD_SORT_BUCKETS[$lowerBucket]) && ! \in_array($lowerBucket, $parsedBuckets, true)) {
+                        /** @var MethodSortBucket $lowerBucket */
+                        $parsedBuckets[] = $lowerBucket;
+                    }
+                }
+                $sortMethods = $parsedBuckets !== [] ? $parsedBuckets : false;
+            }
+        }
+
+        $sortProperties = $base['sort_properties'];
+        if (\array_key_exists('sort_properties', $overrides)) {
+            $rawProps = $overrides['sort_properties'];
+            if ($rawProps === true) {
+                $sortProperties = self::DEFAULT_SORT_PROPERTIES_ORDER;
+            } elseif ($rawProps === false) {
+                $sortProperties = false;
+            } elseif (\is_array($rawProps)) {
+                /** @var list<PropertySortBucket> $parsedPropBuckets */
+                $parsedPropBuckets = [];
+                foreach ($rawProps as $bucket) {
+                    if (! \is_string($bucket)) {
+                        continue;
+                    }
+                    $lowerBucket = strtolower(trim($bucket));
+                    if (isset(self::VALID_PROPERTY_SORT_BUCKETS[$lowerBucket]) && ! \in_array($lowerBucket, $parsedPropBuckets, true)) {
+                        /** @var PropertySortBucket $lowerBucket */
+                        $parsedPropBuckets[] = $lowerBucket;
+                    }
+                }
+                $sortProperties = $parsedPropBuckets !== [] ? $parsedPropBuckets : false;
+            }
+        }
+
         return [
             'indent_size' => $indentSize,
             'use_tabs' => $useTabs,
@@ -146,6 +247,8 @@ final class FormatOptions
             'multiline_docblocks' => $multilineDocblocks,
             'sort_imports' => $sortImports,
             'new_without_parentheses' => $newWithoutParens,
+            'sort_methods' => $sortMethods,
+            'sort_properties' => $sortProperties,
         ];
     }
 
@@ -163,6 +266,8 @@ final class FormatOptions
             multilineDocblocks: $config['multiline_docblocks'],
             sortImports: $config['sort_imports'],
             newWithoutParentheses: $config['new_without_parentheses'],
+            sortMethods: $config['sort_methods'],
+            sortProperties: $config['sort_properties'],
         );
     }
 
@@ -240,6 +345,8 @@ final class FormatOptions
             multilineDocblocks: $this->multilineDocblocks,
             sortImports: $this->sortImports,
             newWithoutParentheses: $this->newWithoutParentheses,
+            sortMethods: $this->sortMethods,
+            sortProperties: $this->sortProperties,
         );
     }
 
@@ -258,6 +365,28 @@ final class FormatOptions
             multilineDocblocks: $this->multilineDocblocks,
             sortImports: false,
             newWithoutParentheses: $this->newWithoutParentheses,
+            sortMethods: $this->sortMethods,
+            sortProperties: $this->sortProperties,
+        );
+    }
+
+    public function withoutRangeUnsafeTransforms(): self
+    {
+        if ($this->sortImports === false && $this->sortMethods === false && $this->sortProperties === false) {
+            return $this;
+        }
+
+        return new self(
+            tabSize: $this->tabSize,
+            insertSpaces: $this->insertSpaces,
+            shortClosureSpace: $this->shortClosureSpace,
+            notOperatorSpace: $this->notOperatorSpace,
+            blankLineBetweenEnumCases: $this->blankLineBetweenEnumCases,
+            multilineDocblocks: $this->multilineDocblocks,
+            sortImports: false,
+            newWithoutParentheses: $this->newWithoutParentheses,
+            sortMethods: false,
+            sortProperties: false,
         );
     }
 
