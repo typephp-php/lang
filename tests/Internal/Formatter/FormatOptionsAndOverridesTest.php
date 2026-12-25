@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use TypePHP\Internal\Io\StreamWrapper;
+use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
 use TypePHP\Lang\Internal\Formatter\FormatOptions;
@@ -110,6 +111,7 @@ PHP);
                 'new_without_parentheses' => false,
                 'sort_methods' => false,
                 'sort_properties' => false,
+                'exclude' => [],
             ]);
 
             $opts1 = Config::getFormatOptions();
@@ -580,6 +582,130 @@ PHP);
                 ->and($fullRes['result'][0]['newText'])->toContain('return fn (int $x): int => $x;')
             ;
         } finally {
+            fmtOptRemoveDir($shadowDir);
+            fmtOptRemoveDir($projectDir);
+        }
+    });
+
+    test('lang.fmt.exclude skips matching files in CLI and LSP formatting without affecting Builder::build() or cacheHash()', function () {
+        $projectDir = fmtOptTempDir('tphp-fmt-excl-proj');
+        $shadowDir = fmtOptTempDir('tphp-fmt-excl-shadow');
+        $out = fopen('php://memory', 'r+');
+        $err = fopen('php://memory', 'r+');
+        /** @var resource $out */
+        /** @var resource $err */
+
+        try {
+            $optsWithout = new FormatOptions(exclude: []);
+            $optsWith = new FormatOptions(exclude: ['src/Generated/**']);
+            expect($optsWith->cacheHash())->toBe($optsWithout->cacheHash());
+
+            mkdir($projectDir . '/src/Generated', 0777, true);
+            file_put_contents($projectDir . '/typephp.php', <<<'PHP'
+<?php
+
+return [
+    'lang' => [
+        'paths' => ['src/**'],
+        'out_dir' => 'dist',
+        'fmt' => [
+            'exclude' => ['src/Generated/**'],
+        ],
+    ],
+];
+PHP);
+
+            $dirtyKeep = $projectDir . '/src/App.tphp';
+            $dirtySkip = $projectDir . '/src/Generated/Skip.tphp';
+            $uglyKeep = "<?php\n\$a=1;\n";
+            $uglySkip = "<?php\n\$b=2;\n";
+
+            file_put_contents($dirtyKeep, $uglyKeep);
+            file_put_contents($dirtySkip, $uglySkip);
+
+            Config::setProjectRoot($projectDir);
+
+            // Project-wide format formats App.tphp and skips Generated/Skip.tphp
+            expect(CommandRunner::run(['fmt', '--no-cache', '--no-progress'], $out, $err))->toBe(0)
+                ->and((string) file_get_contents($dirtyKeep))->toBe("<?php\n\n\$a = 1;\n")
+                ->and((string) file_get_contents($dirtySkip))->toBe($uglySkip)
+            ;
+
+            // Directory check and explicit single-file target still respect lang.fmt.exclude
+            expect(CommandRunner::run(['fmt', '--check', '--no-cache', '--no-progress', $projectDir . '/src'], $out, $err))->toBe(0)
+                ->and(CommandRunner::run(['fmt', '--no-cache', '--no-progress', $dirtySkip], $out, $err))->toBe(0)
+                ->and((string) file_get_contents($dirtySkip))->toBe($uglySkip)
+            ;
+
+            // Builder::build() is unaffected by lang.fmt.exclude
+            $build = Builder::build(incremental: false, runHooks: false);
+            expect($build['compiled'])->toBe(2)
+                ->and(is_file($projectDir . '/dist/src/Generated/Skip.php'))->toBeTrue()
+            ;
+
+            // ProxyServer returns [] edits for excluded files on formatting and rangeFormatting
+            /** @var list<array<string, mixed>> $clientInbox */
+            $clientInbox = [];
+            $proxy = new ProxyServer(
+                sendToClient: static function (array $msg) use (&$clientInbox): void {
+                    $clientInbox[] = $msg;
+                },
+                sendToUpstream: static function (array $msg): void {
+                },
+                workspace: new ShadowWorkspace($projectDir, $shadowDir),
+            );
+
+            $uri = UriMapper::pathToUri($dirtySkip);
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => ['rootUri' => UriMapper::pathToUri($projectDir)],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => [
+                    'textDocument' => ['uri' => $uri, 'languageId' => 'tphp', 'version' => 1, 'text' => $uglySkip],
+                ],
+            ]);
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 60,
+                'method' => 'textDocument/formatting',
+                'params' => [
+                    'textDocument' => ['uri' => $uri],
+                    'options' => ['tabSize' => 4, 'insertSpaces' => true],
+                ],
+            ]);
+            $fullRes = end($clientInbox);
+            expect($fullRes['id'])->toBe(60)
+                ->and($fullRes['result'])->toBe([])
+            ;
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 61,
+                'method' => 'textDocument/rangeFormatting',
+                'params' => [
+                    'textDocument' => ['uri' => $uri],
+                    'range' => [
+                        'start' => ['line' => 1, 'character' => 0],
+                        'end' => ['line' => 1, 'character' => 5],
+                    ],
+                    'options' => ['tabSize' => 4, 'insertSpaces' => true],
+                ],
+            ]);
+            $rangeRes = end($clientInbox);
+            expect($rangeRes['id'])->toBe(61)
+                ->and($rangeRes['result'])->toBe([])
+            ;
+        } finally {
+            fclose($out);
+            fclose($err);
             fmtOptRemoveDir($shadowDir);
             fmtOptRemoveDir($projectDir);
         }
