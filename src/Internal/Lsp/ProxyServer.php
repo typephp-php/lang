@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TypePHP\Lang\Internal\Lsp;
 
 use Closure;
+use TypePHP\Lang\Internal\Formatter\FormatOptions;
 use TypePHP\Lang\Internal\Formatter\Formatter;
 use TypePHP\Lang\Internal\Util\Utf16;
 use TypePHP\Lang\Lang;
@@ -1272,13 +1273,14 @@ final class ProxyServer
         $opts = self::asArray($params['options'] ?? null) ?? [];
         $tabSize = max(1, min(16, self::asInt($opts['tabSize'] ?? null) ?? 4));
         $insertSpaces = \is_bool($opts['insertSpaces'] ?? null) ? $opts['insertSpaces'] : true;
+        $formatOptions = FormatOptions::forProjectRoot($this->projectRoot(), $tabSize, $insertSpaces);
         $doc = $this->documents[$realUri];
 
         if ($id !== null) {
             ($this->sendToClient)([
                 'jsonrpc' => '2.0',
                 'id' => $id,
-                'result' => Formatter::formatToEdits($doc['source'], $doc['realPath'], $tabSize, $insertSpaces),
+                'result' => Formatter::formatToEdits($doc['source'], $doc['realPath'], options: $formatOptions),
             ]);
         }
     }
@@ -1315,13 +1317,14 @@ final class ProxyServer
         $opts = self::asArray($params['options'] ?? null) ?? [];
         $tabSize = max(1, min(16, self::asInt($opts['tabSize'] ?? null) ?? 4));
         $insertSpaces = \is_bool($opts['insertSpaces'] ?? null) ? $opts['insertSpaces'] : true;
+        $formatOptions = FormatOptions::forProjectRoot($this->projectRoot(), $tabSize, $insertSpaces);
         $doc = $this->documents[$realUri];
 
         if ($id !== null) {
             ($this->sendToClient)([
                 'jsonrpc' => '2.0',
                 'id' => $id,
-                'result' => Formatter::formatRangeToEdits($doc['source'], $startLine, $endLine, $doc['realPath'], $tabSize, $insertSpaces),
+                'result' => Formatter::formatRangeToEdits($doc['source'], $startLine, $endLine, $doc['realPath'], options: $formatOptions),
             ]);
         }
     }

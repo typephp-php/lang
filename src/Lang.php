@@ -9,6 +9,7 @@ use TypePHP\Internal\Util\Config as TypePHPConfig;
 use TypePHP\Lang\Build\AfterBuildHook;
 use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
 use TypePHP\Lang\Internal\Build\Config;
+use TypePHP\Lang\Internal\Formatter\FormatOptions;
 use TypePHP\Lang\Internal\Lsp\CompletionEnricher;
 use TypePHP\Lang\Internal\Lsp\ComposerProjectIndex;
 use TypePHP\Lang\Internal\Lsp\GenericArityChecker;
@@ -244,7 +245,17 @@ final class Lang
      *     copy_php: bool,
      *     files: list<string>,
      *     rewrite_requires: bool,
-     *     hooks: array{after_build: list<callable(list<string>, ?string): void|AfterBuildHook|class-string<AfterBuildHook>>}
+     *     hooks: array{after_build: list<callable(list<string>, ?string): void|AfterBuildHook|class-string<AfterBuildHook>>},
+     *     fmt: array{
+     *         indent_size: int,
+     *         use_tabs: bool,
+     *         short_closure_space: bool,
+     *         not_operator_space: bool,
+     *         blank_line_between_enum_cases: bool,
+     *         multiline_docblocks: bool,
+     *         sort_imports: false|'alpha'|'length',
+     *         new_without_parentheses: bool|'auto'
+     *     }
      * }
      */
     public static function getConfig(): array
@@ -264,6 +275,7 @@ final class Lang
     {
         self::$disabledByPreprocessorOnly = false;
         Config::reset();
+        FormatOptions::reset();
         TphpAutoloader::reset();
         GenericArityChecker::reset();
         HoverEnricher::reset();

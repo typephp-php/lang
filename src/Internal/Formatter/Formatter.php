@@ -139,6 +139,7 @@ final class Formatter
     private function __construct(
         private readonly string $indentUnit,
         private readonly TokenStream $lookaheadStream,
+        private readonly FormatOptions $options,
     ) {
     }
 
@@ -150,19 +151,31 @@ final class Formatter
         string $filePath = '',
         int $tabSize = 4,
         bool $insertSpaces = true,
+        ?FormatOptions $options = null,
     ): string {
         if ($source === '') {
             return '';
         }
 
-        /** @var list<PhpToken> $rawTokens */
-        $rawTokens = PhpToken::tokenize($source);
-        if (self::hasMixedHtml($rawTokens) || ! self::hasBalancedDelimiters($rawTokens)) {
+        $opts = $options ?? new FormatOptions(tabSize: $tabSize, insertSpaces: $insertSpaces);
+
+        /** @var list<PhpToken> $initialTokens */
+        $initialTokens = PhpToken::tokenize($source);
+        if (self::hasMixedHtml($initialTokens) || ! self::hasBalancedDelimiters($initialTokens)) {
             return $source;
         }
 
-        $unit = $insertSpaces ? str_repeat(' ', max(1, min(16, $tabSize))) : "\t";
-        $formatter = new self($unit, TokenStream::fromTokens($source, $rawTokens, $filePath));
+        $working = $source;
+        if ($opts->sortImports !== false) {
+            $working = ImportSorter::sort($working, $opts->sortImports);
+        }
+        if ($opts->shouldRemoveNewParentheses()) {
+            $working = NewParenSimplifier::simplify($working);
+        }
+
+        /** @var list<PhpToken> $rawTokens */
+        $rawTokens = $working === $source ? $initialTokens : PhpToken::tokenize($working);
+        $formatter = new self($opts->indentUnit(), TokenStream::fromTokens($working, $rawTokens, $filePath), $opts);
         $items = self::normalizeTokens($rawTokens);
 
         if ($items === null || $items === []) {
@@ -197,8 +210,9 @@ final class Formatter
         string $filePath = '',
         int $tabSize = 4,
         bool $insertSpaces = true,
+        ?FormatOptions $options = null,
     ): array {
-        $formatted = self::format($source, $filePath, $tabSize, $insertSpaces);
+        $formatted = self::format($source, $filePath, $tabSize, $insertSpaces, $options);
         if ($formatted === $source) {
             return [];
         }
@@ -218,8 +232,10 @@ final class Formatter
         string $filePath = '',
         int $tabSize = 4,
         bool $insertSpaces = true,
+        ?FormatOptions $options = null,
     ): array {
-        $formatted = self::format($source, $filePath, $tabSize, $insertSpaces);
+        $effectiveOptions = $options?->withoutImportSorting();
+        $formatted = self::format($source, $filePath, $tabSize, $insertSpaces, $effectiveOptions);
         if ($formatted === $source) {
             return [];
         }
@@ -484,11 +500,22 @@ final class Formatter
                     || ($tok->id === \T_WHILE && $prevClosedDoBlock)
                 );
 
+            $isTrailingInlineComment = ($tok->id === \T_COMMENT || $tok->id === \T_DOC_COMMENT)
+                && $item['newlinesBefore'] === 0
+                && $prev !== null
+                && $prev['tok']->id !== \T_OPEN_TAG;
+
             $needNewline = false;
             $wantBlankLine = false;
 
             if ($prev !== null) {
-                if ($isSameLineControlCont || ($text === '{' && $forceSameLineBrace && ! $isShapeOpen)) {
+                $prevIsComment = $prev['tok']->id === \T_COMMENT || $prev['tok']->id === \T_DOC_COMMENT;
+
+                if (
+                    $isSameLineControlCont
+                    || $isTrailingInlineComment
+                    || ($text === '{' && ($forceSameLineBrace || $isEmptyBracePair) && ! $isShapeOpen && ! $prevIsComment)
+                ) {
                     $needNewline = false;
                 } elseif ($isAllmanBrace) {
                     $needNewline = true;
@@ -514,7 +541,7 @@ final class Formatter
                     $wantBlankLine = $text !== '}' && $tok->id !== \T_COMMENT && $tok->id !== \T_DOC_COMMENT;
                 }
 
-                if ($isSameLineControlCont) {
+                if ($isSameLineControlCont || $isTrailingInlineComment) {
                     $needNewline = false;
                     $wantBlankLine = false;
                 } elseif ($prev['tok']->id === \T_OPEN_TAG && $tok->id !== \T_CLOSE_TAG) {
@@ -551,7 +578,7 @@ final class Formatter
                 ) {
                     $nextIsUseOrAlias = self::startsImportOrTypeAlias($items, $i, $count) || $tok->id === \T_USE;
                     $sameCompactGroup = ($prevClassMemberKind === 'use_or_alias' && $nextIsUseOrAlias)
-                        || ($prevClassMemberKind === 'enum_case' && $tok->id === \T_CASE);
+                        || (! $this->options->blankLineBetweenEnumCases && $prevClassMemberKind === 'enum_case' && $tok->id === \T_CASE);
                     if (! $sameCompactGroup) {
                         $needNewline = true;
                         $wantBlankLine = true;
@@ -615,7 +642,9 @@ final class Formatter
                 $effectiveIndent = $indentLevel + ($continuationActive && $isContinuationLine ? 1 : 0);
                 $indentStr = str_repeat($this->indentUnit, max(0, $effectiveIndent));
 
-                if ($tok->id === \T_DOC_COMMENT || ($tok->id === \T_COMMENT && str_starts_with($text, '/*'))) {
+                if ($tok->id === \T_DOC_COMMENT) {
+                    $out .= self::formatDocComment($text, $indentStr, $this->options->multilineDocblocks);
+                } elseif ($tok->id === \T_COMMENT && str_starts_with($text, '/*')) {
                     $out .= self::reindentBlockComment($text, $indentStr);
                 } else {
                     $out .= $indentStr . $emittedText;
@@ -659,6 +688,7 @@ final class Formatter
                         $currIsCondColon,
                         $prevCondQuestion,
                         $prevWasIdentName,
+                        $this->options,
                     );
                     if ($space) {
                         $out .= ' ';
@@ -668,7 +698,9 @@ final class Formatter
             }
 
             if ($tok->id === \T_DOC_COMMENT || $tok->id === \T_COMMENT) {
-                $prevWasCommentOrAttr = true;
+                if (! $isTrailingInlineComment) {
+                    $prevWasCommentOrAttr = true;
+                }
                 $lastAmpWasByRef = false;
                 $lastSignWasUnary = false;
                 $lastIncDecWasPrefix = false;
@@ -1236,7 +1268,9 @@ final class Formatter
         bool $currIsCondColon = false,
         bool $prevCondQuestion = false,
         bool $prevWasIdentName = false,
+        ?FormatOptions $options = null,
     ): bool {
+        $options ??= new FormatOptions();
         $pText = $prev['text'];
         $cText = $curr['text'];
         $pId = $prev['tok']->id;
@@ -1247,7 +1281,7 @@ final class Formatter
         }
 
         if ($cId === \T_COMMENT || $cId === \T_DOC_COMMENT) {
-            return true;
+            return $pText !== '(' && $pText !== '[';
         }
 
         if ($inDeclare) {
@@ -1292,7 +1326,7 @@ final class Formatter
         }
 
         if ($pText === '!') {
-            return true;
+            return $options->notOperatorSpace;
         }
 
         if ($currIsPipe || $prev['isPipe']) {
@@ -1356,7 +1390,7 @@ final class Formatter
             if ($prevWasIdentName) {
                 return false;
             }
-            if ($pendingClosureOrFn && $pId === \T_FUNCTION) {
+            if ($pendingClosureOrFn && ($pId === \T_FUNCTION || ($options->shortClosureSpace && $pId === \T_FN))) {
                 return true;
             }
             if (isset(self::SPACE_BEFORE_PAREN_KEYWORDS[$pId])) {
@@ -2049,6 +2083,26 @@ final class Formatter
         }
 
         return $item['text'] === ')' || $item['text'] === ']';
+    }
+
+    private static function formatDocComment(string $comment, string $indentStr, bool $alwaysMultiline): string
+    {
+        if (
+            $alwaysMultiline
+            && ! str_contains($comment, "\n")
+            && str_starts_with($comment, '/**')
+            && str_ends_with($comment, '*/')
+            && \strlen($comment) >= 5
+        ) {
+            $inner = trim(substr($comment, 3, -2));
+            if ($inner !== '') {
+                return $indentStr . "/**\n"
+                    . $indentStr . ' * ' . $inner . "\n"
+                    . $indentStr . ' */';
+            }
+        }
+
+        return self::reindentBlockComment($comment, $indentStr);
     }
 
     private static function reindentBlockComment(string $comment, string $indentStr): string
