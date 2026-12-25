@@ -28,6 +28,8 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  */
 final class FormatOptions
 {
+    public const FORMATTER_VERSION = '1';
+
     private const VALID_METHOD_SORT_BUCKETS = [
         'construct' => true,
         'destruct' => true,
@@ -402,5 +404,24 @@ final class FormatOptions
     public function indentUnit(): string
     {
         return $this->insertSpaces ? str_repeat(' ', max(1, min(16, $this->tabSize))) : "\t";
+    }
+
+    public function cacheHash(?int $phpVersionId = null): string
+    {
+        $payload = json_encode([
+            'formatter_version' => self::FORMATTER_VERSION,
+            'tab_size' => $this->tabSize,
+            'insert_spaces' => $this->insertSpaces,
+            'short_closure_space' => $this->shortClosureSpace,
+            'not_operator_space' => $this->notOperatorSpace,
+            'blank_line_between_enum_cases' => $this->blankLineBetweenEnumCases,
+            'multiline_docblocks' => $this->multilineDocblocks,
+            'sort_imports' => $this->sortImports,
+            'new_without_parentheses' => $this->shouldRemoveNewParentheses($phpVersionId),
+            'sort_methods' => $this->sortMethods,
+            'sort_properties' => $this->sortProperties,
+        ]);
+
+        return sha1($payload !== false ? $payload : '');
     }
 }

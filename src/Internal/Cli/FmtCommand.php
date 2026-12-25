@@ -12,8 +12,11 @@ use SplFileInfo;
 use TypePHP\Internal\Cli\CliFormatter;
 use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
+use TypePHP\Lang\Internal\Formatter\FmtManifest;
 use TypePHP\Lang\Internal\Formatter\FmtProgressRenderer;
 use TypePHP\Lang\Internal\Formatter\Formatter;
+use TypePHP\Lang\Internal\Transpiler\Transpiler;
+use TypePHP\Lang\Internal\Util\PathUtil;
 
 /**
  * `tphp fmt [--check|--dry-run] [--tab-size=4] [--tabs] [--no-progress] [file.tphp|dir ...]`
@@ -39,6 +42,7 @@ final class FmtCommand
         $startedAt = hrtime(true);
         $c = [CliFormatter::class, 'color'];
         $checkOnly = false;
+        $noCache = false;
         $noProgress = false;
         $insertSpacesOverride = null;
         $tabSizeOverride = null;
@@ -58,6 +62,11 @@ final class FmtCommand
             }
             if ($arg === '--tabs') {
                 $insertSpacesOverride = false;
+
+                continue;
+            }
+            if ($arg === '--no-cache') {
+                $noCache = true;
 
                 continue;
             }
@@ -118,18 +127,67 @@ final class FmtCommand
             ? null
             : ($onProgress ?? ($progress !== null ? $progress->handle(...) : null));
 
-        $phase = $checkOnly ? 'check' : 'format';
-        $done = 0;
         $formatOptions = Config::getFormatOptions()->withIndentOverrides(
             tabSize: $tabSizeOverride,
             insertSpaces: $insertSpacesOverride,
         );
+
+        $useCache = ! $noCache;
+        $manifestPath = '';
+        $optionsHash = '';
+        $prevManifest = null;
+        $prevSavedAt = 0;
+        /** @var array<string, array{mtime: int, size: int, sha1: string}> $newManifestFiles */
+        $newManifestFiles = [];
+        $manifestDirty = false;
+
+        if ($useCache && $total > 0) {
+            $manifestPath = FmtManifest::resolvePath(Config::getProjectRoot());
+            $optionsHash = $formatOptions->cacheHash();
+            $prevManifest = FmtManifest::load($manifestPath, Transpiler::CACHE_VERSION, $optionsHash);
+            $prevSavedAt = $prevManifest !== null ? $prevManifest['saved_at'] : 0;
+            $newManifestFiles = ($targets !== [] && $prevManifest !== null)
+                ? $prevManifest['files']
+                : [];
+            $manifestDirty = $prevManifest === null;
+        }
+
+        $phase = $checkOnly ? 'check' : 'format';
+        $done = 0;
 
         try {
             foreach ($files as $file) {
                 $done++;
                 if ($emitProgress !== null) {
                     $emitProgress(['phase' => $phase, 'done' => $done, 'total' => $total]);
+                }
+
+                $canonicalFile = '';
+                $srcMtime = 0;
+                $srcSize = 0;
+                $srcSha1 = '';
+                $prevEntry = null;
+
+                if ($useCache) {
+                    $canonicalFile = PathUtil::canonicalize($file);
+                    clearstatcache(true, $file);
+                    $rawMtime = @filemtime($file);
+                    $rawSize = @filesize($file);
+                    $srcMtime = $rawMtime !== false ? $rawMtime : 0;
+                    $srcSize = $rawSize !== false ? $rawSize : 0;
+                    $prevEntry = $prevManifest['files'][$canonicalFile] ?? null;
+
+                    if (
+                        $prevEntry !== null
+                        && $srcMtime === $prevEntry['mtime']
+                        && $srcSize === $prevEntry['size']
+                        && $srcMtime < $prevSavedAt - 1
+                    ) {
+                        $newManifestFiles[$canonicalFile] = $prevEntry;
+                        $unchanged++;
+
+                        continue;
+                    }
                 }
 
                 $source = @file_get_contents($file);
@@ -140,18 +198,67 @@ final class FmtCommand
                     return 1;
                 }
 
+                if ($useCache) {
+                    $srcSha1 = sha1($source);
+
+                    if ($prevEntry !== null && $srcSha1 === $prevEntry['sha1']) {
+                        if ($srcMtime !== $prevEntry['mtime'] || $srcSize !== $prevEntry['size']) {
+                            $manifestDirty = true;
+                        }
+                        $newManifestFiles[$canonicalFile] = [
+                            'mtime' => $srcMtime,
+                            'size' => $srcSize,
+                            'sha1' => $srcSha1,
+                        ];
+                        $unchanged++;
+
+                        continue;
+                    }
+                }
+
                 $formatted = Formatter::format($source, $file, options: $formatOptions);
                 if ($formatted === $source) {
+                    if ($useCache) {
+                        if (
+                            $prevEntry === null
+                            || $prevEntry['sha1'] !== $srcSha1
+                            || $prevEntry['mtime'] !== $srcMtime
+                            || $prevEntry['size'] !== $srcSize
+                        ) {
+                            $manifestDirty = true;
+                        }
+                        $newManifestFiles[$canonicalFile] = [
+                            'mtime' => $srcMtime,
+                            'size' => $srcSize,
+                            'sha1' => $srcSha1,
+                        ];
+                    }
                     $unchanged++;
 
                     continue;
                 }
 
-                if (! $checkOnly && @file_put_contents($file, $formatted) === false) {
-                    $progress?->clear();
-                    $this->writeError($errorStream, 'Could not write formatted output to "' . $file . '".');
+                if (! $checkOnly) {
+                    if (@file_put_contents($file, $formatted) === false) {
+                        $progress?->clear();
+                        $this->writeError($errorStream, 'Could not write formatted output to "' . $file . '".');
 
-                    return 1;
+                        return 1;
+                    }
+
+                    if ($useCache) {
+                        clearstatcache(true, $file);
+                        $writtenMtime = @filemtime($file);
+                        $newManifestFiles[$canonicalFile] = [
+                            'mtime' => $writtenMtime !== false ? $writtenMtime : 0,
+                            'size' => \strlen($formatted),
+                            'sha1' => sha1($formatted),
+                        ];
+                        $manifestDirty = true;
+                    }
+                } elseif ($useCache && isset($newManifestFiles[$canonicalFile])) {
+                    unset($newManifestFiles[$canonicalFile]);
+                    $manifestDirty = true;
                 }
 
                 $changedFiles[] = $file;
@@ -159,6 +266,22 @@ final class FmtCommand
         } finally {
             if ($emitProgress !== null && $total > 0) {
                 $emitProgress(['phase' => 'done']);
+            }
+        }
+
+        if ($useCache && $total > 0) {
+            if ($targets === [] && $prevManifest !== null && \count($newManifestFiles) !== \count($prevManifest['files'])) {
+                $manifestDirty = true;
+            }
+
+            if ($manifestDirty || ! is_file($manifestPath)) {
+                FmtManifest::save($manifestPath, [
+                    'schema_version' => FmtManifest::SCHEMA_VERSION,
+                    'transpiler_version' => Transpiler::CACHE_VERSION,
+                    'options_hash' => $optionsHash,
+                    'saved_at' => time(),
+                    'files' => $newManifestFiles,
+                ]);
             }
         }
 
