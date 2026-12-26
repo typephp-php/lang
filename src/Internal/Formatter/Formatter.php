@@ -518,6 +518,14 @@ final class Formatter
                 && $prev !== null
                 && $prev['tok']->id !== \T_OPEN_TAG;
 
+            $isStatementSemicolon = $text === ';'
+                && $prev !== null
+                && $topKind !== 'paren'
+                && $topKind !== 'declare_paren'
+                && $prev['tok']->id !== \T_OPEN_TAG
+                && $prev['text'] !== ';'
+                && $prev['text'] !== '{';
+
             $needNewline = false;
             $wantBlankLine = false;
 
@@ -606,6 +614,16 @@ final class Formatter
                 ) {
                     $needNewline = true;
                     $wantBlankLine = true;
+                }
+
+                if ($isStatementSemicolon) {
+                    if ($this->options->multilineSemicolon === 'same_line' && ! $prevIsComment) {
+                        $needNewline = false;
+                        $wantBlankLine = false;
+                    } elseif ($this->options->multilineSemicolon === 'new_line' && $continuationActive) {
+                        $needNewline = true;
+                        $wantBlankLine = false;
+                    }
                 }
             }
 

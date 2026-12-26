@@ -294,22 +294,19 @@ describe('Web Account Settings', function (): void {
                     ->where('account.id', $employee->id)
                     ->missing('account.password')
             )
-            ->assertHeader('X-Ok', '1')
-        ;
+            ->assertHeader('X-Ok', '1');
 
         $employee = User::factory()
             ->employee($owner)
             ->create([
                 'username' => 'emp_settings',
-            ])
-        ;
+            ]);
 
         $mapped = $items
             ->map(function (int $n): int {
                 return $n + 1;
             })
-            ->values()
-        ;
+            ->values();
     });
 });
 

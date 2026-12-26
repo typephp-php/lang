@@ -231,4 +231,62 @@ INI);
             ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
+
+    test('enforces multiline_semicolon modes (same_line default, new_line for chained calls, and preserve) while protecting comments', function () {
+        $withNewlineSemi = <<<'TPHP'
+<?php
+
+$this->actingAs($employee, 'web')
+    ->get('/settings/account')
+    ->assertInertia(
+        fn(Assert $page) => $page
+            ->component('settings/Account')
+    )
+;
+
+$this->foo()
+    // keep comment safe
+;
+TPHP;
+
+        $sameLine = Formatter::format($withNewlineSemi, 'src/Semi.tphp');
+        expect($sameLine)->toContain("            ->component('settings/Account')\n    );")
+            ->and($sameLine)->toContain("// keep comment safe\n;")
+            ->and(Formatter::format($sameLine, 'src/Semi.tphp'))->toBe($sameLine)
+        ;
+
+        $withSameLineSemi = <<<'TPHP'
+<?php
+
+$this->actingAs($employee, 'web')
+    ->get('/settings/account')
+    ->assertInertia(
+        fn(Assert $page) => $page
+            ->component('settings/Account')
+    );
+
+$single = $this->foo()->bar();
+$plain = [
+    1,
+    2,
+];
+TPHP;
+
+        $newLineOpts = new FormatOptions(multilineSemicolon: 'new_line');
+        $newLine = Formatter::format($withSameLineSemi, 'src/SemiNewLine.tphp', options: $newLineOpts);
+        expect($newLine)->toContain("    )\n;")
+            ->and($newLine)->toContain('$single = $this->foo()->bar();')
+            ->and($newLine)->toContain("    2,\n];")
+            ->and(Formatter::format($newLine, 'src/SemiNewLine.tphp', options: $newLineOpts))->toBe($newLine)
+        ;
+
+        $preserveOpts = new FormatOptions(multilineSemicolon: 'preserve');
+        expect(Formatter::format($withNewlineSemi, 'src/Semi.tphp', options: $preserveOpts))->toContain("    )\n;")
+            ->and(Formatter::format($withSameLineSemi, 'src/SemiNewLine.tphp', options: $preserveOpts))->toContain('    );')
+        ;
+
+        expect((new FormatOptions(multilineSemicolon: 'same_line'))->cacheHash())
+            ->not()->toBe($newLineOpts->cacheHash())
+        ;
+    });
 });

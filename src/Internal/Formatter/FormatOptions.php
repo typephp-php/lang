@@ -16,6 +16,7 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  *     indent_size: int,
  *     use_tabs: bool,
  *     max_line_length: int|false,
+ *     multiline_semicolon: 'same_line'|'new_line'|'preserve',
  *     short_closure_space: bool,
  *     not_operator_space: bool,
  *     blank_line_between_enum_cases: bool,
@@ -93,6 +94,7 @@ final class FormatOptions
      * @param false|list<PropertySortBucket> $sortProperties
      * @param list<string> $exclude
      * @param array<string, true> $explicitKeys
+     * @param 'same_line'|'new_line'|'preserve' $multilineSemicolon
      */
     public function __construct(
         public readonly int $tabSize = 4,
@@ -108,6 +110,7 @@ final class FormatOptions
         public readonly array $exclude = [],
         public readonly int|false $maxLineLength = 120,
         private readonly array $explicitKeys = [],
+        public readonly string $multilineSemicolon = 'same_line',
     ) {
     }
 
@@ -126,6 +129,7 @@ final class FormatOptions
             'indent_size' => 4,
             'use_tabs' => false,
             'max_line_length' => 120,
+            'multiline_semicolon' => 'same_line',
             'short_closure_space' => false,
             'not_operator_space' => true,
             'blank_line_between_enum_cases' => false,
@@ -165,6 +169,14 @@ final class FormatOptions
                 $maxLineLength = false;
             } elseif (\is_int($rawMax) && $rawMax >= 1) {
                 $maxLineLength = $rawMax;
+            }
+        }
+
+        $multilineSemicolon = $base['multiline_semicolon'];
+        if (\array_key_exists('multiline_semicolon', $overrides) && \is_string($overrides['multiline_semicolon'])) {
+            $lowerSemi = strtolower(trim($overrides['multiline_semicolon']));
+            if ($lowerSemi === 'same_line' || $lowerSemi === 'new_line' || $lowerSemi === 'preserve') {
+                $multilineSemicolon = $lowerSemi;
             }
         }
 
@@ -279,6 +291,7 @@ final class FormatOptions
             'indent_size' => $indentSize,
             'use_tabs' => $useTabs,
             'max_line_length' => $maxLineLength,
+            'multiline_semicolon' => $multilineSemicolon,
             'short_closure_space' => $shortClosureSpace,
             'not_operator_space' => $notOperatorSpace,
             'blank_line_between_enum_cases' => $blankLineBetweenEnumCases,
@@ -311,6 +324,7 @@ final class FormatOptions
             exclude: $config['exclude'],
             maxLineLength: $config['max_line_length'],
             explicitKeys: $explicitKeys,
+            multilineSemicolon: $config['multiline_semicolon'],
         );
     }
 
@@ -413,6 +427,7 @@ final class FormatOptions
             exclude: $this->exclude,
             maxLineLength: $this->maxLineLength,
             explicitKeys: $explicit,
+            multilineSemicolon: $this->multilineSemicolon,
         );
     }
 
@@ -459,6 +474,7 @@ final class FormatOptions
             exclude: $this->exclude,
             maxLineLength: $nextMaxLineLength,
             explicitKeys: $this->explicitKeys,
+            multilineSemicolon: $this->multilineSemicolon,
         );
     }
 
@@ -482,6 +498,7 @@ final class FormatOptions
             exclude: $this->exclude,
             maxLineLength: $this->maxLineLength,
             explicitKeys: $this->explicitKeys,
+            multilineSemicolon: $this->multilineSemicolon,
         );
     }
 
@@ -505,6 +522,7 @@ final class FormatOptions
             exclude: $this->exclude,
             maxLineLength: $this->maxLineLength,
             explicitKeys: $this->explicitKeys,
+            multilineSemicolon: $this->multilineSemicolon,
         );
     }
 
@@ -547,6 +565,7 @@ final class FormatOptions
             'tab_size' => $this->tabSize,
             'insert_spaces' => $this->insertSpaces,
             'max_line_length' => $this->maxLineLength,
+            'multiline_semicolon' => $this->multilineSemicolon,
             'short_closure_space' => $this->shortClosureSpace,
             'not_operator_space' => $this->notOperatorSpace,
             'blank_line_between_enum_cases' => $this->blankLineBetweenEnumCases,

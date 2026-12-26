@@ -250,6 +250,7 @@ final class Lang
      *         indent_size: int,
      *         use_tabs: bool,
      *         max_line_length: int|false,
+     *         multiline_semicolon: 'same_line'|'new_line'|'preserve',
      *         short_closure_space: bool,
      *         not_operator_space: bool,
      *         blank_line_between_enum_cases: bool,
