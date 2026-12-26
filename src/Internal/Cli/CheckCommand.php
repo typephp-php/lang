@@ -11,7 +11,7 @@ use TypePHP\Lang\Internal\Check\CheckProgressRenderer;
 use TypePHP\Lang\Internal\Check\ShadowChecker;
 
 /**
- * `tphp check [--tool=auto|phpstan] [--format=text|json|github] [--shadow-dir=dir] [--fresh] [paths...] [-- <extra-args>]`
+ * `tphp check [--tool=auto|phpstan|psalm] [--format=text|json|github] [--shadow-dir=dir] [--fresh] [paths...] [-- <extra-args>]`
  *
  * @internal
  */

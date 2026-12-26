@@ -57,6 +57,8 @@ final class ShadowChecker
     private const ROOT_CONFIG_FILENAMES = [
         'psalm.xml' => true,
         'psalm.xml.dist' => true,
+        'psalm.dist.xml' => true,
+        'psalm-baseline.xml' => true,
         'mago.toml' => true,
     ];
 
@@ -72,6 +74,7 @@ final class ShadowChecker
     {
         $this->adapters = $adapters ?? [
             new PhpStanAdapter(),
+            new PsalmAdapter(),
         ];
     }
 
@@ -127,7 +130,7 @@ final class ShadowChecker
         $adapter = $resolved['adapter'];
         $binary = $resolved['binary'];
 
-        if ($paths === [] && ! $adapter->hasConfig($normProject, $extraArgs)) {
+        if (($paths === [] || $adapter->requiresConfig()) && ! $adapter->hasConfig($normProject, $extraArgs)) {
             $suggestedPath = is_dir($normProject . '/app') && ! is_dir($normProject . '/src') ? 'app' : 'src';
 
             return [
@@ -182,6 +185,7 @@ final class ShadowChecker
             $normProject,
             $shadowRoot,
             $normalizedTargetAbsPaths,
+            $extraArgs,
             $onProgress,
         );
 
@@ -261,9 +265,18 @@ final class ShadowChecker
             $onProgress(['phase' => 'done']);
         }
 
+        $hasErrors = false;
+        foreach ($remapped as $diag) {
+            if ($diag['severity'] === 'error') {
+                $hasErrors = true;
+
+                break;
+            }
+        }
+
         return [
             'ok' => true,
-            'exitCode' => $remapped !== [] ? 1 : 0,
+            'exitCode' => $hasErrors ? 1 : 0,
             'tool' => $adapter->name(),
             'diagnostics' => $remapped,
             'targets' => $displayTargets,
@@ -420,6 +433,17 @@ final class ShadowChecker
             ];
         }
 
+        $genOffset = $map->generatedPositionToOffset($genLine0, $col1 - 1, utf16: false);
+        if ($map->isSyntheticInsertion($genOffset, $genOffset)) {
+            $relPos = self::findRelocationSourcePosition($map, $genLineStarts, $genCode, $genLine0);
+            if ($relPos !== null) {
+                return [
+                    'line' => $relPos['line'] + 1,
+                    'column' => $relPos['column'] + 1,
+                ];
+            }
+        }
+
         $mapped = $map->toSourcePosition($genLine0, $col1 - 1, utf16: false);
 
         return [
@@ -470,6 +494,7 @@ final class ShadowChecker
      * with transitive ancestor invalidation and orphan pruning.
      *
      * @param list<string>|null $targetAbsPaths Null means check all project `.tphp` files
+     * @param list<string> $extraArgs Raw pass-through CLI flags after `--`
      * @param (callable(ProgressEvent): void)|null $onProgress
      *
      * @return array{diagnostics: list<CheckDiagnostic>, checkedFiles: int, recompiledFiles: int, skippedFiles: int, shadowAutoloadPath: string, symbolMap: array<string, string>}
@@ -480,6 +505,7 @@ final class ShadowChecker
         string $projectRoot,
         string $shadowRoot,
         ?array $targetAbsPaths,
+        array $extraArgs = [],
         ?callable $onProgress = null,
     ): array {
         if (! is_dir($shadowRoot)) {
@@ -527,7 +553,7 @@ final class ShadowChecker
                 $lower = strtolower($filename);
                 $ext = strtolower($current->getExtension());
 
-                if ($ext === 'tphp' || $ext === 'php' || $ext === 'stub') {
+                if ($ext === 'tphp' || $ext === 'php' || $ext === 'stub' || $ext === 'phpstub') {
                     return true;
                 }
 
@@ -556,6 +582,32 @@ final class ShadowChecker
             } else {
                 $copyConfigFiles[] = $norm;
             }
+        }
+
+        /** @var array<string, true> $knownProjectFiles */
+        $knownProjectFiles = [];
+        foreach ($tphpFiles as $f) {
+            $knownProjectFiles[$f] = true;
+        }
+        foreach ($phpFiles as $f) {
+            $knownProjectFiles[$f] = true;
+        }
+        foreach ($copyConfigFiles as $f) {
+            $knownProjectFiles[$f] = true;
+        }
+
+        foreach ($adapter->extraShadowFiles($projectRoot, $extraArgs) as $extraFile) {
+            $real = realpath($extraFile);
+            $norm = UriMapper::normalizePath($real !== false ? $real : $extraFile);
+            if (isset($knownProjectFiles[$norm]) || ! is_file($norm)) {
+                continue;
+            }
+            $relExtra = UriMapper::relativePathIfInside($norm, $projectRoot);
+            if ($relExtra === null || str_starts_with(strtolower($relExtra), 'vendor/')) {
+                continue;
+            }
+            $knownProjectFiles[$norm] = true;
+            $copyConfigFiles[] = $norm;
         }
 
         /** @var array<string, true> $expectedShadowFiles */
