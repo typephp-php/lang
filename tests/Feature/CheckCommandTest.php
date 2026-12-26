@@ -234,6 +234,16 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
                 {
                     return $content;
                 }
+
+                public function requiresConfig(): bool
+                {
+                    return false;
+                }
+
+                public function extraShadowFiles(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
+                }
             };
 
             $checker = new ShadowChecker([$fakeAdapter]);
@@ -319,6 +329,16 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
                 public function prepareConfigContent(string $relativePath, string $content): string
                 {
                     return $content;
+                }
+
+                public function requiresConfig(): bool
+                {
+                    return false;
+                }
+
+                public function extraShadowFiles(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
                 }
             };
 
@@ -660,6 +680,16 @@ PHP;
                 public function prepareConfigContent(string $relativePath, string $content): string
                 {
                     return $content;
+                }
+
+                public function requiresConfig(): bool
+                {
+                    return false;
+                }
+
+                public function extraShadowFiles(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
                 }
             };
 

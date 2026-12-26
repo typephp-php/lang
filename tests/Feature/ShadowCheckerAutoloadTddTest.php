@@ -74,6 +74,16 @@ TPHP);
                     return $content;
                 }
 
+                public function requiresConfig(): bool
+                {
+                    return false;
+                }
+
+                public function extraShadowFiles(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
+                }
+
                 public function buildCommand(string $binary, array $paths, array $extraArgs): array
                 {
                     return [
@@ -156,6 +166,16 @@ TPHP);
                 public function prepareConfigContent(string $relativePath, string $content): string
                 {
                     return $content;
+                }
+
+                public function requiresConfig(): bool
+                {
+                    return false;
+                }
+
+                public function extraShadowFiles(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
                 }
 
                 public function buildCommand(string $binary, array $paths, array $extraArgs): array
