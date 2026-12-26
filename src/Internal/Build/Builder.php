@@ -54,6 +54,7 @@ final class Builder
      * inside `out_dir`, updates the incremental build manifest, and runs `hooks.after_build`.
      *
      * @param (callable(BuildProgressEvent): void)|null $onProgress
+     * @param list<string> $extraExclude Additional unconditional exclude patterns (globs, dirs, or file paths)
      *
      * @return array{
      *     total: int,
@@ -80,6 +81,7 @@ final class Builder
         bool $runHooks = true,
         bool $incremental = true,
         ?callable $onProgress = null,
+        array $extraExclude = [],
     ): array {
         $startedAt = hrtime(true);
         $projectRoot = Config::getProjectRoot();
@@ -98,7 +100,7 @@ final class Builder
         }
         $prevBuiltAt = $prevManifest !== null ? $prevManifest['built_at'] : 0;
 
-        $sourceFiles = self::findSourceFiles($projectRoot, $resolvedOutDir);
+        $sourceFiles = self::findSourceFiles($projectRoot, $resolvedOutDir, extraExclude: $extraExclude);
         $total = \count($sourceFiles);
         $compiled = 0;
         $skipped = 0;
@@ -271,17 +273,14 @@ final class Builder
                         && $srcState['unchanged']
                         && $ancestorsHash === $prevEntry['ancestors_hash']
                         && ! ($rewriteOptionChanged && $prevEntry['has_require'])
+                        && ! ($effectiveRewriteRequires && $prevEntry['has_require'] && ($compiledSetChanged || $copyPhpOptionChanged))
                         && self::isOutputIntact($targetPhp, $prevEntry, $prevBuiltAt);
 
                     if ($canSkip) {
                         $needsRecompileForRequires = false;
                         $cachedRequireDiags = $prevEntry['require_diagnostics'];
 
-                        if (
-                            $effectiveRewriteRequires
-                            && $prevEntry['has_require']
-                            && ($compiledSetChanged || $copyPhpOptionChanged || $cachedRequireDiags !== [])
-                        ) {
+                        if ($effectiveRewriteRequires && $prevEntry['has_require'] && $cachedRequireDiags !== []) {
                             $existingPhp = @file_get_contents($targetPhp);
                             if (\is_string($existingPhp)) {
                                 $checkRewrite = AotRequireRewriter::rewrite(
@@ -415,7 +414,12 @@ final class Builder
             }
 
             if ($resolvedOutDir !== null && $effectiveCopyPhp) {
-                $phpCandidates = self::findPhpFiles($projectRoot, $resolvedOutDir, includeExtensions: false);
+                $phpCandidates = self::findPhpFiles(
+                    $projectRoot,
+                    $resolvedOutDir,
+                    includeExtensions: false,
+                    extraExclude: $extraExclude,
+                );
                 $copyTotal = \count($phpCandidates);
                 $copyDone = 0;
 
@@ -792,7 +796,9 @@ final class Builder
 
     /**
      * Discovers all `.tphp` files matching configured `paths` (and optionally registered
-     * extension `lang.paths`) while honoring `exclude` globs.
+     * extension `lang.paths`) while honoring `exclude` globs and `$extraExclude`.
+     *
+     * @param list<string> $extraExclude
      *
      * @return list<string>
      */
@@ -800,13 +806,16 @@ final class Builder
         ?string $projectRoot = null,
         ?string $resolvedOutDir = null,
         bool $includeExtensions = true,
+        array $extraExclude = [],
     ): array {
-        return self::findFilesByExtension('tphp', $projectRoot, $resolvedOutDir, $includeExtensions);
+        return self::findFilesByExtension('tphp', $projectRoot, $resolvedOutDir, $includeExtensions, $extraExclude);
     }
 
     /**
      * Discovers all `.php` files matching configured `paths` (and optionally registered
-     * extension `lang.paths`) while honoring `exclude` globs.
+     * extension `lang.paths`) while honoring `exclude` globs and `$extraExclude`.
+     *
+     * @param list<string> $extraExclude
      *
      * @return list<string>
      */
@@ -814,11 +823,14 @@ final class Builder
         ?string $projectRoot = null,
         ?string $resolvedOutDir = null,
         bool $includeExtensions = false,
+        array $extraExclude = [],
     ): array {
-        return self::findFilesByExtension('php', $projectRoot, $resolvedOutDir, $includeExtensions);
+        return self::findFilesByExtension('php', $projectRoot, $resolvedOutDir, $includeExtensions, $extraExclude);
     }
 
     /**
+     * @param list<string> $extraExclude
+     *
      * @return list<string>
      */
     private static function findFilesByExtension(
@@ -826,10 +838,13 @@ final class Builder
         ?string $projectRoot,
         ?string $resolvedOutDir,
         bool $includeExtensions,
+        array $extraExclude = [],
     ): array {
         $root = $projectRoot ?? Config::getProjectRoot();
         $paths = Config::getPaths();
-        $excludes = Config::getExclude();
+        $configExcludes = Config::getExclude();
+        $normalizedExtra = self::mergeExcludes([], $extraExclude, $root);
+        $excludes = self::mergeExcludes($configExcludes, $normalizedExtra, $root);
         $canonicalOutDir = $resolvedOutDir !== null ? PathUtil::canonicalize($resolvedOutDir) : null;
 
         /** @var array<string, true> $seen */
@@ -837,16 +852,17 @@ final class Builder
         /** @var list<string> $matched */
         $matched = [];
 
-        self::scanSourceGroup($paths, $excludes, $root, $canonicalOutDir, $seen, $matched, $extension);
+        self::scanSourceGroup($paths, $excludes, $root, $canonicalOutDir, $seen, $matched, $extension, $normalizedExtra);
 
         if ($includeExtensions) {
             $extensionPaths = Config::getExtensionPaths();
             if ($extensionPaths !== []) {
-                $extensionExcludes = array_values(array_filter(
-                    $excludes,
+                $baseExtensionExcludes = array_values(array_filter(
+                    $configExcludes,
                     static fn (string $pattern): bool => ! self::isGenericVendorExclude($pattern),
                 ));
-                self::scanSourceGroup($extensionPaths, $extensionExcludes, $root, $canonicalOutDir, $seen, $matched, $extension);
+                $extensionExcludes = self::mergeExcludes($baseExtensionExcludes, $normalizedExtra, $root);
+                self::scanSourceGroup($extensionPaths, $extensionExcludes, $root, $canonicalOutDir, $seen, $matched, $extension, $normalizedExtra);
             }
         }
 
@@ -860,6 +876,7 @@ final class Builder
      * @param list<string> $excludes
      * @param array<string, true> $seen
      * @param list<string> $matched
+     * @param list<string> $extraExcludes
      */
     private static function scanSourceGroup(
         array $paths,
@@ -869,6 +886,7 @@ final class Builder
         array &$seen,
         array &$matched,
         string $extension = 'tphp',
+        array $extraExcludes = [],
     ): void {
         $scanRoots = self::resolveScanRoots($paths, $root);
         if ($scanRoots === []) {
@@ -881,7 +899,11 @@ final class Builder
                     continue;
                 }
                 $normFile = PathUtil::canonicalize($scanRoot);
-                if (! isset($seen[$normFile]) && PathMatcher::isPathIncluded($normFile, $paths, $excludes, '', $root)) {
+                if (
+                    ! isset($seen[$normFile])
+                    && PathMatcher::isPathIncluded($normFile, $paths, $excludes, '', $root)
+                    && ($extraExcludes === [] || PathMatcher::isPathIncluded($normFile, ['**'], $extraExcludes, '', $root))
+                ) {
                     $seen[$normFile] = true;
                     $matched[] = $normFile;
                 }
@@ -896,7 +918,7 @@ final class Builder
             $dirIterator = new RecursiveDirectoryIterator($scanRoot, FilesystemIterator::SKIP_DOTS);
             $filterIterator = new RecursiveCallbackFilterIterator(
                 $dirIterator,
-                static function (mixed $current) use ($excludes, $root, $canonicalOutDir, $extension): bool {
+                static function (mixed $current) use ($excludes, $extraExcludes, $root, $canonicalOutDir, $extension): bool {
                     if (! ($current instanceof SplFileInfo)) {
                         return false;
                     }
@@ -920,6 +942,10 @@ final class Builder
                         return false;
                     }
 
+                    if ($extraExcludes !== [] && ! PathMatcher::isPathIncluded($normDir . '/__tphp_probe__/__tphp_probe__', ['**'], $extraExcludes, '', $root)) {
+                        return false;
+                    }
+
                     return true;
                 },
             );
@@ -936,7 +962,11 @@ final class Builder
                     continue;
                 }
 
-                if (! isset($seen[$normFile]) && PathMatcher::isPathIncluded($normFile, $paths, $excludes, '', $root)) {
+                if (
+                    ! isset($seen[$normFile])
+                    && PathMatcher::isPathIncluded($normFile, $paths, $excludes, '', $root)
+                    && ($extraExcludes === [] || PathMatcher::isPathIncluded($normFile, ['**'], $extraExcludes, '', $root))
+                ) {
                     $seen[$normFile] = true;
                     $matched[] = $normFile;
                 }
@@ -949,6 +979,50 @@ final class Builder
         $norm = trim(str_replace('\\', '/', $pattern));
 
         return $norm === 'vendor' || $norm === 'vendor/' || $norm === 'vendor/**' || $norm === 'vendor/*';
+    }
+
+    /**
+     * @param list<string> $base
+     * @param list<string> $extra
+     *
+     * @return list<string>
+     */
+    private static function mergeExcludes(array $base, array $extra, string $projectRoot): array
+    {
+        if ($extra === []) {
+            return $base;
+        }
+
+        $merged = $base;
+        foreach ($extra as $pattern) {
+            $normalized = self::normalizeExcludePattern($pattern, $projectRoot);
+            if ($normalized !== '' && ! \in_array($normalized, $merged, true)) {
+                $merged[] = $normalized;
+            }
+        }
+
+        return $merged;
+    }
+
+    private static function normalizeExcludePattern(string $pattern, string $projectRoot): string
+    {
+        $norm = str_replace('\\', '/', trim($pattern));
+        if ($norm === '') {
+            return '';
+        }
+
+        if (str_ends_with($norm, '/') && $norm !== '/') {
+            return $norm . '**';
+        }
+
+        if (! str_contains($norm, '*')) {
+            $abs = PathUtil::resolveProjectPath($norm, $projectRoot);
+            if (is_dir($abs)) {
+                return rtrim($norm, '/') . '/**';
+            }
+        }
+
+        return $norm;
     }
 
     /**
