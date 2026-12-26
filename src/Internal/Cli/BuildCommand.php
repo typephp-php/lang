@@ -41,6 +41,8 @@ final class BuildCommand
         $runHooks = true;
         $incremental = true;
         $noProgress = false;
+        /** @var list<string> $excludes */
+        $excludes = [];
         $count = \count($args);
 
         for ($i = 0; $i < $count; $i++) {
@@ -126,6 +128,29 @@ final class BuildCommand
 
                 continue;
             }
+            if (str_starts_with($arg, '--exclude=')) {
+                $val = trim(substr($arg, 10));
+                if ($val === '') {
+                    $this->writeCliError($errorStream, 'Option --exclude requires a non-empty path or glob pattern.');
+
+                    return 1;
+                }
+                $excludes[] = $val;
+
+                continue;
+            }
+            if ($arg === '--exclude') {
+                $next = $args[$i + 1] ?? null;
+                if ($next === null || trim($next) === '' || str_starts_with($next, '-')) {
+                    $this->writeCliError($errorStream, 'Option --exclude requires a path or glob pattern.');
+
+                    return 1;
+                }
+                $excludes[] = trim($next);
+                $i++;
+
+                continue;
+            }
             if (str_starts_with($arg, '--bridge=')) {
                 $val = trim(substr($arg, 9));
                 if ($val === '') {
@@ -201,6 +226,7 @@ final class BuildCommand
                 runHooks: $runHooks,
                 incremental: $incremental,
                 onProgress: $progress !== null ? $progress->handle(...) : null,
+                extraExclude: $excludes,
             );
         } catch (Throwable $e) {
             $progress?->clear();
