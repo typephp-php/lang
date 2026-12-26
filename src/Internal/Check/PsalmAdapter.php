@@ -216,7 +216,10 @@ final class PsalmAdapter implements AnalyzerAdapter
 
     public function prepareConfigContent(string $relativePath, string $content): string
     {
-        $lower = strtolower($relativePath);
+        $lower = strtolower(str_replace('\\', '/', $relativePath));
+        if (str_starts_with($lower, 'var/cache/')) {
+            return $content;
+        }
         if (! str_ends_with($lower, '.xml') && ! str_ends_with($lower, '.xml.dist')) {
             return $content;
         }
@@ -265,6 +268,20 @@ final class PsalmAdapter implements AnalyzerAdapter
                     $resolved = self::resolveRelativeOrRootPath($refDir, $baseDir, $root, expectDir: true);
                     if ($resolved !== null) {
                         $addPath($resolved);
+                    }
+                }
+
+                if ($meta['hasSymfonyPlugin'] && ! $meta['hasExplicitContainerXml']) {
+                    foreach ([
+                        'var/cache/dev/App_KernelDevDebugContainer.xml',
+                        'var/cache/test/App_KernelTestDebugContainer.xml',
+                    ] as $defaultContainerXml) {
+                        $resolved = self::resolveRelativeOrRootPath($defaultContainerXml, $root, $root, expectDir: false);
+                        if ($resolved !== null) {
+                            $addPath($resolved);
+
+                            break;
+                        }
                     }
                 }
             }
@@ -481,7 +498,9 @@ final class PsalmAdapter implements AnalyzerAdapter
      *     cacheDirectory: ?string,
      *     projectPaths: list<string>,
      *     referencedFiles: list<string>,
-     *     referencedDirs: list<string>
+     *     referencedDirs: list<string>,
+     *     hasSymfonyPlugin: bool,
+     *     hasExplicitContainerXml: bool
      * }
      */
     private static function parseConfigXmlMetadata(string $content): array
@@ -490,6 +509,8 @@ final class PsalmAdapter implements AnalyzerAdapter
         $pos = 0;
         $resolveFromConfigFile = true;
         $cacheDirectory = null;
+        $hasSymfonyPlugin = false;
+        $hasExplicitContainerXml = false;
         /** @var list<string> $projectPaths */
         $projectPaths = [];
         /** @var list<string> $referencedFiles */
@@ -571,6 +592,25 @@ final class PsalmAdapter implements AnalyzerAdapter
                 $attrMap[strtolower($attr['name'])] = trim(substr($content, $attr['valStart'], $attr['valEnd'] - $attr['valStart']));
             }
 
+            if ($lowerTag === 'pluginclass') {
+                $cls = ltrim($attrMap['class'] ?? '', '\\');
+                if (strcasecmp($cls, 'Psalm\\SymfonyPsalmPlugin\\Plugin') === 0) {
+                    $hasSymfonyPlugin = true;
+                }
+            } elseif ($lowerTag === 'containerxml' && ! $tagInfo['selfClosing']) {
+                $closePos = stripos($content, '</containerXml>', $tagInfo['end']);
+                if ($closePos !== false) {
+                    $innerPath = trim(substr($content, $tagInfo['end'], $closePos - $tagInfo['end']));
+                    if ($innerPath !== '') {
+                        $referencedFiles[] = $innerPath;
+                        $hasExplicitContainerXml = true;
+                    }
+                    $pos = $closePos + 15;
+
+                    continue;
+                }
+            }
+
             if ($lowerTag === 'psalm') {
                 if (isset($attrMap['resolvefromconfigfile'])) {
                     $val = strtolower($attrMap['resolvefromconfigfile']);
@@ -637,6 +677,8 @@ final class PsalmAdapter implements AnalyzerAdapter
             'projectPaths' => $projectPaths,
             'referencedFiles' => $referencedFiles,
             'referencedDirs' => $referencedDirs,
+            'hasSymfonyPlugin' => $hasSymfonyPlugin,
+            'hasExplicitContainerXml' => $hasExplicitContainerXml,
         ];
     }
 

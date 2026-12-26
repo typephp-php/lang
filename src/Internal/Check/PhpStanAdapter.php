@@ -34,8 +34,40 @@ final class PhpStanAdapter implements AnalyzerAdapter
     {
         $root = rtrim(str_replace('\\', '/', $projectRoot), '/');
         $configFile = self::resolveActiveConfigFile($root, $extraArgs);
+        if ($configFile === null) {
+            return [];
+        }
 
-        return $configFile !== null ? [$configFile] : [];
+        $files = [$configFile];
+
+        $content = @file_get_contents($configFile);
+        if (\is_string($content) && $content !== '') {
+            $containerXmlPath = self::extractNeonSymfonyContainerXmlPath($content);
+            if ($containerXmlPath !== null) {
+                $norm = str_replace('\\', '/', $containerXmlPath);
+                if (stripos($norm, '%currentWorkingDirectory%/') === 0) {
+                    $resolved = $root . '/' . substr($norm, 26);
+                } elseif (str_contains($norm, '%')) {
+                    $resolved = null;
+                } elseif (PathUtil::isAbsolute($norm)) {
+                    $resolved = $norm;
+                } else {
+                    $configDir = rtrim(str_replace('\\', '/', \dirname($configFile)), '/');
+                    $resolved = $configDir . '/' . ltrim($norm, '/');
+                }
+
+                if ($resolved !== null && is_file($resolved)) {
+                    $real = realpath($resolved);
+                    $normResolved = rtrim(str_replace('\\', '/', $real !== false ? $real : $resolved), '/');
+                    $normConfig = rtrim(str_replace('\\', '/', $configFile), '/');
+                    if ($normResolved !== $normConfig) {
+                        $files[] = $normResolved;
+                    }
+                }
+            }
+        }
+
+        return $files;
     }
 
     public function preservedShadowDirs(string $projectRoot, array $extraArgs = []): array
@@ -875,6 +907,65 @@ final class PhpStanAdapter implements AnalyzerAdapter
             }
 
             if ($inParameters && $lowerKey === 'tmpdir') {
+                $scalar = self::unquoteNeonScalar(substr($trimmedLeft, $colonPos + 1));
+
+                return $scalar !== '' ? $scalar : null;
+            }
+        }
+
+        return null;
+    }
+
+    private static function extractNeonSymfonyContainerXmlPath(string $content): ?string
+    {
+        if (stripos($content, 'containerxmlpath') === false) {
+            return null;
+        }
+
+        $lines = explode("\n", str_replace("\r\n", "\n", $content));
+        $inParameters = false;
+        $parametersIndent = 0;
+        $inSymfony = false;
+        $symfonyIndent = 0;
+
+        foreach ($lines as $line) {
+            $trimmedLeft = ltrim($line, " \t");
+            if ($trimmedLeft === '' || str_starts_with($trimmedLeft, '#')) {
+                continue;
+            }
+
+            $indent = self::indentWidth($line);
+            if ($inSymfony && $indent <= $symfonyIndent) {
+                $inSymfony = false;
+            }
+            if ($inParameters && $indent <= $parametersIndent) {
+                $inParameters = false;
+                $inSymfony = false;
+            }
+
+            $colonPos = strpos($trimmedLeft, ':');
+            if ($colonPos === false || str_starts_with($trimmedLeft, '-') || self::isQuotedPrefix($trimmedLeft, $colonPos)) {
+                continue;
+            }
+
+            $lowerKey = strtolower(rtrim(substr($trimmedLeft, 0, $colonPos), " \t"));
+            if ($indent === 0) {
+                if ($lowerKey === 'parameters' || $lowerKey === 'parameters!') {
+                    $inParameters = true;
+                    $parametersIndent = 0;
+                }
+
+                continue;
+            }
+
+            if ($inParameters && ! $inSymfony && ($lowerKey === 'symfony' || $lowerKey === 'symfony!')) {
+                $inSymfony = true;
+                $symfonyIndent = $indent;
+
+                continue;
+            }
+
+            if ($inSymfony && $lowerKey === 'containerxmlpath') {
                 $scalar = self::unquoteNeonScalar(substr($trimmedLeft, $colonPos + 1));
 
                 return $scalar !== '' ? $scalar : null;
