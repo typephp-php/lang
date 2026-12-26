@@ -232,8 +232,8 @@ final class PsalmAdapter implements AnalyzerAdapter
         /** @var array<string, true> $seen */
         $seen = [];
 
-        $addFile = static function (string $path) use (&$files, &$seen): void {
-            if (! is_file($path)) {
+        $addPath = static function (string $path) use (&$files, &$seen): void {
+            if (! is_file($path) && ! is_dir($path)) {
                 return;
             }
             $real = realpath($path);
@@ -246,7 +246,7 @@ final class PsalmAdapter implements AnalyzerAdapter
 
         $configFile = self::resolveActiveConfigFile($root, $extraArgs);
         if ($configFile !== null) {
-            $addFile($configFile);
+            $addPath($configFile);
 
             $content = @file_get_contents($configFile);
             if (\is_string($content) && $content !== '') {
@@ -255,18 +255,25 @@ final class PsalmAdapter implements AnalyzerAdapter
                 $baseDir = $meta['resolveFromConfigFile'] ? $configDir : $root;
 
                 foreach ($meta['referencedFiles'] as $refPath) {
-                    $resolved = self::resolveRelativeOrRootFile($refPath, $baseDir, $root);
+                    $resolved = self::resolveRelativeOrRootPath($refPath, $baseDir, $root, expectDir: false);
                     if ($resolved !== null) {
-                        $addFile($resolved);
+                        $addPath($resolved);
+                    }
+                }
+
+                foreach ($meta['referencedDirs'] as $refDir) {
+                    $resolved = self::resolveRelativeOrRootPath($refDir, $baseDir, $root, expectDir: true);
+                    if ($resolved !== null) {
+                        $addPath($resolved);
                     }
                 }
             }
         }
 
         foreach (self::extractBaselineFlagPaths($extraArgs) as $baselineArg) {
-            $resolved = self::resolveRelativeOrRootFile($baselineArg, $root, $root);
+            $resolved = self::resolveRelativeOrRootPath($baselineArg, $root, $root, expectDir: false);
             if ($resolved !== null) {
-                $addFile($resolved);
+                $addPath($resolved);
             }
         }
 
@@ -473,7 +480,8 @@ final class PsalmAdapter implements AnalyzerAdapter
      *     resolveFromConfigFile: bool,
      *     cacheDirectory: ?string,
      *     projectPaths: list<string>,
-     *     referencedFiles: list<string>
+     *     referencedFiles: list<string>,
+     *     referencedDirs: list<string>
      * }
      */
     private static function parseConfigXmlMetadata(string $content): array
@@ -486,6 +494,8 @@ final class PsalmAdapter implements AnalyzerAdapter
         $projectPaths = [];
         /** @var list<string> $referencedFiles */
         $referencedFiles = [];
+        /** @var list<string> $referencedDirs */
+        $referencedDirs = [];
         /** @var list<string> $stack */
         $stack = [];
 
@@ -575,7 +585,28 @@ final class PsalmAdapter implements AnalyzerAdapter
                 if (isset($attrMap['cachedirectory']) && $attrMap['cachedirectory'] !== '') {
                     $cacheDirectory = $attrMap['cachedirectory'];
                 }
-            } elseif ($parentTag === 'projectfiles' && ($lowerTag === 'directory' || $lowerTag === 'file')) {
+            } elseif ($lowerTag === 'directory') {
+                $rawName = $attrMap['name'] ?? '';
+                if ($rawName !== '') {
+                    $norm = str_replace('\\', '/', $rawName);
+                    if (str_starts_with($norm, './') && \strlen($norm) > 2) {
+                        $norm = substr($norm, 2);
+                    }
+                    if ($parentTag === 'projectfiles' && ! \in_array($norm, $projectPaths, true)) {
+                        $projectPaths[] = $norm;
+                    }
+                    $lowerNorm = strtolower(trim($norm, '/'));
+                    if (
+                        $lowerNorm !== ''
+                        && $lowerNorm !== 'vendor'
+                        && ! str_starts_with($lowerNorm, 'vendor/')
+                        && ! str_contains($norm, '*')
+                        && ! \in_array($norm, $referencedDirs, true)
+                    ) {
+                        $referencedDirs[] = $norm;
+                    }
+                }
+            } elseif ($parentTag === 'projectfiles' && $lowerTag === 'file') {
                 $rawName = $attrMap['name'] ?? '';
                 if ($rawName !== '') {
                     $norm = str_replace('\\', '/', $rawName);
@@ -605,6 +636,7 @@ final class PsalmAdapter implements AnalyzerAdapter
             'cacheDirectory' => $cacheDirectory,
             'projectPaths' => $projectPaths,
             'referencedFiles' => $referencedFiles,
+            'referencedDirs' => $referencedDirs,
         ];
     }
 
@@ -831,26 +863,36 @@ final class PsalmAdapter implements AnalyzerAdapter
         return $paths;
     }
 
-    private static function resolveRelativeOrRootFile(string $entry, string $primaryDir, string $projectRoot): ?string
-    {
+    private static function resolveRelativeOrRootPath(
+        string $entry,
+        string $primaryDir,
+        string $projectRoot,
+        bool $expectDir = false,
+    ): ?string {
         $norm = str_replace('\\', '/', trim($entry));
-        if ($norm === '') {
+        if ($norm === '' || str_contains($norm, '*')) {
             return null;
         }
 
-        if (PathUtil::isAbsolute($norm)) {
-            return is_file($norm) ? $norm : null;
+        $exists = static fn (string $p): bool => $expectDir ? is_dir($p) : is_file($p);
+
+        if (PathUtil::isAbsolute($norm) && $exists($norm)) {
+            return $norm;
         }
 
         $rel = ltrim($norm, '/');
+        if ($rel === '') {
+            return null;
+        }
+
         $primary = $primaryDir . '/' . $rel;
-        if (is_file($primary)) {
+        if ($exists($primary)) {
             return $primary;
         }
 
         $fallback = $projectRoot . '/' . $rel;
 
-        return is_file($fallback) ? $fallback : null;
+        return $exists($fallback) ? $fallback : null;
     }
 
     /**

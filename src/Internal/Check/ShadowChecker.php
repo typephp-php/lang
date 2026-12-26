@@ -662,6 +662,7 @@ final class ShadowChecker
                     || $ext === 'php'
                     || $ext === 'stub'
                     || $ext === 'phpstub'
+                    || $ext === 'stubphp'
                     || str_ends_with($lower, '.neon')
                     || str_ends_with($lower, '.neon.dist');
 
@@ -715,14 +716,30 @@ final class ShadowChecker
             $knownProjectFiles[$f] = true;
         }
 
-        foreach ($adapter->extraShadowFiles($projectRoot, $extraArgs) as $extraFile) {
-            $real = realpath($extraFile);
-            $norm = UriMapper::normalizePath($real !== false ? $real : $extraFile);
-            if (isset($knownProjectFiles[$norm]) || ! is_file($norm)) {
-                continue;
-            }
+        /** @var list<string> $expectedShadowDirs */
+        $expectedShadowDirs = [];
+
+        foreach ($adapter->extraShadowFiles($projectRoot, $extraArgs) as $extraEntry) {
+            $real = realpath($extraEntry);
+            $norm = UriMapper::normalizePath($real !== false ? $real : $extraEntry);
             $relExtra = UriMapper::relativePathIfInside($norm, $projectRoot);
             if ($relExtra === null || str_starts_with(strtolower($relExtra), 'vendor/')) {
+                continue;
+            }
+
+            if (is_dir($norm)) {
+                $shadowExtraDir = $shadowRoot . '/' . $relExtra;
+                if (! is_dir($shadowExtraDir)) {
+                    @mkdir($shadowExtraDir, 0775, true);
+                }
+                if (! \in_array($shadowExtraDir, $expectedShadowDirs, true)) {
+                    $expectedShadowDirs[] = $shadowExtraDir;
+                }
+
+                continue;
+            }
+
+            if (isset($knownProjectFiles[$norm]) || ! is_file($norm)) {
                 continue;
             }
             $knownProjectFiles[$norm] = true;
@@ -1063,8 +1080,6 @@ final class ShadowChecker
             $shadowAutoloadPath = '';
         }
 
-        /** @var list<string> $expectedShadowDirs */
-        $expectedShadowDirs = [];
         foreach ($explicitTargets as $targetAbs) {
             if (! is_dir($targetAbs)) {
                 continue;
@@ -1077,7 +1092,9 @@ final class ShadowChecker
             if (! is_dir($shadowDirTarget)) {
                 @mkdir($shadowDirTarget, 0775, true);
             }
-            $expectedShadowDirs[] = $shadowDirTarget;
+            if (! \in_array($shadowDirTarget, $expectedShadowDirs, true)) {
+                $expectedShadowDirs[] = $shadowDirTarget;
+            }
         }
 
         self::pruneStaleShadowFiles($shadowRoot, $expectedShadowFiles, $preservedShadowDirs, $expectedShadowDirs);
@@ -1551,7 +1568,9 @@ final class ShadowChecker
             if ($normCfg === '' || $normCfg === '.') {
                 continue;
             }
-            $abs = PathUtil::isAbsolute($normCfg) ? $normCfg : ($projectRoot . '/' . ltrim($normCfg, '/'));
+            $abs = (PathUtil::isAbsolute($normCfg) && file_exists($normCfg))
+                ? $normCfg
+                : ($projectRoot . '/' . ltrim($normCfg, '/'));
             $addTarget($abs);
         }
 
