@@ -20,6 +20,8 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  *     short_closure_space: bool,
  *     not_operator_space: bool,
  *     blank_line_between_enum_cases: bool,
+ *     blank_line_between_constants: bool,
+ *     blank_line_between_properties: bool,
  *     multiline_docblocks: bool,
  *     sort_imports: false|'alpha'|'length',
  *     new_without_parentheses: bool|'auto',
@@ -102,6 +104,8 @@ final class FormatOptions
         public readonly bool $shortClosureSpace = false,
         public readonly bool $notOperatorSpace = true,
         public readonly bool $blankLineBetweenEnumCases = false,
+        public readonly bool $blankLineBetweenConstants = true,
+        public readonly bool $blankLineBetweenProperties = true,
         public readonly bool $multilineDocblocks = false,
         public readonly false|string $sortImports = false,
         public readonly bool|string $newWithoutParentheses = false,
@@ -133,6 +137,8 @@ final class FormatOptions
             'short_closure_space' => false,
             'not_operator_space' => true,
             'blank_line_between_enum_cases' => false,
+            'blank_line_between_constants' => true,
+            'blank_line_between_properties' => true,
             'multiline_docblocks' => false,
             'sort_imports' => false,
             'new_without_parentheses' => false,
@@ -193,6 +199,16 @@ final class FormatOptions
         $blankLineBetweenEnumCases = $base['blank_line_between_enum_cases'];
         if (\array_key_exists('blank_line_between_enum_cases', $overrides) && \is_bool($overrides['blank_line_between_enum_cases'])) {
             $blankLineBetweenEnumCases = $overrides['blank_line_between_enum_cases'];
+        }
+
+        $blankLineBetweenConstants = $base['blank_line_between_constants'];
+        if (\array_key_exists('blank_line_between_constants', $overrides) && \is_bool($overrides['blank_line_between_constants'])) {
+            $blankLineBetweenConstants = $overrides['blank_line_between_constants'];
+        }
+
+        $blankLineBetweenProperties = $base['blank_line_between_properties'];
+        if (\array_key_exists('blank_line_between_properties', $overrides) && \is_bool($overrides['blank_line_between_properties'])) {
+            $blankLineBetweenProperties = $overrides['blank_line_between_properties'];
         }
 
         $multilineDocblocks = $base['multiline_docblocks'];
@@ -295,6 +311,8 @@ final class FormatOptions
             'short_closure_space' => $shortClosureSpace,
             'not_operator_space' => $notOperatorSpace,
             'blank_line_between_enum_cases' => $blankLineBetweenEnumCases,
+            'blank_line_between_constants' => $blankLineBetweenConstants,
+            'blank_line_between_properties' => $blankLineBetweenProperties,
             'multiline_docblocks' => $multilineDocblocks,
             'sort_imports' => $sortImports,
             'new_without_parentheses' => $newWithoutParens,
@@ -316,6 +334,8 @@ final class FormatOptions
             shortClosureSpace: $config['short_closure_space'],
             notOperatorSpace: $config['not_operator_space'],
             blankLineBetweenEnumCases: $config['blank_line_between_enum_cases'],
+            blankLineBetweenConstants: $config['blank_line_between_constants'],
+            blankLineBetweenProperties: $config['blank_line_between_properties'],
             multilineDocblocks: $config['multiline_docblocks'],
             sortImports: $config['sort_imports'],
             newWithoutParentheses: $config['new_without_parentheses'],
@@ -419,6 +439,8 @@ final class FormatOptions
             shortClosureSpace: $this->shortClosureSpace,
             notOperatorSpace: $this->notOperatorSpace,
             blankLineBetweenEnumCases: $this->blankLineBetweenEnumCases,
+            blankLineBetweenConstants: $this->blankLineBetweenConstants,
+            blankLineBetweenProperties: $this->blankLineBetweenProperties,
             multilineDocblocks: $this->multilineDocblocks,
             sortImports: $this->sortImports,
             newWithoutParentheses: $this->newWithoutParentheses,
@@ -466,6 +488,8 @@ final class FormatOptions
             shortClosureSpace: $this->shortClosureSpace,
             notOperatorSpace: $this->notOperatorSpace,
             blankLineBetweenEnumCases: $this->blankLineBetweenEnumCases,
+            blankLineBetweenConstants: $this->blankLineBetweenConstants,
+            blankLineBetweenProperties: $this->blankLineBetweenProperties,
             multilineDocblocks: $this->multilineDocblocks,
             sortImports: $this->sortImports,
             newWithoutParentheses: $this->newWithoutParentheses,
@@ -490,6 +514,8 @@ final class FormatOptions
             shortClosureSpace: $this->shortClosureSpace,
             notOperatorSpace: $this->notOperatorSpace,
             blankLineBetweenEnumCases: $this->blankLineBetweenEnumCases,
+            blankLineBetweenConstants: $this->blankLineBetweenConstants,
+            blankLineBetweenProperties: $this->blankLineBetweenProperties,
             multilineDocblocks: $this->multilineDocblocks,
             sortImports: false,
             newWithoutParentheses: $this->newWithoutParentheses,
@@ -514,6 +540,8 @@ final class FormatOptions
             shortClosureSpace: $this->shortClosureSpace,
             notOperatorSpace: $this->notOperatorSpace,
             blankLineBetweenEnumCases: $this->blankLineBetweenEnumCases,
+            blankLineBetweenConstants: $this->blankLineBetweenConstants,
+            blankLineBetweenProperties: $this->blankLineBetweenProperties,
             multilineDocblocks: $this->multilineDocblocks,
             sortImports: false,
             newWithoutParentheses: $this->newWithoutParentheses,
@@ -569,6 +597,8 @@ final class FormatOptions
             'short_closure_space' => $this->shortClosureSpace,
             'not_operator_space' => $this->notOperatorSpace,
             'blank_line_between_enum_cases' => $this->blankLineBetweenEnumCases,
+            'blank_line_between_constants' => $this->blankLineBetweenConstants,
+            'blank_line_between_properties' => $this->blankLineBetweenProperties,
             'multiline_docblocks' => $this->multilineDocblocks,
             'sort_imports' => $this->sortImports,
             'new_without_parentheses' => $this->shouldRemoveNewParentheses($phpVersionId),

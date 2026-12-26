@@ -254,6 +254,8 @@ final class Lang
      *         short_closure_space: bool,
      *         not_operator_space: bool,
      *         blank_line_between_enum_cases: bool,
+     *         blank_line_between_constants: bool,
+     *         blank_line_between_properties: bool,
      *         multiline_docblocks: bool,
      *         sort_imports: false|'alpha'|'length',
      *         new_without_parentheses: bool|'auto',

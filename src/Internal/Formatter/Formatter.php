@@ -334,9 +334,9 @@ final class Formatter
         $prevWasAliasStmt = false;
         $prevWasOpenTag = false;
         $prevWasCommentOrAttr = false;
-        /** @var 'none'|'other'|'use_or_alias'|'enum_case' $prevClassMemberKind */
+        /** @var 'none'|'other'|'use_or_alias'|'enum_case'|'const'|'property' $prevClassMemberKind */
         $prevClassMemberKind = 'none';
-        /** @var 'other'|'use_or_alias'|'enum_case' $currentStmtKind */
+        /** @var 'other'|'use_or_alias'|'enum_case'|'const'|'property' $currentStmtKind */
         $currentStmtKind = 'other';
         $pendingNamespaceStmt = false;
         $lastAmpWasByRef = false;
@@ -598,9 +598,17 @@ final class Formatter
                     && ! \in_array($text, ['}', ';', ',', ')', ']'], true)
                 ) {
                     $nextIsUseOrAlias = self::startsImportOrTypeAlias($items, $i, $count) || $tok->id === \T_USE;
+                    $nextMemberKind = $nextIsUseOrAlias ? 'use_or_alias' : self::classifyClassMemberStart($items, $i, $count);
+                    $compactConstants = ! $this->options->blankLineBetweenConstants && $prevClassMemberKind === 'const' && $nextMemberKind === 'const';
+                    $compactProperties = ! $this->options->blankLineBetweenProperties && $prevClassMemberKind === 'property' && $nextMemberKind === 'property';
                     $sameCompactGroup = ($prevClassMemberKind === 'use_or_alias' && $nextIsUseOrAlias)
-                        || (! $this->options->blankLineBetweenEnumCases && $prevClassMemberKind === 'enum_case' && $tok->id === \T_CASE);
-                    if (! $sameCompactGroup) {
+                        || (! $this->options->blankLineBetweenEnumCases && $prevClassMemberKind === 'enum_case' && $tok->id === \T_CASE)
+                        || $compactConstants
+                        || $compactProperties;
+
+                    if ($compactConstants || $compactProperties) {
+                        $wantBlankLine = false;
+                    } elseif (! $sameCompactGroup) {
                         $needNewline = true;
                         $wantBlankLine = true;
                     }
@@ -1136,6 +1144,19 @@ final class Formatter
                     $justSawCaseOrDefault = true;
                 }
                 $atStatementStart = false;
+            } elseif (
+                ! $isIdentName
+                && ! $insideHeaderSubDelim
+                && ! $inReturnType
+                && ! $inAliasRhs
+                && ! $inTypedLocal
+                && ! $inMutates
+                && $inClasslike
+                && $tok->id === \T_CONST
+            ) {
+                $currentStmtKind = 'const';
+                $inPropertyType = true;
+                $atStatementStart = false;
             } elseif ($tok->id === \T_VARIABLE) {
                 if ($stack !== []) {
                     $topIdx = \count($stack) - 1;
@@ -1147,6 +1168,7 @@ final class Formatter
                 }
                 if ($inClasslike) {
                     $pendingPropertyHook = true;
+                    $currentStmtKind = 'property';
                 }
                 $inPropertyType = false;
                 $inTypedLocal = false;
@@ -1848,6 +1870,81 @@ final class Formatter
         }
 
         return $lower === 'type' && $idx + 2 < $count && TokenStream::isIdentifierLike($items[$idx + 1]['tok']) && ($items[$idx + 2]['text'] === '=' || $items[$idx + 2]['text'] === '<');
+    }
+
+    /**
+     * Classifies a classlike member starting at `$idx` as `'const'`, `'property'`, or `'other'`,
+     * skipping modifiers (including PHP 8.4 asymmetric visibility). Returns `'other'` for
+     * methods, enum cases, trait uses, aliases, attributes, and comments.
+     *
+     * @param list<FmtToken> $items
+     *
+     * @return 'const'|'property'|'other'
+     */
+    private static function classifyClassMemberStart(array $items, int $idx, int $count): string
+    {
+        $i = $idx;
+        $hasModifier = false;
+
+        while ($i < $count) {
+            $tok = $items[$i]['tok'];
+
+            if (
+                TphpSyntax::isModifierToken($tok)
+                && ! (
+                    $i + 2 < $count
+                    && $items[$i + 1]['text'] === '-'
+                    && ! $items[$i + 1]['spaceBefore']
+                    && $items[$i + 1]['newlinesBefore'] === 0
+                    && TokenStream::isIdentifierLike($items[$i + 2]['tok'])
+                )
+            ) {
+                $hasModifier = true;
+                $i++;
+
+                if (
+                    $i + 2 < $count
+                    && $items[$i]['text'] === '('
+                    && strtolower($items[$i + 1]['text']) === 'set'
+                    && $items[$i + 2]['text'] === ')'
+                ) {
+                    $i += 3;
+                }
+
+                continue;
+            }
+
+            break;
+        }
+
+        if ($i >= $count) {
+            return 'other';
+        }
+
+        $tok = $items[$i]['tok'];
+
+        if ($tok->id === \T_CONST) {
+            return 'const';
+        }
+
+        if (! $hasModifier || $tok->id === \T_FUNCTION || $tok->id === \T_FN) {
+            return 'other';
+        }
+
+        if (
+            isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id])
+            && ! (
+                $i + 2 < $count
+                && $items[$i + 1]['text'] === '-'
+                && ! $items[$i + 1]['spaceBefore']
+                && $items[$i + 1]['newlinesBefore'] === 0
+                && TokenStream::isIdentifierLike($items[$i + 2]['tok'])
+            )
+        ) {
+            return 'other';
+        }
+
+        return 'property';
     }
 
     /**
