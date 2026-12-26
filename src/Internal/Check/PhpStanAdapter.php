@@ -63,14 +63,20 @@ final class PhpStanAdapter implements AnalyzerAdapter
      */
     private static function hasExplicitConfigurationFlag(array $extraArgs): bool
     {
-        foreach ($extraArgs as $arg) {
-            if (
-                $arg === '--configuration'
-                || $arg === '-c'
-                || str_starts_with($arg, '--configuration=')
-                || str_starts_with($arg, '-c=')
-            ) {
+        $count = \count($extraArgs);
+
+        for ($i = 0; $i < $count; $i++) {
+            $arg = $extraArgs[$i];
+            if ($arg === '--configuration' || str_starts_with($arg, '--configuration=')) {
                 return true;
+            }
+
+            if ($arg === '-c' || str_starts_with($arg, '-c=')) {
+                $val = $arg === '-c' ? ($extraArgs[$i + 1] ?? '') : substr($arg, 3);
+                $lower = strtolower(trim($val));
+                if (! str_ends_with($lower, '.xml') && ! str_ends_with($lower, '.xml.dist')) {
+                    return true;
+                }
             }
         }
 

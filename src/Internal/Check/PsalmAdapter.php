@@ -667,14 +667,20 @@ final class PsalmAdapter implements AnalyzerAdapter
      */
     private static function hasExplicitConfigFlag(array $extraArgs): bool
     {
-        foreach ($extraArgs as $arg) {
-            if (
-                $arg === '--config'
-                || $arg === '-c'
-                || str_starts_with($arg, '--config=')
-                || str_starts_with($arg, '-c=')
-            ) {
+        $count = \count($extraArgs);
+
+        for ($i = 0; $i < $count; $i++) {
+            $arg = $extraArgs[$i];
+            if ($arg === '--config' || str_starts_with($arg, '--config=')) {
                 return true;
+            }
+
+            if ($arg === '-c' || str_starts_with($arg, '-c=')) {
+                $val = $arg === '-c' ? ($extraArgs[$i + 1] ?? '') : substr($arg, 3);
+                $lower = strtolower(trim($val));
+                if (! str_ends_with($lower, '.neon') && ! str_ends_with($lower, '.neon.dist')) {
+                    return true;
+                }
             }
         }
 

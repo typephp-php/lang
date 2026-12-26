@@ -262,6 +262,9 @@ final class Lang
      *         sort_methods: false|list<'construct'|'destruct'|'magic'|'static'|'public_static'|'protected_static'|'private_static'|'public'|'protected'|'private'>,
      *         sort_properties: false|list<'static'|'public_static'|'protected_static'|'private_static'|'public'|'protected'|'private'>,
      *         exclude: list<string>
+     *     },
+     *     check: array{
+     *         tool: string
      *     }
      * }
      */

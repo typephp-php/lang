@@ -32,7 +32,7 @@ final class CheckCommand
      */
     public function execute(array $args, $outputStream = \STDOUT, $errorStream = \STDERR): int
     {
-        $tool = 'auto';
+        $toolOverride = null;
         $format = 'text';
         $shadowDir = null;
         $fresh = false;
@@ -76,7 +76,7 @@ final class CheckCommand
 
                     return 1;
                 }
-                $tool = $val;
+                $toolOverride = $val;
 
                 continue;
             }
@@ -87,7 +87,7 @@ final class CheckCommand
 
                     return 1;
                 }
-                $tool = trim($next);
+                $toolOverride = trim($next);
                 $i++;
 
                 continue;
@@ -152,6 +152,8 @@ final class CheckCommand
             ? $this->projectRoot
             : Config::getProjectRoot();
 
+        $tool = $toolOverride ?? $this->resolveDefaultTool($root);
+
         $checker = $this->checker ?? new ShadowChecker();
         $progress = (! $noProgress && $format === 'text' && TerminalProgress::isSupported($errorStream))
             ? new CheckProgressRenderer($errorStream)
@@ -185,6 +187,26 @@ final class CheckCommand
         fwrite($stream, $rendered);
 
         return $result['exitCode'];
+    }
+
+    private function resolveDefaultTool(string $projectRoot): string
+    {
+        if ($this->projectRoot === null || $this->projectRoot === '') {
+            return Config::getCheckTool();
+        }
+
+        $configFile = rtrim(str_replace('\\', '/', $projectRoot), '/') . '/typephp.php';
+        if (is_file($configFile)) {
+            $loaded = @include $configFile;
+            if (\is_array($loaded) && \is_array($loaded['lang'] ?? null) && \is_array($loaded['lang']['check'] ?? null)) {
+                $rawTool = $loaded['lang']['check']['tool'] ?? null;
+                if (\is_string($rawTool) && trim($rawTool) !== '') {
+                    return strtolower(trim($rawTool));
+                }
+            }
+        }
+
+        return 'auto';
     }
 
     /**

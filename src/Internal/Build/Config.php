@@ -27,7 +27,8 @@ use TypePHP\Lang\Internal\Formatter\FormatOptions;
  *     files: list<string>,
  *     rewrite_requires: bool,
  *     hooks: array{after_build: list<AfterBuildHookEntry>},
- *     fmt: FmtConfig
+ *     fmt: FmtConfig,
+ *     check: array{tool: string}
  * }
  *
  * @internal
@@ -175,7 +176,7 @@ final class Config
     {
         $merged = $base;
         foreach ($overrides as $k => $v) {
-            if (($k === 'hooks' || $k === 'fmt') && \is_array($v) && isset($base[$k]) && \is_array($base[$k])) {
+            if (($k === 'hooks' || $k === 'fmt' || $k === 'check') && \is_array($v) && isset($base[$k]) && \is_array($base[$k])) {
                 $merged[$k] = [...$base[$k], ...$v];
             } else {
                 $merged[$k] = $v;
@@ -250,6 +251,19 @@ final class Config
         self::get();
 
         return self::$cachedFormatOptions ??= FormatOptions::fromConfigArray(self::get()['fmt'], self::$explicitFmtKeys);
+    }
+
+    /**
+     * @return array{tool: string}
+     */
+    public static function getCheck(): array
+    {
+        return self::get()['check'];
+    }
+
+    public static function getCheckTool(): string
+    {
+        return self::get()['check']['tool'];
     }
 
     /**
@@ -344,6 +358,9 @@ final class Config
                 'after_build' => [],
             ],
             'fmt' => FormatOptions::defaultConfigArray(),
+            'check' => [
+                'tool' => 'auto',
+            ],
         ];
     }
 
@@ -439,6 +456,17 @@ final class Config
             $fmt = FormatOptions::normalizeConfigArray($fmt, $overrides['fmt']);
         }
 
+        $check = $base['check'];
+        if (isset($overrides['check']) && \is_array($overrides['check']) && \array_key_exists('tool', $overrides['check'])) {
+            $rawTool = $overrides['check']['tool'];
+            if ($rawTool === null) {
+                $check['tool'] = 'auto';
+            } elseif (\is_string($rawTool)) {
+                $trimmedTool = strtolower(trim($rawTool));
+                $check['tool'] = $trimmedTool !== '' ? $trimmedTool : 'auto';
+            }
+        }
+
         return [
             'paths' => $paths,
             'exclude' => $exclude,
@@ -451,6 +479,7 @@ final class Config
                 'after_build' => $afterBuild,
             ],
             'fmt' => $fmt,
+            'check' => $check,
         ];
     }
 

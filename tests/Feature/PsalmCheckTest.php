@@ -519,4 +519,154 @@ TPHP);
             ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
+
+    test('6. defaults to phpstan when both are installed, falls back to psalm when only psalm is installed, and honors lang.check.tool with CLI override', function () {
+        $tmpDir = psalmTestCreateDir('tphp-check-tool-cfg');
+        $shadowDir = psalmTestCreateDir('tphp-check-tool-cfg-shadow');
+
+        $makeStub = static function (string $name, bool $installed, bool $hasCfg): AnalyzerAdapter {
+            return new class ($name, $installed, $hasCfg) implements AnalyzerAdapter {
+                public function __construct(
+                    private readonly string $toolName,
+                    private readonly bool $installed,
+                    private readonly bool $hasCfg,
+                ) {
+                }
+
+                public function name(): string
+                {
+                    return $this->toolName;
+                }
+
+                public function installHint(): string
+                {
+                    return 'install ' . $this->toolName;
+                }
+
+                public function requiresConfig(): bool
+                {
+                    return false;
+                }
+
+                public function hasConfig(string $projectRoot, array $extraArgs = []): bool
+                {
+                    return $this->hasCfg;
+                }
+
+                public function missingConfigHint(string $suggestedPath): string
+                {
+                    return '';
+                }
+
+                public function detectBinary(string $projectRoot): ?string
+                {
+                    return $this->installed ? \PHP_BINARY : null;
+                }
+
+                public function buildCommand(string $binary, array $paths, array $extraArgs): array
+                {
+                    return [$binary, '-r', 'echo "[]";'];
+                }
+
+                public function parseOutput(string $stdout, string $stderr, int $exitCode): array
+                {
+                    return ['ok' => true, 'diagnostics' => [], 'error' => null];
+                }
+
+                public function prepareConfigContent(string $relativePath, string $content): string
+                {
+                    return $content;
+                }
+
+                public function extraShadowFiles(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
+                }
+
+                public function configuredPaths(string $projectRoot, array $extraArgs = []): array
+                {
+                    return ['src'];
+                }
+            };
+        };
+
+        $out = fopen('php://memory', 'r+');
+        $err = fopen('php://memory', 'r+');
+        /** @var resource $out */
+        /** @var resource $err */
+
+        try {
+            mkdir($tmpDir . '/src', 0777, true);
+            file_put_contents($tmpDir . '/src/Ok.tphp', "<?php\n\nfunction ok(): int { return 1; }\n");
+
+            // 1) Only Psalm installed -> defaults to psalm
+            $onlyPsalm = new ShadowChecker([
+                $makeStub('phpstan', installed: false, hasCfg: false),
+                $makeStub('psalm', installed: true, hasCfg: true),
+            ]);
+            expect($onlyPsalm->check($tmpDir, 'auto', ['src'], [], $shadowDir)['tool'])->toBe('psalm');
+
+            // 2) Both installed & both configured -> defaults to phpstan
+            $bothInstalled = new ShadowChecker([
+                $makeStub('phpstan', installed: true, hasCfg: true),
+                $makeStub('psalm', installed: true, hasCfg: true),
+            ]);
+            expect($bothInstalled->check($tmpDir, 'auto', ['src'], [], $shadowDir)['tool'])->toBe('phpstan');
+
+            // 3) Both installed, neither configured -> defaults to phpstan
+            $bothNoCfg = new ShadowChecker([
+                $makeStub('phpstan', installed: true, hasCfg: false),
+                $makeStub('psalm', installed: true, hasCfg: false),
+            ]);
+            expect($bothNoCfg->check($tmpDir, 'auto', ['src'], [], $shadowDir)['tool'])->toBe('phpstan');
+
+            // 4) typephp.php lang.check.tool = 'psalm' overrides auto -> selects psalm
+            file_put_contents($tmpDir . '/typephp.php', <<<'PHP'
+<?php
+
+return [
+    'lang' => [
+        'check' => [
+            'tool' => 'psalm',
+        ],
+    ],
+];
+PHP);
+
+            $cmd = new CheckCommand($tmpDir, $bothInstalled);
+            expect($cmd->execute(['check', '--format=json', '--no-progress', '--shadow-dir=' . $shadowDir, 'src'], $out, $err))->toBe(0);
+            rewind($out);
+            $jsonFromCfg = json_decode((string) stream_get_contents($out), true);
+            expect($jsonFromCfg['tool'])->toBe('psalm');
+
+            // 5) CLI --tool=phpstan overrides typephp.php lang.check.tool
+            $out2 = fopen('php://memory', 'r+');
+            /** @var resource $out2 */
+            expect($cmd->execute(['check', '--tool=phpstan', '--format=json', '--no-progress', '--shadow-dir=' . $shadowDir, 'src'], $out2, $err))->toBe(0);
+            rewind($out2);
+            $jsonFromCli = json_decode((string) stream_get_contents($out2), true);
+            expect($jsonFromCli['tool'])->toBe('phpstan');
+            fclose($out2);
+
+            // 6) Config::getCheckTool() & Lang::setConfig() integration
+            TypePHP\Lang\Internal\Build\Config::setProjectRoot($tmpDir);
+            expect(TypePHP\Lang\Internal\Build\Config::getCheckTool())->toBe('psalm');
+
+            TypePHP\Lang\Lang::setConfig(['check' => ['tool' => 'PHPStan']]);
+            expect(TypePHP\Lang\Internal\Build\Config::getCheckTool())->toBe('phpstan');
+
+            // 7) Shared -c flag disambiguates .xml vs .neon
+            expect((new PhpStanAdapter())->hasConfig($tmpDir, ['-c', 'psalm.xml']))->toBeFalse()
+                ->and((new PsalmAdapter())->hasConfig($tmpDir, ['-c', 'psalm.xml']))->toBeTrue()
+                ->and((new PhpStanAdapter())->hasConfig($tmpDir, ['-c', 'phpstan.neon']))->toBeTrue()
+                ->and((new PsalmAdapter())->hasConfig($tmpDir, ['-c', 'phpstan.neon']))->toBeFalse()
+            ;
+        } finally {
+            TypePHP\Lang\Lang::reset();
+            fclose($out);
+            fclose($err);
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
+        }
+    });
 });
