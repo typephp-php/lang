@@ -84,6 +84,16 @@ TPHP);
                     return [];
                 }
 
+                public function preservedShadowDirs(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
+                }
+
+                public function isCacheableInvocation(array $extraArgs): bool
+                {
+                    return true;
+                }
+
                 public function buildCommand(string $binary, array $paths, array $extraArgs): array
                 {
                     return [
@@ -176,6 +186,16 @@ TPHP);
                 public function extraShadowFiles(string $projectRoot, array $extraArgs = []): array
                 {
                     return [];
+                }
+
+                public function preservedShadowDirs(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
+                }
+
+                public function isCacheableInvocation(array $extraArgs): bool
+                {
+                    return true;
                 }
 
                 public function buildCommand(string $binary, array $paths, array $extraArgs): array
@@ -351,8 +371,6 @@ NEON);
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
 
             $exitCode = (new TypePHP\Lang\Internal\Cli\CheckCommand($tmpDir))->execute([
                 'check',

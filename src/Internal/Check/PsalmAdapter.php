@@ -289,6 +289,71 @@ final class PsalmAdapter implements AnalyzerAdapter
         return self::parseConfigXmlMetadata($content)['projectPaths'];
     }
 
+    public function preservedShadowDirs(string $projectRoot, array $extraArgs = []): array
+    {
+        $root = rtrim(str_replace('\\', '/', $projectRoot), '/');
+        $configFile = self::resolveActiveConfigFile($root, $extraArgs);
+        if ($configFile === null) {
+            return [];
+        }
+
+        $content = @file_get_contents($configFile);
+        if (! \is_string($content) || $content === '') {
+            return [];
+        }
+
+        $meta = self::parseConfigXmlMetadata($content);
+        $rawCacheDir = $meta['cacheDirectory'];
+        if ($rawCacheDir === null || trim($rawCacheDir) === '') {
+            return [];
+        }
+
+        $norm = str_replace('\\', '/', trim($rawCacheDir));
+        if (PathUtil::isAbsolute($norm)) {
+            return [$norm];
+        }
+
+        $configDir = rtrim(str_replace('\\', '/', \dirname($configFile)), '/');
+        $baseDir = $meta['resolveFromConfigFile'] ? $configDir : $root;
+
+        return [$baseDir . '/' . ltrim($norm, '/')];
+    }
+
+    public function isCacheableInvocation(array $extraArgs): bool
+    {
+        foreach ($extraArgs as $arg) {
+            $lower = strtolower(trim($arg));
+            if (
+                $lower === '--set-baseline'
+                || str_starts_with($lower, '--set-baseline=')
+                || $lower === '--update-baseline'
+                || str_starts_with($lower, '--update-baseline=')
+                || $lower === '--remove-unused-baseline'
+                || $lower === '--alter'
+                || str_starts_with($lower, '--alter=')
+                || $lower === '--init'
+                || $lower === '--clear-cache'
+                || $lower === '--clear-global-cache'
+                || $lower === '--consolidate-cache'
+                || $lower === '--no-cache'
+                || $lower === '--debug'
+                || $lower === '--debug-by-line'
+                || $lower === '--debug-emitted-issues'
+                || $lower === '--debug-performance'
+                || $lower === '--profile'
+                || $lower === '--report'
+                || str_starts_with($lower, '--report=')
+                || $lower === '--record-references'
+                || $lower === '--overlay'
+                || str_starts_with($lower, '--overlay=')
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /**
      * Rewrites `.tphp` suffixes to `.php` inside XML `<file name="...">`, `<file src="...">`,
      * and `<psalm autoloader="...">` attributes while leaving comments, `<![CDATA[...]]>`,
@@ -406,6 +471,7 @@ final class PsalmAdapter implements AnalyzerAdapter
      *
      * @return array{
      *     resolveFromConfigFile: bool,
+     *     cacheDirectory: ?string,
      *     projectPaths: list<string>,
      *     referencedFiles: list<string>
      * }
@@ -415,6 +481,7 @@ final class PsalmAdapter implements AnalyzerAdapter
         $len = \strlen($content);
         $pos = 0;
         $resolveFromConfigFile = true;
+        $cacheDirectory = null;
         /** @var list<string> $projectPaths */
         $projectPaths = [];
         /** @var list<string> $referencedFiles */
@@ -505,6 +572,9 @@ final class PsalmAdapter implements AnalyzerAdapter
                 if (isset($attrMap['autoloader']) && $attrMap['autoloader'] !== '') {
                     $referencedFiles[] = $attrMap['autoloader'];
                 }
+                if (isset($attrMap['cachedirectory']) && $attrMap['cachedirectory'] !== '') {
+                    $cacheDirectory = $attrMap['cachedirectory'];
+                }
             } elseif ($parentTag === 'projectfiles' && ($lowerTag === 'directory' || $lowerTag === 'file')) {
                 $rawName = $attrMap['name'] ?? '';
                 if ($rawName !== '') {
@@ -532,6 +602,7 @@ final class PsalmAdapter implements AnalyzerAdapter
 
         return [
             'resolveFromConfigFile' => $resolveFromConfigFile,
+            'cacheDirectory' => $cacheDirectory,
             'projectPaths' => $projectPaths,
             'referencedFiles' => $referencedFiles,
         ];

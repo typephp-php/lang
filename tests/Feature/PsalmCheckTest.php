@@ -340,6 +340,16 @@ PHP;
                     return $this->inner->extraShadowFiles($projectRoot, $extraArgs);
                 }
 
+                public function preservedShadowDirs(string $projectRoot, array $extraArgs = []): array
+                {
+                    return $this->inner->preservedShadowDirs($projectRoot, $extraArgs);
+                }
+
+                public function isCacheableInvocation(array $extraArgs): bool
+                {
+                    return $this->inner->isCacheableInvocation($extraArgs);
+                }
+
                 public function configuredPaths(string $projectRoot, array $extraArgs = []): array
                 {
                     return $this->inner->configuredPaths($projectRoot, $extraArgs);
@@ -348,7 +358,6 @@ PHP;
 
             $checker = new ShadowChecker([new PhpStanAdapter(), $testPsalmAdapter]);
 
-            // Auto-selects Psalm because psalm.xml exists and phpstan.neon does not
             $errRes = $checker->check($projectDir, 'auto', [], [], $shadowDir);
 
             expect($errRes['ok'])->toBeTrue()
@@ -583,6 +592,16 @@ TPHP);
                     return [];
                 }
 
+                public function preservedShadowDirs(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
+                }
+
+                public function isCacheableInvocation(array $extraArgs): bool
+                {
+                    return true;
+                }
+
                 public function configuredPaths(string $projectRoot, array $extraArgs = []): array
                 {
                     return ['src'];
@@ -592,8 +611,6 @@ TPHP);
 
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -667,6 +684,310 @@ PHP);
             fclose($err);
             ShadowWorkspace::deleteDirectorySafe($shadowDir);
             ShadowWorkspace::deleteDirectorySafe($tmpDir);
+        }
+    });
+
+    test('7. preserves relative psalm cacheDirectory and phpstan tmpDir across shadow pruning while still pruning stale files', function () {
+        $projectDir = psalmTestCreateDir('tphp-preserve-cache-proj');
+        $shadowDir = psalmTestCreateDir('tphp-preserve-cache-shadow');
+
+        try {
+            mkdir($projectDir . '/src', 0777, true);
+            file_put_contents($projectDir . '/src/Ok.tphp', "<?php\n\nfunction ok(): int { return 1; }\n");
+            file_put_contents($projectDir . '/psalm.xml', <<<'XML'
+<?xml version="1.0"?>
+<psalm errorLevel="1" cacheDirectory="var/psalm-cache">
+    <projectFiles>
+        <directory name="src"/>
+    </projectFiles>
+</psalm>
+XML);
+            file_put_contents($projectDir . '/phpstan.neon', <<<'NEON'
+parameters:
+    level: max
+    tmpDir: %currentWorkingDirectory%/.phpstan-custom
+    paths:
+        - src
+NEON);
+
+            expect((new PsalmAdapter())->preservedShadowDirs($projectDir))->toBe([$projectDir . '/var/psalm-cache'])
+                ->and((new PhpStanAdapter())->preservedShadowDirs($projectDir))->toBe([$projectDir . '/.phpstan-custom'])
+            ;
+
+            mkdir($shadowDir . '/var/psalm-cache/ast', 0777, true);
+            file_put_contents($shadowDir . '/var/psalm-cache/ast/entry.cache', 'cached-ast');
+            file_put_contents($shadowDir . '/var/stale.php', "<?php\n// stale\n");
+
+            mkdir($projectDir . '/var/psalm-cache', 0777, true);
+            file_put_contents($projectDir . '/var/psalm-cache/project-local.php', "<?php\n");
+
+            $psalmStub = new class () implements AnalyzerAdapter {
+                private readonly PsalmAdapter $inner;
+
+                public function __construct()
+                {
+                    $this->inner = new PsalmAdapter();
+                }
+
+                public function name(): string
+                {
+                    return 'psalm';
+                }
+
+                public function installHint(): string
+                {
+                    return '';
+                }
+
+                public function requiresConfig(): bool
+                {
+                    return true;
+                }
+
+                public function hasConfig(string $projectRoot, array $extraArgs = []): bool
+                {
+                    return $this->inner->hasConfig($projectRoot, $extraArgs);
+                }
+
+                public function missingConfigHint(string $suggestedPath): string
+                {
+                    return '';
+                }
+
+                public function detectBinary(string $projectRoot): ?string
+                {
+                    return \PHP_BINARY;
+                }
+
+                public function buildCommand(string $binary, array $paths, array $extraArgs): array
+                {
+                    return [$binary, '-r', 'echo "[]";'];
+                }
+
+                public function parseOutput(string $stdout, string $stderr, int $exitCode): array
+                {
+                    return ['ok' => true, 'diagnostics' => [], 'error' => null];
+                }
+
+                public function prepareConfigContent(string $relativePath, string $content): string
+                {
+                    return $this->inner->prepareConfigContent($relativePath, $content);
+                }
+
+                public function extraShadowFiles(string $projectRoot, array $extraArgs = []): array
+                {
+                    return $this->inner->extraShadowFiles($projectRoot, $extraArgs);
+                }
+
+                public function preservedShadowDirs(string $projectRoot, array $extraArgs = []): array
+                {
+                    return $this->inner->preservedShadowDirs($projectRoot, $extraArgs);
+                }
+
+                public function isCacheableInvocation(array $extraArgs): bool
+                {
+                    return $this->inner->isCacheableInvocation($extraArgs);
+                }
+
+                public function configuredPaths(string $projectRoot, array $extraArgs = []): array
+                {
+                    return $this->inner->configuredPaths($projectRoot, $extraArgs);
+                }
+            };
+
+            $checker = new ShadowChecker([$psalmStub]);
+            $res = $checker->check($projectDir, 'psalm', [], [], $shadowDir);
+
+            expect($res['ok'])->toBeTrue()
+                ->and(is_file($shadowDir . '/var/psalm-cache/ast/entry.cache'))->toBeTrue()
+                ->and(is_file($shadowDir . '/var/psalm-cache/project-local.php'))->toBeFalse()
+                ->and(is_file($shadowDir . '/var/stale.php'))->toBeFalse()
+            ;
+
+            $freshRes = $checker->check($projectDir, 'psalm', [], [], $shadowDir, fresh: true);
+            expect($freshRes['ok'])->toBeTrue()
+                ->and(is_file($shadowDir . '/var/psalm-cache/ast/entry.cache'))->toBeFalse()
+            ;
+        } finally {
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
+        }
+    });
+
+    test('8. caches whole-workspace results soundly across unchanged runs and invalidates on file/config/composer edits, --no-cache, and mutating flags', function () {
+        $projectDir = psalmTestCreateDir('tphp-result-cache-proj');
+        $shadowDir = psalmTestCreateDir('tphp-result-cache-shadow');
+
+        try {
+            mkdir($projectDir . '/src', 0777, true);
+            $tphpFile = $projectDir . '/src/Box.tphp';
+            $phpFile = $projectDir . '/src/Helper.php';
+            $psalmXml = $projectDir . '/psalm.xml';
+            $composerLock = $projectDir . '/composer.lock';
+            $counterFile = $projectDir . '/run-count.txt';
+
+            file_put_contents($tphpFile, "<?php\n\nfunction box(positive-int \$n): int { return \$n; }\n");
+            file_put_contents($phpFile, "<?php\n\ndeclare(strict_types=1);\n\nfunction helper(): int { return 111; }\n");
+            file_put_contents($psalmXml, "<psalm errorLevel=\"1\"><projectFiles><directory name=\"src\"/></projectFiles></psalm>\n");
+            file_put_contents($composerLock, "{\"content-hash\":\"v1\"}\n");
+            file_put_contents($counterFile, '0');
+
+            $past = time() - 120;
+            foreach ([$tphpFile, $phpFile, $psalmXml, $composerLock] as $f) {
+                touch($f, $past);
+            }
+
+            $countingAdapter = new class ($counterFile) implements AnalyzerAdapter {
+                private readonly PsalmAdapter $inner;
+
+                public function __construct(private readonly string $counterFile)
+                {
+                    $this->inner = new PsalmAdapter();
+                }
+
+                public function name(): string
+                {
+                    return 'psalm';
+                }
+
+                public function installHint(): string
+                {
+                    return '';
+                }
+
+                public function requiresConfig(): bool
+                {
+                    return true;
+                }
+
+                public function hasConfig(string $projectRoot, array $extraArgs = []): bool
+                {
+                    return true;
+                }
+
+                public function missingConfigHint(string $suggestedPath): string
+                {
+                    return '';
+                }
+
+                public function detectBinary(string $projectRoot): ?string
+                {
+                    return \PHP_BINARY;
+                }
+
+                public function buildCommand(string $binary, array $paths, array $extraArgs): array
+                {
+                    $counterExport = var_export($this->counterFile, true);
+                    $fail = \in_array('--simulate-crash', $extraArgs, true);
+                    $withErr = \in_array('--simulate-error', $extraArgs, true);
+
+                    if ($fail) {
+                        $code = "\$n = (int) file_get_contents({$counterExport}); file_put_contents({$counterExport}, (string) (\$n + 1)); fwrite(STDERR, 'boom'); exit(1);";
+                    } elseif ($withErr) {
+                        $code = "\$n = (int) file_get_contents({$counterExport}); file_put_contents({$counterExport}, (string) (\$n + 1)); echo json_encode([['severity'=>'error','line_from'=>3,'column_from'=>1,'type'=>'InvalidReturn','message'=>'Bad','file_name'=>'src/Box.php','file_path'=>'']]); exit(2);";
+                    } else {
+                        $code = "\$n = (int) file_get_contents({$counterExport}); file_put_contents({$counterExport}, (string) (\$n + 1)); echo '[]';";
+                    }
+
+                    return [$binary, '-r', $code];
+                }
+
+                public function parseOutput(string $stdout, string $stderr, int $exitCode): array
+                {
+                    return $this->inner->parseOutput($stdout, $stderr, $exitCode);
+                }
+
+                public function prepareConfigContent(string $relativePath, string $content): string
+                {
+                    return $this->inner->prepareConfigContent($relativePath, $content);
+                }
+
+                public function extraShadowFiles(string $projectRoot, array $extraArgs = []): array
+                {
+                    return $this->inner->extraShadowFiles($projectRoot, $extraArgs);
+                }
+
+                public function preservedShadowDirs(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
+                }
+
+                public function isCacheableInvocation(array $extraArgs): bool
+                {
+                    return $this->inner->isCacheableInvocation($extraArgs);
+                }
+
+                public function configuredPaths(string $projectRoot, array $extraArgs = []): array
+                {
+                    return ['src'];
+                }
+            };
+
+            $checker = new ShadowChecker([$countingAdapter]);
+            $runs = static fn (): int => (int) trim((string) file_get_contents($counterFile));
+
+            $r1 = $checker->check($projectDir, 'psalm', [], [], $shadowDir);
+            expect($r1['ok'])->toBeTrue()
+                ->and($r1['cacheHit'])->toBeFalse()
+                ->and($runs())->toBe(1)
+            ;
+
+            $r2 = $checker->check($projectDir, 'psalm', [], [], $shadowDir);
+            expect($r2['ok'])->toBeTrue()
+                ->and($r2['cacheHit'])->toBeTrue()
+                ->and($runs())->toBe(1)
+            ;
+
+            $now = time();
+            file_put_contents($phpFile, "<?php\n\ndeclare(strict_types=1);\n\nfunction helper(): int { return 222; }\n");
+            touch($phpFile, $now);
+            $r3 = $checker->check($projectDir, 'psalm', [], [], $shadowDir);
+            expect($r3['cacheHit'])->toBeFalse()
+                ->and($runs())->toBe(2)
+            ;
+
+            file_put_contents($psalmXml, "<psalm errorLevel=\"2\"><projectFiles><directory name=\"src\"/></projectFiles></psalm>\n");
+            touch($psalmXml, time() - 3600);
+            $r4 = $checker->check($projectDir, 'psalm', [], [], $shadowDir);
+            expect($r4['cacheHit'])->toBeFalse()
+                ->and($runs())->toBe(3)
+            ;
+
+            file_put_contents($composerLock, "{\"content-hash\":\"v2\"}\n");
+            $r5 = $checker->check($projectDir, 'psalm', [], [], $shadowDir);
+            expect($r5['cacheHit'])->toBeFalse()
+                ->and($runs())->toBe(4)
+            ;
+
+            $r6 = $checker->check($projectDir, 'psalm', [], [], $shadowDir, noCache: true);
+            expect($r6['cacheHit'])->toBeFalse()
+                ->and($runs())->toBe(5)
+            ;
+
+            $r7 = $checker->check($projectDir, 'psalm', [], ['--update-baseline'], $shadowDir);
+            expect($r7['cacheHit'])->toBeFalse()
+                ->and($runs())->toBe(6)
+            ;
+
+            $err1 = $checker->check($projectDir, 'psalm', [], ['--simulate-error'], $shadowDir);
+            $err2 = $checker->check($projectDir, 'psalm', [], ['--simulate-error'], $shadowDir);
+            expect($err1['exitCode'])->toBe(1)
+                ->and($err1['cacheHit'])->toBeFalse()
+                ->and($err2['exitCode'])->toBe(1)
+                ->and($err2['cacheHit'])->toBeTrue()
+                ->and($err2['diagnostics'])->toBe($err1['diagnostics'])
+                ->and($runs())->toBe(7)
+            ;
+
+            $crash1 = $checker->check($projectDir, 'psalm', [], ['--simulate-crash'], $shadowDir);
+            $crash2 = $checker->check($projectDir, 'psalm', [], ['--simulate-crash'], $shadowDir);
+            expect($crash1['ok'])->toBeFalse()
+                ->and($crash2['ok'])->toBeFalse()
+                ->and($runs())->toBe(9)
+            ;
+        } finally {
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
         }
     });
 });

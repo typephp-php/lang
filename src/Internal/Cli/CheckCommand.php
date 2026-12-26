@@ -36,6 +36,7 @@ final class CheckCommand
         $format = 'text';
         $shadowDir = null;
         $fresh = false;
+        $noCache = false;
         $noProgress = false;
         /** @var list<string> $paths */
         $paths = [];
@@ -61,6 +62,11 @@ final class CheckCommand
             }
             if ($arg === '--fresh') {
                 $fresh = true;
+
+                continue;
+            }
+            if ($arg === '--no-cache') {
+                $noCache = true;
 
                 continue;
             }
@@ -168,6 +174,7 @@ final class CheckCommand
                 shadowDirOverride: $shadowDir,
                 fresh: $fresh,
                 onProgress: $progress !== null ? $progress->handle(...) : null,
+                noCache: $noCache,
             );
         } finally {
             $progress?->clear();

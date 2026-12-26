@@ -120,6 +120,16 @@ TPHP;
                     return [];
                 }
 
+                public function preservedShadowDirs(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
+                }
+
+                public function isCacheableInvocation(array $extraArgs): bool
+                {
+                    return true;
+                }
+
                 public function buildCommand(string $binary, array $paths, array $extraArgs): array
                 {
                     return [$binary, '-r', 'echo "ok";'];

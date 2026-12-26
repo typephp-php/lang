@@ -81,4 +81,23 @@ interface AnalyzerAdapter
      * @return list<string>
      */
     public function configuredPaths(string $projectRoot, array $extraArgs = []): array;
+
+    /**
+     * Returns cache directories used by this analyzer (e.g. `psalm.xml` `cacheDirectory`
+     * or `phpstan.neon` `parameters.tmpDir`) that must survive shadow orphan pruning
+     * and be excluded from project file scanning.
+     *
+     * @param list<string> $extraArgs Raw pass-through CLI flags after `--`
+     *
+     * @return list<string>
+     */
+    public function preservedShadowDirs(string $projectRoot, array $extraArgs = []): array;
+
+    /**
+     * Whether an invocation with `$extraArgs` is read-only and eligible for whole-workspace
+     * result caching (returns false for baseline writes, `--alter`, cache clears, debug/profile flags).
+     *
+     * @param list<string> $extraArgs Raw pass-through CLI flags after `--`
+     */
+    public function isCacheableInvocation(array $extraArgs): bool;
 }

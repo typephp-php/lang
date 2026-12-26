@@ -38,6 +38,60 @@ final class PhpStanAdapter implements AnalyzerAdapter
         return $configFile !== null ? [$configFile] : [];
     }
 
+    public function preservedShadowDirs(string $projectRoot, array $extraArgs = []): array
+    {
+        $root = rtrim(str_replace('\\', '/', $projectRoot), '/');
+        $configFile = self::resolveActiveConfigFile($root, $extraArgs);
+        if ($configFile === null) {
+            return [];
+        }
+
+        $content = @file_get_contents($configFile);
+        if (! \is_string($content) || $content === '') {
+            return [];
+        }
+
+        $tmpDir = self::extractNeonTmpDir($content);
+        if ($tmpDir === null || $tmpDir === '') {
+            return [];
+        }
+
+        $norm = str_replace('\\', '/', $tmpDir);
+        if (stripos($norm, '%currentWorkingDirectory%/') === 0) {
+            $norm = $root . '/' . substr($norm, 26);
+        } elseif (str_contains($norm, '%')) {
+            return [];
+        } elseif (! PathUtil::isAbsolute($norm)) {
+            $configDir = rtrim(str_replace('\\', '/', \dirname($configFile)), '/');
+            $norm = $configDir . '/' . ltrim($norm, '/');
+        }
+
+        return [$norm];
+    }
+
+    public function isCacheableInvocation(array $extraArgs): bool
+    {
+        foreach ($extraArgs as $arg) {
+            $lower = strtolower(trim($arg));
+            if (
+                $lower === '--generate-baseline'
+                || str_starts_with($lower, '--generate-baseline=')
+                || $lower === '-b'
+                || str_starts_with($lower, '-b=')
+                || $lower === '--clear-result-cache'
+                || $lower === '--no-cache'
+                || $lower === '--debug'
+                || $lower === '-vv'
+                || $lower === '-vvv'
+                || $lower === '--pro'
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     public function hasConfig(string $projectRoot, array $extraArgs = []): bool
     {
         $root = rtrim(str_replace('\\', '/', $projectRoot), '/');
@@ -782,6 +836,52 @@ final class PhpStanAdapter implements AnalyzerAdapter
         }
 
         return $merged;
+    }
+
+    private static function extractNeonTmpDir(string $content): ?string
+    {
+        if (stripos($content, 'tmpdir') === false) {
+            return null;
+        }
+
+        $lines = explode("\n", str_replace("\r\n", "\n", $content));
+        $inParameters = false;
+        $sectionIndent = 0;
+
+        foreach ($lines as $line) {
+            $trimmedLeft = ltrim($line, " \t");
+            if ($trimmedLeft === '' || str_starts_with($trimmedLeft, '#')) {
+                continue;
+            }
+
+            $indent = self::indentWidth($line);
+            if ($inParameters && $indent <= $sectionIndent) {
+                $inParameters = false;
+            }
+
+            $colonPos = strpos($trimmedLeft, ':');
+            if ($colonPos === false || str_starts_with($trimmedLeft, '-') || self::isQuotedPrefix($trimmedLeft, $colonPos)) {
+                continue;
+            }
+
+            $lowerKey = strtolower(rtrim(substr($trimmedLeft, 0, $colonPos), " \t"));
+            if ($indent === 0) {
+                if ($lowerKey === 'parameters' || $lowerKey === 'parameters!') {
+                    $inParameters = true;
+                    $sectionIndent = 0;
+                }
+
+                continue;
+            }
+
+            if ($inParameters && $lowerKey === 'tmpdir') {
+                $scalar = self::unquoteNeonScalar(substr($trimmedLeft, $colonPos + 1));
+
+                return $scalar !== '' ? $scalar : null;
+            }
+        }
+
+        return null;
     }
 
     /**
