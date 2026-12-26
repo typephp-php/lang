@@ -85,6 +85,26 @@ describe('Shadow Workspace Versioning & `tphp clean --shadow`', function () {
                     return $content;
                 }
 
+                public function requiresConfig(): bool
+                {
+                    return false;
+                }
+
+                public function extraShadowFiles(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
+                }
+
+                public function preservedShadowDirs(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
+                }
+
+                public function isCacheableInvocation(array $extraArgs): bool
+                {
+                    return true;
+                }
+
                 public function buildCommand(string $binary, array $paths, array $extraArgs): array
                 {
                     return [$binary, '-r', 'echo "[]";'];
@@ -208,6 +228,26 @@ describe('Shadow Workspace Versioning & `tphp clean --shadow`', function () {
                 public function prepareConfigContent(string $relativePath, string $content): string
                 {
                     return $content;
+                }
+
+                public function requiresConfig(): bool
+                {
+                    return false;
+                }
+
+                public function extraShadowFiles(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
+                }
+
+                public function preservedShadowDirs(string $projectRoot, array $extraArgs = []): array
+                {
+                    return [];
+                }
+
+                public function isCacheableInvocation(array $extraArgs): bool
+                {
+                    return true;
                 }
 
                 public function buildCommand(string $binary, array $paths, array $extraArgs): array

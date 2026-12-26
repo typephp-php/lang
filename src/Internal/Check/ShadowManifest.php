@@ -9,7 +9,8 @@ use TypePHP\Lang\Internal\Lsp\UriMapper;
 /**
  * Persists incremental `tphp check` shadow-sync metadata (`schema_version`, `transpiler_version`,
  * `project_root`, per-file SHA-1 fingerprints, cached symbols/parents, output integrity hashes,
- * cached `TranspileError` diagnostics, and external `.php` ancestor hashes) inside `$shadowRoot`.
+ * cached `TranspileError` diagnostics, external `.php` ancestor hashes, tracked non-`.tphp`
+ * fingerprints, and whole-workspace static-analysis result cache) inside `$shadowRoot`.
  *
  * @phpstan-import-type CheckDiagnostic from AnalyzerAdapter
  *
@@ -32,22 +33,35 @@ use TypePHP\Lang\Internal\Lsp\UriMapper;
  *     sha1: string,
  *     parents: list<string>
  * }
+ * @phpstan-type ShadowTrackedFileEntry array{
+ *     mtime: int,
+ *     size: int,
+ *     sha1: string
+ * }
+ * @phpstan-type ShadowResultCacheEntry array{
+ *     workspace_hash: string,
+ *     diagnostics: list<CheckDiagnostic>
+ * }
  * @phpstan-type ShadowManifestData array{
  *     schema_version: int,
  *     transpiler_version: string,
  *     project_root: string,
  *     synced_at: int,
  *     files: array<string, ShadowSourceEntry>,
- *     external_ancestors: array<string, ShadowExternalAncestorEntry>
+ *     external_ancestors: array<string, ShadowExternalAncestorEntry>,
+ *     tracked_files: array<string, ShadowTrackedFileEntry>,
+ *     result_cache: array<string, ShadowResultCacheEntry>
  * }
  *
  * @internal
  */
 final class ShadowManifest
 {
-    public const SCHEMA_VERSION = 1;
+    public const SCHEMA_VERSION = 2;
 
     public const FILENAME = '.tphp-check-manifest.json';
+
+    public const MAX_RESULT_CACHE_ENTRIES = 8;
 
     public static function resolvePath(string $shadowRoot): string
     {
@@ -119,6 +133,36 @@ final class ShadowManifest
             }
         }
 
+        /** @var array<string, ShadowTrackedFileEntry> $trackedFiles */
+        $trackedFiles = [];
+        $rawTracked = $decoded['tracked_files'] ?? [];
+        if (\is_array($rawTracked)) {
+            foreach ($rawTracked as $filePath => $entry) {
+                if (! \is_string($filePath) || ! \is_array($entry)) {
+                    continue;
+                }
+                $parsed = self::parseTrackedFileEntry($entry);
+                if ($parsed !== null) {
+                    $trackedFiles[$filePath] = $parsed;
+                }
+            }
+        }
+
+        /** @var array<string, ShadowResultCacheEntry> $resultCache */
+        $resultCache = [];
+        $rawResults = $decoded['result_cache'] ?? [];
+        if (\is_array($rawResults)) {
+            foreach ($rawResults as $invKey => $entry) {
+                if (! \is_string($invKey) || ! \is_array($entry)) {
+                    continue;
+                }
+                $parsed = self::parseResultCacheEntry($entry);
+                if ($parsed !== null) {
+                    $resultCache[$invKey] = $parsed;
+                }
+            }
+        }
+
         return [
             'schema_version' => self::SCHEMA_VERSION,
             'transpiler_version' => $expectedTranspilerVersion,
@@ -126,6 +170,8 @@ final class ShadowManifest
             'synced_at' => $decoded['synced_at'],
             'files' => $files,
             'external_ancestors' => $externalAncestors,
+            'tracked_files' => $trackedFiles,
+            'result_cache' => $resultCache,
         ];
     }
 
@@ -215,6 +261,48 @@ final class ShadowManifest
             'size' => $entry['size'],
             'sha1' => $entry['sha1'],
             'parents' => self::filterStringList($entry['parents']),
+        ];
+    }
+
+    /**
+     * @param array<mixed, mixed> $entry
+     *
+     * @return ShadowTrackedFileEntry|null
+     */
+    private static function parseTrackedFileEntry(array $entry): ?array
+    {
+        if (
+            ! \is_int($entry['mtime'] ?? null)
+            || ! \is_int($entry['size'] ?? null)
+            || ! \is_string($entry['sha1'] ?? null)
+        ) {
+            return null;
+        }
+
+        return [
+            'mtime' => $entry['mtime'],
+            'size' => $entry['size'],
+            'sha1' => $entry['sha1'],
+        ];
+    }
+
+    /**
+     * @param array<mixed, mixed> $entry
+     *
+     * @return ShadowResultCacheEntry|null
+     */
+    private static function parseResultCacheEntry(array $entry): ?array
+    {
+        if (
+            ! \is_string($entry['workspace_hash'] ?? null)
+            || ! \is_array($entry['diagnostics'] ?? null)
+        ) {
+            return null;
+        }
+
+        return [
+            'workspace_hash' => $entry['workspace_hash'],
+            'diagnostics' => self::parseDiagnostics($entry['diagnostics']),
         ];
     }
 

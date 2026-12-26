@@ -194,7 +194,7 @@ final class ShadowWorkspace
      * Synchronizes a handwritten `.php` file event (`1` created, `2` changed, `3` deleted)
      * into the shadow workspace when not shadowed by a `.tphp` file of the same name.
      */
-    public function syncPhpFile(string $realPhpPath, int $changeType): void
+    public function syncPhpFile(string $realPhpPath, int $changeType, bool $allowSkippedDirs = false): void
     {
         $norm = UriMapper::normalizePath($realPhpPath);
         $projectRoot = $this->uriMapper->projectRoot();
@@ -203,14 +203,16 @@ final class ShadowWorkspace
             return;
         }
 
-        $segments = explode('/', $rel);
-        $dirCount = \count($segments) - 1;
-        if ($dirCount > 0 && isset(self::SKIP_ROOT_DIRS[$segments[0]])) {
-            return;
-        }
-        for ($i = 0; $i < $dirCount; $i++) {
-            if (isset(self::SKIP_DIRS[$segments[$i]])) {
+        if (! $allowSkippedDirs) {
+            $segments = explode('/', $rel);
+            $dirCount = \count($segments) - 1;
+            if ($dirCount > 0 && isset(self::SKIP_ROOT_DIRS[$segments[0]])) {
                 return;
+            }
+            for ($i = 0; $i < $dirCount; $i++) {
+                if (isset(self::SKIP_DIRS[$segments[$i]])) {
+                    return;
+                }
             }
         }
 

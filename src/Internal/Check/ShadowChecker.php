@@ -27,6 +27,9 @@ use TypePHP\Lang\SourceMap;
  * @phpstan-import-type ProgressEvent from CheckProgressRenderer
  * @phpstan-import-type ShadowSourceEntry from ShadowManifest
  * @phpstan-import-type ShadowExternalAncestorEntry from ShadowManifest
+ * @phpstan-import-type ShadowTrackedFileEntry from ShadowManifest
+ * @phpstan-import-type ShadowResultCacheEntry from ShadowManifest
+ * @phpstan-import-type ShadowManifestData from ShadowManifest
  *
  * @internal
  */
@@ -38,14 +41,37 @@ final class ShadowChecker
         '.git' => true,
         'vendor' => true,
         'node_modules' => true,
-        'build' => true,
-        'dist' => true,
         '.idea' => true,
         '.vscode' => true,
         '.phpunit.cache' => true,
         '.phpstan.cache' => true,
+        '.phpstan-cache' => true,
+        '.psalm.cache' => true,
+        '.psalm-cache' => true,
         '.tphp-lsp' => true,
         '.tphp-check' => true,
+    ];
+
+    private const SOFT_SKIP_DIRS = [
+        'build' => true,
+        'dist' => true,
+    ];
+
+    private const DEFAULT_PRESERVED_SHADOW_DIR_NAMES = [
+        '.phpstan.cache',
+        '.phpstan-cache',
+        '.psalm.cache',
+        '.psalm-cache',
+    ];
+
+    private const WORKSPACE_META_FILES = [
+        'composer.json',
+        'composer.lock',
+        'typephp.php',
+        'vendor/composer/installed.json',
+        'vendor/composer/autoload_psr4.php',
+        'vendor/composer/autoload_classmap.php',
+        'vendor/composer/autoload_files.php',
     ];
 
     private const SKIP_ROOT_DIRS = [
@@ -57,6 +83,8 @@ final class ShadowChecker
     private const ROOT_CONFIG_FILENAMES = [
         'psalm.xml' => true,
         'psalm.xml.dist' => true,
+        'psalm.dist.xml' => true,
+        'psalm-baseline.xml' => true,
         'mago.toml' => true,
     ];
 
@@ -72,6 +100,7 @@ final class ShadowChecker
     {
         $this->adapters = $adapters ?? [
             new PhpStanAdapter(),
+            new PsalmAdapter(),
         ];
     }
 
@@ -89,6 +118,7 @@ final class ShadowChecker
      *     checkedFiles: int,
      *     recompiledFiles: int,
      *     skippedFiles: int,
+     *     cacheHit: bool,
      *     durationMs: int,
      *     error: ?string
      * }
@@ -101,6 +131,7 @@ final class ShadowChecker
         ?string $shadowDirOverride = null,
         bool $fresh = false,
         ?callable $onProgress = null,
+        bool $noCache = false,
     ): array {
         $startedAt = hrtime(true);
         $elapsedMs = static fn (): int => max(0, (int) round((hrtime(true) - $startedAt) / 1_000_000));
@@ -119,6 +150,7 @@ final class ShadowChecker
                 'checkedFiles' => 0,
                 'recompiledFiles' => 0,
                 'skippedFiles' => 0,
+                'cacheHit' => false,
                 'durationMs' => $elapsedMs(),
                 'error' => $resolved['error'] ?? 'Could not resolve static analyzer.',
             ];
@@ -127,7 +159,7 @@ final class ShadowChecker
         $adapter = $resolved['adapter'];
         $binary = $resolved['binary'];
 
-        if ($paths === [] && ! $adapter->hasConfig($normProject, $extraArgs)) {
+        if (($paths === [] || $adapter->requiresConfig()) && ! $adapter->hasConfig($normProject, $extraArgs)) {
             $suggestedPath = is_dir($normProject . '/app') && ! is_dir($normProject . '/src') ? 'app' : 'src';
 
             return [
@@ -139,6 +171,7 @@ final class ShadowChecker
                 'checkedFiles' => 0,
                 'recompiledFiles' => 0,
                 'skippedFiles' => 0,
+                'cacheHit' => false,
                 'durationMs' => $elapsedMs(),
                 'error' => $adapter->missingConfigHint($suggestedPath),
             ];
@@ -162,6 +195,7 @@ final class ShadowChecker
                 'checkedFiles' => 0,
                 'recompiledFiles' => 0,
                 'skippedFiles' => 0,
+                'cacheHit' => false,
                 'durationMs' => $elapsedMs(),
                 'error' => $missingPathError,
             ];
@@ -182,6 +216,7 @@ final class ShadowChecker
             $normProject,
             $shadowRoot,
             $normalizedTargetAbsPaths,
+            $extraArgs,
             $onProgress,
         );
 
@@ -199,12 +234,42 @@ final class ShadowChecker
                 'checkedFiles' => $syncResult['checkedFiles'],
                 'recompiledFiles' => $syncResult['recompiledFiles'],
                 'skippedFiles' => $syncResult['skippedFiles'],
+                'cacheHit' => false,
                 'durationMs' => $elapsedMs(),
                 'error' => null,
             ];
         }
 
         $shadowArgs = $this->mapPathsToShadowArgs($paths, $normProject, $mapper);
+        $canUseResultCache = ! $fresh && ! $noCache && $adapter->isCacheableInvocation($extraArgs);
+        $invocationKey = self::buildInvocationKey($adapter->name(), $shadowArgs, $extraArgs);
+        $workspaceHash = self::finalizeWorkspaceHash($syncResult['workspaceHashBase'], $binary);
+
+        if ($canUseResultCache) {
+            $cachedEntry = $syncResult['manifestData']['result_cache'][$invocationKey] ?? null;
+            if ($cachedEntry !== null && $cachedEntry['workspace_hash'] === $workspaceHash) {
+                if ($onProgress !== null) {
+                    $onProgress(['phase' => 'done']);
+                }
+
+                $cachedDiags = $cachedEntry['diagnostics'];
+
+                return [
+                    'ok' => true,
+                    'exitCode' => self::hasErrorSeverity($cachedDiags) ? 1 : 0,
+                    'tool' => $adapter->name(),
+                    'diagnostics' => $cachedDiags,
+                    'targets' => $displayTargets,
+                    'checkedFiles' => $syncResult['checkedFiles'],
+                    'recompiledFiles' => $syncResult['recompiledFiles'],
+                    'skippedFiles' => $syncResult['skippedFiles'],
+                    'cacheHit' => true,
+                    'durationMs' => $elapsedMs(),
+                    'error' => null,
+                ];
+            }
+        }
+
         $command = $adapter->buildCommand($binary, $shadowArgs, $extraArgs);
         $extraEnv = $syncResult['shadowAutoloadPath'] !== ''
             ? ['TPHP_CHECK_AUTOLOAD' => $syncResult['shadowAutoloadPath']]
@@ -225,6 +290,7 @@ final class ShadowChecker
                 'checkedFiles' => $syncResult['checkedFiles'],
                 'recompiledFiles' => $syncResult['recompiledFiles'],
                 'skippedFiles' => $syncResult['skippedFiles'],
+                'cacheHit' => false,
                 'durationMs' => $elapsedMs(),
                 'error' => 'Failed to start analyzer process: ' . implode(' ', $command),
             ];
@@ -245,6 +311,7 @@ final class ShadowChecker
                 'checkedFiles' => $syncResult['checkedFiles'],
                 'recompiledFiles' => $syncResult['recompiledFiles'],
                 'skippedFiles' => $syncResult['skippedFiles'],
+                'cacheHit' => false,
                 'durationMs' => $elapsedMs(),
                 'error' => self::scrubShadowPaths($parsed['error'], $shadowRoot),
             ];
@@ -257,19 +324,36 @@ final class ShadowChecker
             $onProgress,
             $syncResult['symbolMap'],
         );
+
+        if ($adapter->isCacheableInvocation($extraArgs)) {
+            $updatedManifest = $syncResult['manifestData'];
+            $resultCache = $updatedManifest['result_cache'];
+            unset($resultCache[$invocationKey]);
+            $resultCache[$invocationKey] = [
+                'workspace_hash' => $workspaceHash,
+                'diagnostics' => $remapped,
+            ];
+            if (\count($resultCache) > ShadowManifest::MAX_RESULT_CACHE_ENTRIES) {
+                $resultCache = \array_slice($resultCache, -ShadowManifest::MAX_RESULT_CACHE_ENTRIES, null, true);
+            }
+            $updatedManifest['result_cache'] = $resultCache;
+            ShadowManifest::save($syncResult['manifestPath'], $updatedManifest);
+        }
+
         if ($onProgress !== null) {
             $onProgress(['phase' => 'done']);
         }
 
         return [
             'ok' => true,
-            'exitCode' => $remapped !== [] ? 1 : 0,
+            'exitCode' => self::hasErrorSeverity($remapped) ? 1 : 0,
             'tool' => $adapter->name(),
             'diagnostics' => $remapped,
             'targets' => $displayTargets,
             'checkedFiles' => $syncResult['checkedFiles'],
             'recompiledFiles' => $syncResult['recompiledFiles'],
             'skippedFiles' => $syncResult['skippedFiles'],
+            'cacheHit' => false,
             'durationMs' => $elapsedMs(),
             'error' => null,
         ];
@@ -420,6 +504,17 @@ final class ShadowChecker
             ];
         }
 
+        $genOffset = $map->generatedPositionToOffset($genLine0, $col1 - 1, utf16: false);
+        if ($map->isSyntheticInsertion($genOffset, $genOffset)) {
+            $relPos = self::findRelocationSourcePosition($map, $genLineStarts, $genCode, $genLine0);
+            if ($relPos !== null) {
+                return [
+                    'line' => $relPos['line'] + 1,
+                    'column' => $relPos['column'] + 1,
+                ];
+            }
+        }
+
         $mapped = $map->toSourcePosition($genLine0, $col1 - 1, utf16: false);
 
         return [
@@ -470,9 +565,20 @@ final class ShadowChecker
      * with transitive ancestor invalidation and orphan pruning.
      *
      * @param list<string>|null $targetAbsPaths Null means check all project `.tphp` files
+     * @param list<string> $extraArgs Raw pass-through CLI flags after `--`
      * @param (callable(ProgressEvent): void)|null $onProgress
      *
-     * @return array{diagnostics: list<CheckDiagnostic>, checkedFiles: int, recompiledFiles: int, skippedFiles: int, shadowAutoloadPath: string, symbolMap: array<string, string>}
+     * @return array{
+     *     diagnostics: list<CheckDiagnostic>,
+     *     checkedFiles: int,
+     *     recompiledFiles: int,
+     *     skippedFiles: int,
+     *     shadowAutoloadPath: string,
+     *     symbolMap: array<string, string>,
+     *     manifestPath: string,
+     *     manifestData: ShadowManifestData,
+     *     workspaceHashBase: string
+     * }
      */
     private function syncShadowWorkspace(
         ShadowWorkspace $workspace,
@@ -480,11 +586,25 @@ final class ShadowChecker
         string $projectRoot,
         string $shadowRoot,
         ?array $targetAbsPaths,
+        array $extraArgs = [],
         ?callable $onProgress = null,
     ): array {
         if (! is_dir($shadowRoot)) {
             @mkdir($shadowRoot, 0775, true);
         }
+
+        [$preservedProjectDirs, $preservedShadowDirs] = self::resolvePreservedDirs(
+            $adapter,
+            $projectRoot,
+            $shadowRoot,
+            $extraArgs,
+        );
+        $explicitTargets = self::resolveExplicitTargets(
+            $adapter,
+            $projectRoot,
+            $targetAbsPaths,
+            $extraArgs,
+        );
 
         $workspace->syncTopLevelComposerEntries();
 
@@ -509,35 +629,61 @@ final class ShadowChecker
         $dirIter = new RecursiveDirectoryIterator($projectRoot, FilesystemIterator::SKIP_DOTS);
         $filterIter = new RecursiveCallbackFilterIterator(
             $dirIter,
-            static function (mixed $current) use ($projectRoot): bool {
+            static function (mixed $current) use ($projectRoot, $preservedProjectDirs, $explicitTargets): bool {
                 if (! ($current instanceof SplFileInfo)) {
                     return false;
                 }
+
                 if ($current->isDir()) {
                     $name = $current->getFilename();
                     if (isset(self::SKIP_DIRS[$name])) {
                         return false;
                     }
-                    $parent = UriMapper::normalizePath($current->getPath());
 
-                    return ! (UriMapper::pathsEqual($parent, $projectRoot) && isset(self::SKIP_ROOT_DIRS[$name]));
+                    $realDir = $current->getRealPath();
+                    $normDir = UriMapper::normalizePath($realDir !== false ? $realDir : $current->getPathname());
+                    if (self::isPreservedOrInside($normDir, $preservedProjectDirs)) {
+                        return false;
+                    }
+
+                    if (self::isInsideSoftSkippedDir($normDir, $projectRoot)) {
+                        return self::isPreservedOrInside($normDir, $explicitTargets)
+                            || self::isAncestorOfPreserved($normDir, $explicitTargets);
+                    }
+
+                    return true;
                 }
 
                 $filename = $current->getFilename();
                 $lower = strtolower($filename);
                 $ext = strtolower($current->getExtension());
 
-                if ($ext === 'tphp' || $ext === 'php' || $ext === 'stub') {
-                    return true;
+                $isRelevant = $ext === 'tphp'
+                    || $ext === 'php'
+                    || $ext === 'stub'
+                    || $ext === 'phpstub'
+                    || $ext === 'stubphp'
+                    || str_ends_with($lower, '.neon')
+                    || str_ends_with($lower, '.neon.dist');
+
+                if (! $isRelevant) {
+                    $parent = UriMapper::normalizePath($current->getPath());
+                    $isRelevant = UriMapper::pathsEqual($parent, $projectRoot) && isset(self::ROOT_CONFIG_FILENAMES[$lower]);
                 }
 
-                if (str_ends_with($lower, '.neon') || str_ends_with($lower, '.neon.dist')) {
-                    return true;
+                if (! $isRelevant) {
+                    return false;
                 }
 
-                $parent = UriMapper::normalizePath($current->getPath());
+                $realFile = $current->getRealPath();
+                $normFile = UriMapper::normalizePath($realFile !== false ? $realFile : $current->getPathname());
+                $normParent = UriMapper::normalizePath(\dirname($normFile));
 
-                return UriMapper::pathsEqual($parent, $projectRoot) && isset(self::ROOT_CONFIG_FILENAMES[$lower]);
+                if (self::isInsideSoftSkippedDir($normParent, $projectRoot)) {
+                    return self::isPreservedOrInside($normFile, $explicitTargets);
+                }
+
+                return true;
             },
         );
 
@@ -556,6 +702,48 @@ final class ShadowChecker
             } else {
                 $copyConfigFiles[] = $norm;
             }
+        }
+
+        /** @var array<string, true> $knownProjectFiles */
+        $knownProjectFiles = [];
+        foreach ($tphpFiles as $f) {
+            $knownProjectFiles[$f] = true;
+        }
+        foreach ($phpFiles as $f) {
+            $knownProjectFiles[$f] = true;
+        }
+        foreach ($copyConfigFiles as $f) {
+            $knownProjectFiles[$f] = true;
+        }
+
+        /** @var list<string> $expectedShadowDirs */
+        $expectedShadowDirs = [];
+
+        foreach ($adapter->extraShadowFiles($projectRoot, $extraArgs) as $extraEntry) {
+            $real = realpath($extraEntry);
+            $norm = UriMapper::normalizePath($real !== false ? $real : $extraEntry);
+            $relExtra = UriMapper::relativePathIfInside($norm, $projectRoot);
+            if ($relExtra === null || str_starts_with(strtolower($relExtra), 'vendor/')) {
+                continue;
+            }
+
+            if (is_dir($norm)) {
+                $shadowExtraDir = $shadowRoot . '/' . $relExtra;
+                if (! is_dir($shadowExtraDir)) {
+                    @mkdir($shadowExtraDir, 0775, true);
+                }
+                if (! \in_array($shadowExtraDir, $expectedShadowDirs, true)) {
+                    $expectedShadowDirs[] = $shadowExtraDir;
+                }
+
+                continue;
+            }
+
+            if (isset($knownProjectFiles[$norm]) || ! is_file($norm)) {
+                continue;
+            }
+            $knownProjectFiles[$norm] = true;
+            $copyConfigFiles[] = $norm;
         }
 
         /** @var array<string, true> $expectedShadowFiles */
@@ -781,19 +969,16 @@ final class ShadowChecker
             @file_put_contents($versionFile, Transpiler::CACHE_VERSION);
         }
 
-        $manifestCountChanged = $prevManifest === null
-            || \count($newManifestFiles) !== \count($prevManifest['files'])
-            || \count($externalAncestors) !== \count($prevManifest['external_ancestors']);
+        $prevTrackedFiles = $prevManifest !== null ? $prevManifest['tracked_files'] : [];
+        $prevResultCache = $prevManifest !== null ? $prevManifest['result_cache'] : [];
+        /** @var array<string, ShadowTrackedFileEntry> $newTrackedFiles */
+        $newTrackedFiles = [];
+        /** @var array<string, string> $workspaceFingerprints */
+        $workspaceFingerprints = [];
 
-        if ($manifestDirty || $recompiledFiles > 0 || $manifestCountChanged || ! is_file($manifestPath)) {
-            ShadowManifest::save($manifestPath, [
-                'schema_version' => ShadowManifest::SCHEMA_VERSION,
-                'transpiler_version' => Transpiler::CACHE_VERSION,
-                'project_root' => $projectRoot,
-                'synced_at' => time(),
-                'files' => $newManifestFiles,
-                'external_ancestors' => $externalAncestors,
-            ]);
+        foreach ($newManifestFiles as $srcFile => $entry) {
+            $rel = UriMapper::relativePathIfInside($srcFile, $projectRoot) ?? $srcFile;
+            $workspaceFingerprints['tphp:' . $rel] = $entry['sha1'] . ':' . $entry['out_sha1'] . ':' . $entry['ancestors_hash'];
         }
 
         foreach ($phpFiles as $phpFile) {
@@ -809,7 +994,12 @@ final class ShadowChecker
                 $onProgress(['phase' => 'sync', 'done' => $syncedCount, 'total' => $totalSyncFiles]);
             }
             $expectedShadowFiles[$shadowPhp] = true;
-            $workspace->syncPhpFile($phpFile, 2);
+            $workspace->syncPhpFile($phpFile, 2, allowSkippedDirs: true);
+
+            $phpTracked = self::fingerprintTrackedFile($phpFile, $prevTrackedFiles, $prevSyncedAt, $manifestDirty);
+            $newTrackedFiles[$phpFile] = $phpTracked;
+            $phpRel = UriMapper::relativePathIfInside($phpFile, $projectRoot) ?? $phpFile;
+            $workspaceFingerprints['php:' . $phpRel] = $phpTracked['sha1'];
         }
 
         foreach ($copyConfigFiles as $cfgFile) {
@@ -824,6 +1014,51 @@ final class ShadowChecker
                 $dst,
                 static fn (string $content): string => $adapter->prepareConfigContent($rel, $content),
             );
+
+            $cfgTracked = self::fingerprintTrackedFile($cfgFile, $prevTrackedFiles, $prevSyncedAt, $manifestDirty);
+            $newTrackedFiles[$cfgFile] = $cfgTracked;
+            $workspaceFingerprints['cfg:' . $rel] = $cfgTracked['sha1'];
+        }
+
+        foreach (self::WORKSPACE_META_FILES as $metaRel) {
+            $metaAbs = $projectRoot . '/' . $metaRel;
+            if (! is_file($metaAbs)) {
+                continue;
+            }
+            $realMeta = realpath($metaAbs);
+            $normMeta = UriMapper::normalizePath($realMeta !== false ? $realMeta : $metaAbs);
+            $metaTracked = self::fingerprintTrackedFile($normMeta, $prevTrackedFiles, $prevSyncedAt, $manifestDirty);
+            $newTrackedFiles[$normMeta] = $metaTracked;
+            $workspaceFingerprints['meta:' . $metaRel] = $metaTracked['sha1'];
+        }
+
+        ksort($workspaceFingerprints);
+        $fpParts = [];
+        foreach ($workspaceFingerprints as $k => $v) {
+            $fpParts[] = $k . '=' . $v;
+        }
+        $workspaceHashBase = sha1(implode("\n", $fpParts));
+
+        $manifestCountChanged = $prevManifest === null
+            || \count($newManifestFiles) !== \count($prevManifest['files'])
+            || \count($externalAncestors) !== \count($prevManifest['external_ancestors'])
+            || \count($newTrackedFiles) !== \count($prevTrackedFiles);
+
+        $manifestData = [
+            'schema_version' => ShadowManifest::SCHEMA_VERSION,
+            'transpiler_version' => Transpiler::CACHE_VERSION,
+            'project_root' => $projectRoot,
+            'synced_at' => ($manifestDirty || $recompiledFiles > 0 || $manifestCountChanged || $prevManifest === null)
+                ? time()
+                : $prevManifest['synced_at'],
+            'files' => $newManifestFiles,
+            'external_ancestors' => $externalAncestors,
+            'tracked_files' => $newTrackedFiles,
+            'result_cache' => $prevResultCache,
+        ];
+
+        if ($manifestDirty || $recompiledFiles > 0 || $manifestCountChanged || ! is_file($manifestPath)) {
+            ShadowManifest::save($manifestPath, $manifestData);
         }
 
         /** @var array<string, string> $shadowClassMap Lowercased FQCN => absolute shadow .php path */
@@ -845,7 +1080,24 @@ final class ShadowChecker
             $shadowAutoloadPath = '';
         }
 
-        self::pruneStaleShadowFiles($shadowRoot, $expectedShadowFiles);
+        foreach ($explicitTargets as $targetAbs) {
+            if (! is_dir($targetAbs)) {
+                continue;
+            }
+            $relTarget = UriMapper::relativePathIfInside($targetAbs, $projectRoot);
+            if ($relTarget === null) {
+                continue;
+            }
+            $shadowDirTarget = $shadowRoot . '/' . $relTarget;
+            if (! is_dir($shadowDirTarget)) {
+                @mkdir($shadowDirTarget, 0775, true);
+            }
+            if (! \in_array($shadowDirTarget, $expectedShadowDirs, true)) {
+                $expectedShadowDirs[] = $shadowDirTarget;
+            }
+        }
+
+        self::pruneStaleShadowFiles($shadowRoot, $expectedShadowFiles, $preservedShadowDirs, $expectedShadowDirs);
 
         return [
             'diagnostics' => $transpileErrors,
@@ -854,6 +1106,9 @@ final class ShadowChecker
             'skippedFiles' => $skippedFiles,
             'shadowAutoloadPath' => $shadowAutoloadPath,
             'symbolMap' => $symbolMap,
+            'manifestPath' => $manifestPath,
+            'manifestData' => $manifestData,
+            'workspaceHashBase' => $workspaceHashBase,
         ];
     }
 
@@ -1026,9 +1281,15 @@ final class ShadowChecker
 
     /**
      * @param array<string, true> $expectedShadowFiles
+     * @param list<string> $preservedShadowDirs
+     * @param list<string> $expectedShadowDirs
      */
-    private static function pruneStaleShadowFiles(string $shadowRoot, array $expectedShadowFiles): void
-    {
+    private static function pruneStaleShadowFiles(
+        string $shadowRoot,
+        array $expectedShadowFiles,
+        array $preservedShadowDirs = [],
+        array $expectedShadowDirs = [],
+    ): void {
         if (! is_dir($shadowRoot)) {
             return;
         }
@@ -1050,9 +1311,13 @@ final class ShadowChecker
                 continue;
             }
 
+            $topNorm = UriMapper::normalizePath($item->getPathname());
+            if (self::isPreservedOrInside($topNorm, $preservedShadowDirs)) {
+                continue;
+            }
+
             if (! $item->isDir() || $item->isLink()) {
-                $norm = UriMapper::normalizePath($item->getPathname());
-                if (! isset($expectedShadowFiles[$norm])) {
+                if (! isset($expectedShadowFiles[$topNorm])) {
                     @unlink($item->getPathname());
                 }
 
@@ -1068,7 +1333,18 @@ final class ShadowChecker
                 if (! ($child instanceof SplFileInfo)) {
                     continue;
                 }
+                $childNorm = UriMapper::normalizePath($child->getPathname());
+                if (self::isPreservedOrInside($childNorm, $preservedShadowDirs)) {
+                    continue;
+                }
                 if ($child->isDir() && ! $child->isLink()) {
+                    if (
+                        self::isAncestorOfPreserved($childNorm, $preservedShadowDirs)
+                        || self::isPreservedOrInside($childNorm, $expectedShadowDirs)
+                        || self::isAncestorOfPreserved($childNorm, $expectedShadowDirs)
+                    ) {
+                        continue;
+                    }
                     $empty = ! (new FilesystemIterator($child->getPathname(), FilesystemIterator::SKIP_DOTS))->valid();
                     if ($empty) {
                         @rmdir($child->getPathname());
@@ -1076,17 +1352,287 @@ final class ShadowChecker
 
                     continue;
                 }
-                $norm = UriMapper::normalizePath($child->getPathname());
-                if (! isset($expectedShadowFiles[$norm])) {
+                if (! isset($expectedShadowFiles[$childNorm])) {
                     @unlink($child->getPathname());
                 }
             }
 
-            $topEmpty = ! (new FilesystemIterator($item->getPathname(), FilesystemIterator::SKIP_DOTS))->valid();
-            if ($topEmpty) {
-                @rmdir($item->getPathname());
+            if (
+                ! self::isAncestorOfPreserved($topNorm, $preservedShadowDirs)
+                && ! self::isPreservedOrInside($topNorm, $expectedShadowDirs)
+                && ! self::isAncestorOfPreserved($topNorm, $expectedShadowDirs)
+            ) {
+                $topEmpty = ! (new FilesystemIterator($item->getPathname(), FilesystemIterator::SKIP_DOTS))->valid();
+                if ($topEmpty) {
+                    @rmdir($item->getPathname());
+                }
             }
         }
+    }
+
+    /**
+     * @param array<string, ShadowTrackedFileEntry> $prevTracked
+     *
+     * @return ShadowTrackedFileEntry
+     */
+    private static function fingerprintTrackedFile(
+        string $normPath,
+        array $prevTracked,
+        int $prevSyncedAt,
+        bool &$manifestDirty,
+    ): array {
+        clearstatcache(true, $normPath);
+        $rawMtime = @filemtime($normPath);
+        $rawSize = @filesize($normPath);
+        $mtime = $rawMtime !== false ? $rawMtime : 0;
+        $size = $rawSize !== false ? $rawSize : 0;
+        $prev = $prevTracked[$normPath] ?? null;
+
+        if (
+            $prev !== null
+            && $mtime === $prev['mtime']
+            && $size === $prev['size']
+            && $mtime < $prevSyncedAt - 1
+        ) {
+            return $prev;
+        }
+
+        $rawSha1 = @sha1_file($normPath);
+        $sha1 = \is_string($rawSha1) ? $rawSha1 : '';
+
+        if ($prev === null || $sha1 !== $prev['sha1'] || $mtime !== $prev['mtime'] || $size !== $prev['size']) {
+            $manifestDirty = true;
+        }
+
+        return [
+            'mtime' => $mtime,
+            'size' => $size,
+            'sha1' => $sha1,
+        ];
+    }
+
+    /**
+     * @param list<string> $shadowArgs
+     * @param list<string> $extraArgs
+     */
+    private static function buildInvocationKey(string $toolName, array $shadowArgs, array $extraArgs): string
+    {
+        $encoded = json_encode([
+            'tool' => $toolName,
+            'paths' => $shadowArgs,
+            'extra_args' => $extraArgs,
+        ]);
+
+        return sha1($encoded !== false ? $encoded : $toolName);
+    }
+
+    private static function finalizeWorkspaceHash(string $workspaceHashBase, string $binary): string
+    {
+        $realBin = realpath($binary);
+        $normBin = UriMapper::normalizePath($realBin !== false ? $realBin : $binary);
+        clearstatcache(true, $normBin);
+        $binMtime = @filemtime($normBin);
+        $binSize = @filesize($normBin);
+
+        return sha1(
+            $workspaceHashBase
+            . '|bin=' . $normBin
+            . '|bm=' . ($binMtime !== false ? $binMtime : 0)
+            . '|bs=' . ($binSize !== false ? $binSize : 0)
+            . '|php=' . \PHP_VERSION_ID
+            . '|tv=' . Transpiler::CACHE_VERSION,
+        );
+    }
+
+    /**
+     * @param list<CheckDiagnostic> $diagnostics
+     */
+    private static function hasErrorSeverity(array $diagnostics): bool
+    {
+        foreach ($diagnostics as $diag) {
+            if ($diag['severity'] === 'error') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param list<string> $extraArgs
+     *
+     * @return array{0: list<string>, 1: list<string>} [preservedProjectDirs, preservedShadowDirs]
+     */
+    private static function resolvePreservedDirs(
+        AnalyzerAdapter $adapter,
+        string $projectRoot,
+        string $shadowRoot,
+        array $extraArgs,
+    ): array {
+        /** @var list<string> $projectDirs */
+        $projectDirs = [];
+        /** @var list<string> $shadowDirs */
+        $shadowDirs = [];
+
+        foreach (self::DEFAULT_PRESERVED_SHADOW_DIR_NAMES as $name) {
+            $shadowDirs[] = $shadowRoot . '/' . $name;
+        }
+
+        foreach ($adapter->preservedShadowDirs($projectRoot, $extraArgs) as $rawDir) {
+            $norm = self::normalizeLogicalPath($rawDir);
+            if ($norm === '' || $norm === '/') {
+                continue;
+            }
+
+            $relProject = UriMapper::relativePathIfInside($norm, $projectRoot);
+            if ($relProject !== null) {
+                $projectDirs[] = $norm;
+                $mapped = $shadowRoot . '/' . $relProject;
+                if (! \in_array($mapped, $shadowDirs, true)) {
+                    $shadowDirs[] = $mapped;
+                }
+
+                continue;
+            }
+
+            if (UriMapper::relativePathIfInside($norm, $shadowRoot) !== null && ! \in_array($norm, $shadowDirs, true)) {
+                $shadowDirs[] = $norm;
+            }
+        }
+
+        return [$projectDirs, $shadowDirs];
+    }
+
+    /**
+     * @param list<string> $preservedDirs
+     */
+    private static function isPreservedOrInside(string $normPath, array $preservedDirs): bool
+    {
+        foreach ($preservedDirs as $dir) {
+            if (UriMapper::pathsEqual($normPath, $dir) || UriMapper::relativePathIfInside($normPath, $dir) !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param list<string> $preservedDirs
+     */
+    private static function isAncestorOfPreserved(string $normDir, array $preservedDirs): bool
+    {
+        foreach ($preservedDirs as $dir) {
+            if (UriMapper::relativePathIfInside($dir, $normDir) !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param list<string>|null $targetAbsPaths
+     * @param list<string> $extraArgs
+     *
+     * @return list<string>
+     */
+    private static function resolveExplicitTargets(
+        AnalyzerAdapter $adapter,
+        string $projectRoot,
+        ?array $targetAbsPaths,
+        array $extraArgs,
+    ): array {
+        /** @var list<string> $targets */
+        $targets = [];
+        /** @var array<string, true> $seen */
+        $seen = [];
+
+        $addTarget = static function (string $absPath) use ($projectRoot, &$targets, &$seen): void {
+            $real = realpath($absPath);
+            $norm = $real !== false
+                ? UriMapper::normalizePath($real)
+                : self::normalizeLogicalPath($absPath);
+            if (UriMapper::relativePathIfInside($norm, $projectRoot) === null) {
+                return;
+            }
+            $key = \DIRECTORY_SEPARATOR === '\\' ? strtolower($norm) : $norm;
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $targets[] = $norm;
+            }
+        };
+
+        foreach ($adapter->configuredPaths($projectRoot, $extraArgs) as $cfgPath) {
+            $normCfg = str_replace('\\', '/', trim($cfgPath));
+            if ($normCfg === '' || $normCfg === '.') {
+                continue;
+            }
+            $abs = (PathUtil::isAbsolute($normCfg) && file_exists($normCfg))
+                ? $normCfg
+                : ($projectRoot . '/' . ltrim($normCfg, '/'));
+            $addTarget($abs);
+        }
+
+        if ($targetAbsPaths !== null) {
+            foreach ($targetAbsPaths as $absTarget) {
+                $addTarget($absTarget);
+            }
+        }
+
+        return $targets;
+    }
+
+    private static function isInsideSoftSkippedDir(string $normPath, string $projectRoot): bool
+    {
+        $rel = UriMapper::relativePathIfInside($normPath, $projectRoot);
+        if ($rel === null) {
+            return false;
+        }
+
+        $segments = explode('/', $rel);
+        if (isset(self::SKIP_ROOT_DIRS[$segments[0]])) {
+            return true;
+        }
+
+        foreach ($segments as $seg) {
+            if (isset(self::SOFT_SKIP_DIRS[$seg])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function normalizeLogicalPath(string $path): string
+    {
+        $norm = str_replace('\\', '/', trim($path));
+        $prefix = '';
+        if (\strlen($norm) >= 2 && ctype_alpha($norm[0]) && $norm[1] === ':') {
+            $prefix = substr($norm, 0, 2);
+            $norm = substr($norm, 2);
+        }
+
+        $isAbs = str_starts_with($norm, '/');
+        /** @var list<string> $parts */
+        $parts = [];
+        foreach (explode('/', $norm) as $seg) {
+            if ($seg === '' || $seg === '.') {
+                continue;
+            }
+            if ($seg === '..') {
+                if ($parts !== []) {
+                    array_pop($parts);
+                }
+
+                continue;
+            }
+            $parts[] = $seg;
+        }
+
+        $joined = implode('/', $parts);
+
+        return $isAbs ? ($prefix . '/' . $joined) : ($prefix . $joined);
     }
 
     /**
