@@ -65,8 +65,12 @@ final class EditorConfigReader
         $merged = [];
 
         foreach ($chain as $entry) {
-            $dirPrefix = $entry['dir'] === '/' ? '/' : ($entry['dir'] . '/');
-            if (! str_starts_with($canonicalFile, $dirPrefix)) {
+            $dirPrefix = str_ends_with($entry['dir'], '/') ? $entry['dir'] : ($entry['dir'] . '/');
+            $isWin = \DIRECTORY_SEPARATOR === '\\' || (\strlen($canonicalFile) >= 2 && $canonicalFile[1] === ':');
+            $matchesDir = $isWin
+                ? str_starts_with(strtolower($canonicalFile), strtolower($dirPrefix))
+                : str_starts_with($canonicalFile, $dirPrefix);
+            if (! $matchesDir) {
                 continue;
             }
             $relPath = substr($canonicalFile, \strlen($dirPrefix));
@@ -172,10 +176,15 @@ final class EditorConfigReader
     {
         /** @var list<array{dir: string, path: string, data: EditorConfigFile}> $chain */
         $chain = [];
-        $dir = $startDir;
+        $dir = self::normalizeDir($startDir);
+        /** @var array<string, true> $visited */
+        $visited = [];
 
-        while (true) {
-            $candidate = ($dir === '/' ? '' : $dir) . '/.editorconfig';
+        while ($dir !== '' && $dir !== '.' && ! isset($visited[$dir])) {
+            $visited[$dir] = true;
+            $base = rtrim($dir, '/');
+            $candidate = ($base === '' ? '' : $base) . '/.editorconfig';
+
             if (is_file($candidate)) {
                 $parsed = self::loadFile($candidate);
                 $chain[] = [
@@ -188,14 +197,28 @@ final class EditorConfigReader
                 }
             }
 
-            $parent = \dirname($dir);
-            if ($parent === $dir || $parent === '') {
+            $parent = self::normalizeDir(\dirname($dir));
+            if ($parent === $dir) {
                 break;
             }
-            $dir = str_replace('\\', '/', $parent);
+            $dir = $parent;
         }
 
         return array_reverse($chain);
+    }
+
+    private static function normalizeDir(string $path): string
+    {
+        $norm = str_replace('\\', '/', $path);
+        if ($norm === '/') {
+            return '/';
+        }
+
+        if (\strlen($norm) === 3 && ctype_alpha($norm[0]) && $norm[1] === ':' && $norm[2] === '/') {
+            return $norm;
+        }
+
+        return rtrim($norm, '/');
     }
 
     /**

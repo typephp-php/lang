@@ -162,6 +162,15 @@ INI);
         } finally {
             ShadowWorkspace::deleteDirectorySafe($rootDir);
         }
+
+        $noRootDir = lwTempDir('tphp-ec-noroot');
+
+        try {
+            file_put_contents($noRootDir . '/.editorconfig', "[*.tphp]\nindent_size = 3\n");
+            expect(EditorConfigReader::forFile($noRootDir . '/Item.tphp')['indent_size'] ?? null)->toBe(3);
+        } finally {
+            ShadowWorkspace::deleteDirectorySafe($noRootDir);
+        }
     });
 
     test('tphp fmt applies .editorconfig with proper precedence (CLI > typephp.php > .editorconfig > defaults) and invalidates cache on .editorconfig edits', function () {
