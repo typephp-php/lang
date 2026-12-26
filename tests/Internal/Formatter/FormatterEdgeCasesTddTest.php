@@ -278,4 +278,47 @@ TPHP;
             ->and(Formatter::format($formatted, 'src/PerCs.tphp'))->toBe($formatted)
         ;
     });
+
+    test('7. indents multiline delimiters inside continuation chains relative to the opener and restores outer continuation on close', function () {
+        $src = <<<'TPHP'
+<?php
+
+describe('Web Account Settings', function (): void {
+    it('redirects guests to login', function (): void {
+        $this->actingAs($employee, 'web')
+            ->get('/settings/account')
+            ->assertOk()
+            ->assertInertia(
+                fn(Assert $page) => $page
+                    ->component('settings/Account')
+                    ->where('account.id', $employee->id)
+                    ->missing('account.password')
+            )
+            ->assertHeader('X-Ok', '1')
+        ;
+
+        $employee = User::factory()
+            ->employee($owner)
+            ->create([
+                'username' => 'emp_settings',
+            ])
+        ;
+
+        $mapped = $items
+            ->map(function (int $n): int {
+                return $n + 1;
+            })
+            ->values()
+        ;
+    });
+});
+
+TPHP;
+
+        $formatted = Formatter::format($src, 'src/ChainedIndent.tphp');
+
+        expect($formatted)->toBe($src)
+            ->and(Formatter::format($formatted, 'src/ChainedIndent.tphp'))->toBe($formatted)
+        ;
+    });
 });

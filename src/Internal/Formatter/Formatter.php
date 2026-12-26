@@ -34,6 +34,9 @@ use TypePHP\Lang\Lang;
  *     kind: 'block'|'classlike'|'hook'|'shape'|'import_brace'|'generic_decl'|'generic_args'|'callable_paren'|'type_paren'|'paren'|'bracket'|'attr'|'declare_paren',
  *     multiline: bool,
  *     indentAdded: bool,
+ *     prevIndentLevel: int,
+ *     prevContinuation: bool,
+ *     closingIndent: int,
  *     seenVarOrEq: bool,
  *     expectBound: bool,
  *     condState: 'none'|'after_is'|'after_q',
@@ -291,6 +294,7 @@ final class Formatter
         /** @var list<FmtStackFrame> $stack */
         $stack = [];
         $indentLevel = 0;
+        $currentLineIndent = 0;
         $continuationActive = false;
         $rootTernaryDepth = 0;
 
@@ -602,16 +606,19 @@ final class Formatter
                 }
             }
 
+            $closingLineIndent = null;
             if ($isClosingMultiline && $needNewline && $stack !== []) {
                 $topEntry = $stack[\count($stack) - 1];
                 if ($topEntry['indentAdded']) {
-                    $indentLevel = max(0, $indentLevel - 1);
+                    $closingLineIndent = $topEntry['closingIndent'];
+                    $indentLevel = $topEntry['prevIndentLevel'];
+                    $continuationActive = $topEntry['prevContinuation'];
                     $topEntry['indentAdded'] = false;
                     $stack[\count($stack) - 1] = $topEntry;
                 }
             }
 
-            if ($needNewline && $continuationActive && ($text === ';' || $text === '}' || $text === ')' || $text === ']')) {
+            if ($needNewline && ! $isClosingMultiline && $continuationActive && ($text === ';' || $text === '}' || $text === ')' || $text === ']')) {
                 $continuationActive = false;
             }
 
@@ -635,7 +642,7 @@ final class Formatter
             if ($needNewline) {
                 if ($isContinuationLine) {
                     $continuationActive = true;
-                } elseif ($atStatementStart || $text === '}' || $prev['text'] === ';') {
+                } elseif (! $isClosingMultiline && ($atStatementStart || $text === '}' || $prev['text'] === ';')) {
                     $continuationActive = false;
                 }
 
@@ -645,8 +652,9 @@ final class Formatter
                 }
                 $out .= str_repeat("\n", $nlCount);
 
-                $effectiveIndent = $indentLevel + ($continuationActive && $isContinuationLine ? 1 : 0);
-                $indentStr = str_repeat($this->indentUnit, max(0, $effectiveIndent));
+                $effectiveIndent = $closingLineIndent ?? ($indentLevel + ($continuationActive && $isContinuationLine ? 1 : 0));
+                $currentLineIndent = max(0, $effectiveIndent);
+                $indentStr = str_repeat($this->indentUnit, $currentLineIndent);
 
                 if ($tok->id === \T_DOC_COMMENT) {
                     $out .= self::formatDocComment($text, $indentStr, $this->options->multilineDocblocks);
@@ -722,6 +730,9 @@ final class Formatter
                     'kind' => 'attr',
                     'multiline' => $nextItem !== null && $nextItem['newlinesBefore'] > 0,
                     'indentAdded' => false,
+                    'prevIndentLevel' => 0,
+                    'prevContinuation' => false,
+                    'closingIndent' => 0,
                     'seenVarOrEq' => false,
                     'expectBound' => false,
                     'condState' => 'none',
@@ -829,8 +840,12 @@ final class Formatter
                 }
 
                 $indentAdded = $isMultiline;
+                $prevIndentLevel = $indentLevel;
+                $prevContinuation = $continuationActive;
+                $closingIndent = $currentLineIndent;
                 if ($indentAdded) {
-                    $indentLevel++;
+                    $indentLevel = $currentLineIndent + 1;
+                    $continuationActive = false;
                 }
 
                 $isOuterDeclBrace = $kind !== 'shape'
@@ -843,6 +858,9 @@ final class Formatter
                     'kind' => $kind,
                     'multiline' => $isMultiline,
                     'indentAdded' => $indentAdded,
+                    'prevIndentLevel' => $prevIndentLevel,
+                    'prevContinuation' => $prevContinuation,
+                    'closingIndent' => $closingIndent,
                     'seenVarOrEq' => false,
                     'expectBound' => false,
                     'condState' => 'none',
@@ -876,7 +894,8 @@ final class Formatter
             } elseif ($text === '}') {
                 $popped = $stack !== [] ? array_pop($stack) : null;
                 if ($popped !== null && $popped['indentAdded']) {
-                    $indentLevel = max(0, $indentLevel - 1);
+                    $indentLevel = $popped['prevIndentLevel'];
+                    $continuationActive = $popped['prevContinuation'];
                 }
 
                 $newTop = $stack !== [] ? $stack[\count($stack) - 1]['kind'] : null;
@@ -911,14 +930,21 @@ final class Formatter
 
                 $isMultiline = $nextItem !== null && $nextItem['newlinesBefore'] > 0;
                 $indentAdded = $isMultiline;
+                $prevIndentLevel = $indentLevel;
+                $prevContinuation = $continuationActive;
+                $closingIndent = $currentLineIndent;
                 if ($indentAdded) {
-                    $indentLevel++;
+                    $indentLevel = $currentLineIndent + 1;
+                    $continuationActive = false;
                 }
 
                 $stack[] = [
                     'kind' => $kind,
                     'multiline' => $isMultiline,
                     'indentAdded' => $indentAdded,
+                    'prevIndentLevel' => $prevIndentLevel,
+                    'prevContinuation' => $prevContinuation,
+                    'closingIndent' => $closingIndent,
                     'seenVarOrEq' => false,
                     'expectBound' => false,
                     'condState' => 'none',
@@ -937,7 +963,8 @@ final class Formatter
                 $popped = $stack !== [] ? array_pop($stack) : null;
                 if ($popped !== null) {
                     if ($popped['indentAdded']) {
-                        $indentLevel = max(0, $indentLevel - 1);
+                        $indentLevel = $popped['prevIndentLevel'];
+                        $continuationActive = $popped['prevContinuation'];
                     }
                     if ($popped['kind'] === 'callable_paren' || $popped['kind'] === 'type_paren') {
                         $justClosedCallableParen = true;
@@ -952,13 +979,20 @@ final class Formatter
             } elseif ($text === '[') {
                 $isMultiline = $nextItem !== null && $nextItem['newlinesBefore'] > 0;
                 $indentAdded = $isMultiline;
+                $prevIndentLevel = $indentLevel;
+                $prevContinuation = $continuationActive;
+                $closingIndent = $currentLineIndent;
                 if ($indentAdded) {
-                    $indentLevel++;
+                    $indentLevel = $currentLineIndent + 1;
+                    $continuationActive = false;
                 }
                 $stack[] = [
                     'kind' => 'bracket',
                     'multiline' => $isMultiline,
                     'indentAdded' => $indentAdded,
+                    'prevIndentLevel' => $prevIndentLevel,
+                    'prevContinuation' => $prevContinuation,
+                    'closingIndent' => $closingIndent,
                     'seenVarOrEq' => false,
                     'expectBound' => false,
                     'condState' => 'none',
@@ -970,19 +1004,27 @@ final class Formatter
             } elseif ($text === ']') {
                 $popped = $stack !== [] ? array_pop($stack) : null;
                 if ($popped !== null && $popped['indentAdded']) {
-                    $indentLevel = max(0, $indentLevel - 1);
+                    $indentLevel = $popped['prevIndentLevel'];
+                    $continuationActive = $popped['prevContinuation'];
                 }
                 $atStatementStart = false;
             } elseif ($isOpeningGeneric) {
                 $isMultiline = $nextItem !== null && $nextItem['newlinesBefore'] > 0;
                 $indentAdded = $isMultiline;
+                $prevIndentLevel = $indentLevel;
+                $prevContinuation = $continuationActive;
+                $closingIndent = $currentLineIndent;
                 if ($indentAdded) {
-                    $indentLevel++;
+                    $indentLevel = $currentLineIndent + 1;
+                    $continuationActive = false;
                 }
                 $stack[] = [
                     'kind' => $isTemplateDeclOpen ? 'generic_decl' : 'generic_args',
                     'multiline' => $isMultiline,
                     'indentAdded' => $indentAdded,
+                    'prevIndentLevel' => $prevIndentLevel,
+                    'prevContinuation' => $prevContinuation,
+                    'closingIndent' => $closingIndent,
                     'seenVarOrEq' => false,
                     'expectBound' => false,
                     'condState' => 'none',
@@ -999,7 +1041,8 @@ final class Formatter
                         if ($tKind === 'generic_decl' || $tKind === 'generic_args') {
                             $popped = array_pop($stack);
                             if ($popped['indentAdded']) {
-                                $indentLevel = max(0, $indentLevel - 1);
+                                $indentLevel = $popped['prevIndentLevel'];
+                                $continuationActive = $popped['prevContinuation'];
                             }
                             if ($tKind === 'generic_decl' && $p === $pops - 1) {
                                 $justClosedTemplateDecl = true;
