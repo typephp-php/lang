@@ -41,8 +41,6 @@ final class ShadowChecker
         '.git' => true,
         'vendor' => true,
         'node_modules' => true,
-        'build' => true,
-        'dist' => true,
         '.idea' => true,
         '.vscode' => true,
         '.phpunit.cache' => true,
@@ -52,6 +50,11 @@ final class ShadowChecker
         '.psalm-cache' => true,
         '.tphp-lsp' => true,
         '.tphp-check' => true,
+    ];
+
+    private const SOFT_SKIP_DIRS = [
+        'build' => true,
+        'dist' => true,
     ];
 
     private const DEFAULT_PRESERVED_SHADOW_DIR_NAMES = [
@@ -596,6 +599,12 @@ final class ShadowChecker
             $shadowRoot,
             $extraArgs,
         );
+        $explicitTargets = self::resolveExplicitTargets(
+            $adapter,
+            $projectRoot,
+            $targetAbsPaths,
+            $extraArgs,
+        );
 
         $workspace->syncTopLevelComposerEntries();
 
@@ -620,40 +629,60 @@ final class ShadowChecker
         $dirIter = new RecursiveDirectoryIterator($projectRoot, FilesystemIterator::SKIP_DOTS);
         $filterIter = new RecursiveCallbackFilterIterator(
             $dirIter,
-            static function (mixed $current) use ($projectRoot, $preservedProjectDirs): bool {
+            static function (mixed $current) use ($projectRoot, $preservedProjectDirs, $explicitTargets): bool {
                 if (! ($current instanceof SplFileInfo)) {
                     return false;
                 }
+
                 if ($current->isDir()) {
                     $name = $current->getFilename();
                     if (isset(self::SKIP_DIRS[$name])) {
                         return false;
                     }
-                    $parent = UriMapper::normalizePath($current->getPath());
-                    if (UriMapper::pathsEqual($parent, $projectRoot) && isset(self::SKIP_ROOT_DIRS[$name])) {
-                        return false;
-                    }
+
                     $realDir = $current->getRealPath();
                     $normDir = UriMapper::normalizePath($realDir !== false ? $realDir : $current->getPathname());
+                    if (self::isPreservedOrInside($normDir, $preservedProjectDirs)) {
+                        return false;
+                    }
 
-                    return ! self::isPreservedOrInside($normDir, $preservedProjectDirs);
+                    if (self::isInsideSoftSkippedDir($normDir, $projectRoot)) {
+                        return self::isPreservedOrInside($normDir, $explicitTargets)
+                            || self::isAncestorOfPreserved($normDir, $explicitTargets);
+                    }
+
+                    return true;
                 }
 
                 $filename = $current->getFilename();
                 $lower = strtolower($filename);
                 $ext = strtolower($current->getExtension());
 
-                if ($ext === 'tphp' || $ext === 'php' || $ext === 'stub' || $ext === 'phpstub') {
-                    return true;
+                $isRelevant = $ext === 'tphp'
+                    || $ext === 'php'
+                    || $ext === 'stub'
+                    || $ext === 'phpstub'
+                    || str_ends_with($lower, '.neon')
+                    || str_ends_with($lower, '.neon.dist');
+
+                if (! $isRelevant) {
+                    $parent = UriMapper::normalizePath($current->getPath());
+                    $isRelevant = UriMapper::pathsEqual($parent, $projectRoot) && isset(self::ROOT_CONFIG_FILENAMES[$lower]);
                 }
 
-                if (str_ends_with($lower, '.neon') || str_ends_with($lower, '.neon.dist')) {
-                    return true;
+                if (! $isRelevant) {
+                    return false;
                 }
 
-                $parent = UriMapper::normalizePath($current->getPath());
+                $realFile = $current->getRealPath();
+                $normFile = UriMapper::normalizePath($realFile !== false ? $realFile : $current->getPathname());
+                $normParent = UriMapper::normalizePath(\dirname($normFile));
 
-                return UriMapper::pathsEqual($parent, $projectRoot) && isset(self::ROOT_CONFIG_FILENAMES[$lower]);
+                if (self::isInsideSoftSkippedDir($normParent, $projectRoot)) {
+                    return self::isPreservedOrInside($normFile, $explicitTargets);
+                }
+
+                return true;
             },
         );
 
@@ -948,7 +977,7 @@ final class ShadowChecker
                 $onProgress(['phase' => 'sync', 'done' => $syncedCount, 'total' => $totalSyncFiles]);
             }
             $expectedShadowFiles[$shadowPhp] = true;
-            $workspace->syncPhpFile($phpFile, 2);
+            $workspace->syncPhpFile($phpFile, 2, allowSkippedDirs: true);
 
             $phpTracked = self::fingerprintTrackedFile($phpFile, $prevTrackedFiles, $prevSyncedAt, $manifestDirty);
             $newTrackedFiles[$phpFile] = $phpTracked;
@@ -1034,7 +1063,24 @@ final class ShadowChecker
             $shadowAutoloadPath = '';
         }
 
-        self::pruneStaleShadowFiles($shadowRoot, $expectedShadowFiles, $preservedShadowDirs);
+        /** @var list<string> $expectedShadowDirs */
+        $expectedShadowDirs = [];
+        foreach ($explicitTargets as $targetAbs) {
+            if (! is_dir($targetAbs)) {
+                continue;
+            }
+            $relTarget = UriMapper::relativePathIfInside($targetAbs, $projectRoot);
+            if ($relTarget === null) {
+                continue;
+            }
+            $shadowDirTarget = $shadowRoot . '/' . $relTarget;
+            if (! is_dir($shadowDirTarget)) {
+                @mkdir($shadowDirTarget, 0775, true);
+            }
+            $expectedShadowDirs[] = $shadowDirTarget;
+        }
+
+        self::pruneStaleShadowFiles($shadowRoot, $expectedShadowFiles, $preservedShadowDirs, $expectedShadowDirs);
 
         return [
             'diagnostics' => $transpileErrors,
@@ -1219,11 +1265,13 @@ final class ShadowChecker
     /**
      * @param array<string, true> $expectedShadowFiles
      * @param list<string> $preservedShadowDirs
+     * @param list<string> $expectedShadowDirs
      */
     private static function pruneStaleShadowFiles(
         string $shadowRoot,
         array $expectedShadowFiles,
         array $preservedShadowDirs = [],
+        array $expectedShadowDirs = [],
     ): void {
         if (! is_dir($shadowRoot)) {
             return;
@@ -1273,7 +1321,11 @@ final class ShadowChecker
                     continue;
                 }
                 if ($child->isDir() && ! $child->isLink()) {
-                    if (self::isAncestorOfPreserved($childNorm, $preservedShadowDirs)) {
+                    if (
+                        self::isAncestorOfPreserved($childNorm, $preservedShadowDirs)
+                        || self::isPreservedOrInside($childNorm, $expectedShadowDirs)
+                        || self::isAncestorOfPreserved($childNorm, $expectedShadowDirs)
+                    ) {
                         continue;
                     }
                     $empty = ! (new FilesystemIterator($child->getPathname(), FilesystemIterator::SKIP_DOTS))->valid();
@@ -1288,7 +1340,11 @@ final class ShadowChecker
                 }
             }
 
-            if (! self::isAncestorOfPreserved($topNorm, $preservedShadowDirs)) {
+            if (
+                ! self::isAncestorOfPreserved($topNorm, $preservedShadowDirs)
+                && ! self::isPreservedOrInside($topNorm, $expectedShadowDirs)
+                && ! self::isAncestorOfPreserved($topNorm, $expectedShadowDirs)
+            ) {
                 $topEmpty = ! (new FilesystemIterator($item->getPathname(), FilesystemIterator::SKIP_DOTS))->valid();
                 if ($topEmpty) {
                     @rmdir($item->getPathname());
@@ -1451,6 +1507,77 @@ final class ShadowChecker
     {
         foreach ($preservedDirs as $dir) {
             if (UriMapper::relativePathIfInside($dir, $normDir) !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param list<string>|null $targetAbsPaths
+     * @param list<string> $extraArgs
+     *
+     * @return list<string>
+     */
+    private static function resolveExplicitTargets(
+        AnalyzerAdapter $adapter,
+        string $projectRoot,
+        ?array $targetAbsPaths,
+        array $extraArgs,
+    ): array {
+        /** @var list<string> $targets */
+        $targets = [];
+        /** @var array<string, true> $seen */
+        $seen = [];
+
+        $addTarget = static function (string $absPath) use ($projectRoot, &$targets, &$seen): void {
+            $real = realpath($absPath);
+            $norm = $real !== false
+                ? UriMapper::normalizePath($real)
+                : self::normalizeLogicalPath($absPath);
+            if (UriMapper::relativePathIfInside($norm, $projectRoot) === null) {
+                return;
+            }
+            $key = \DIRECTORY_SEPARATOR === '\\' ? strtolower($norm) : $norm;
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $targets[] = $norm;
+            }
+        };
+
+        foreach ($adapter->configuredPaths($projectRoot, $extraArgs) as $cfgPath) {
+            $normCfg = str_replace('\\', '/', trim($cfgPath));
+            if ($normCfg === '' || $normCfg === '.') {
+                continue;
+            }
+            $abs = PathUtil::isAbsolute($normCfg) ? $normCfg : ($projectRoot . '/' . ltrim($normCfg, '/'));
+            $addTarget($abs);
+        }
+
+        if ($targetAbsPaths !== null) {
+            foreach ($targetAbsPaths as $absTarget) {
+                $addTarget($absTarget);
+            }
+        }
+
+        return $targets;
+    }
+
+    private static function isInsideSoftSkippedDir(string $normPath, string $projectRoot): bool
+    {
+        $rel = UriMapper::relativePathIfInside($normPath, $projectRoot);
+        if ($rel === null) {
+            return false;
+        }
+
+        $segments = explode('/', $rel);
+        if (isset(self::SKIP_ROOT_DIRS[$segments[0]])) {
+            return true;
+        }
+
+        foreach ($segments as $seg) {
+            if (isset(self::SOFT_SKIP_DIRS[$seg])) {
                 return true;
             }
         }

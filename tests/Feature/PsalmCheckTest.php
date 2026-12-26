@@ -990,4 +990,114 @@ NEON);
             ShadowWorkspace::deleteDirectorySafe($projectDir);
         }
     });
+
+    test('9. mirrors explicitly configured paths under var/ (including plain .php and empty dirs) without syncing sibling var/cache/', function () {
+        $projectDir = psalmTestCreateDir('tphp-psalm-var-proj');
+        $shadowDir = psalmTestCreateDir('tphp-psalm-var-shadow');
+
+        try {
+            mkdir($projectDir . '/var/psalm/src', 0777, true);
+            mkdir($projectDir . '/var/psalm/empty', 0777, true);
+            mkdir($projectDir . '/var/cache', 0777, true);
+
+            file_put_contents($projectDir . '/var/psalm/src/Box.tphp', "<?php\n\nclass Box<T> {}\n");
+            file_put_contents($projectDir . '/var/psalm/src/Plain.php', "<?php\n\ndeclare(strict_types=1);\n\nclass Plain {}\n");
+            file_put_contents($projectDir . '/var/cache/junk.php', "<?php\n// should stay excluded\n");
+            file_put_contents($projectDir . '/psalm.xml', <<<'XML'
+<?xml version="1.0"?>
+<psalm errorLevel="1">
+    <projectFiles>
+        <directory name="var/psalm/src"/>
+        <directory name="var/psalm/empty"/>
+    </projectFiles>
+</psalm>
+XML);
+
+            $psalmStub = new class () implements AnalyzerAdapter {
+                private readonly PsalmAdapter $inner;
+
+                public function __construct()
+                {
+                    $this->inner = new PsalmAdapter();
+                }
+
+                public function name(): string
+                {
+                    return 'psalm';
+                }
+
+                public function installHint(): string
+                {
+                    return '';
+                }
+
+                public function requiresConfig(): bool
+                {
+                    return true;
+                }
+
+                public function hasConfig(string $projectRoot, array $extraArgs = []): bool
+                {
+                    return $this->inner->hasConfig($projectRoot, $extraArgs);
+                }
+
+                public function missingConfigHint(string $suggestedPath): string
+                {
+                    return '';
+                }
+
+                public function detectBinary(string $projectRoot): ?string
+                {
+                    return \PHP_BINARY;
+                }
+
+                public function buildCommand(string $binary, array $paths, array $extraArgs): array
+                {
+                    return [$binary, '-r', 'echo "[]";'];
+                }
+
+                public function parseOutput(string $stdout, string $stderr, int $exitCode): array
+                {
+                    return ['ok' => true, 'diagnostics' => [], 'error' => null];
+                }
+
+                public function prepareConfigContent(string $relativePath, string $content): string
+                {
+                    return $this->inner->prepareConfigContent($relativePath, $content);
+                }
+
+                public function extraShadowFiles(string $projectRoot, array $extraArgs = []): array
+                {
+                    return $this->inner->extraShadowFiles($projectRoot, $extraArgs);
+                }
+
+                public function preservedShadowDirs(string $projectRoot, array $extraArgs = []): array
+                {
+                    return $this->inner->preservedShadowDirs($projectRoot, $extraArgs);
+                }
+
+                public function isCacheableInvocation(array $extraArgs): bool
+                {
+                    return true;
+                }
+
+                public function configuredPaths(string $projectRoot, array $extraArgs = []): array
+                {
+                    return $this->inner->configuredPaths($projectRoot, $extraArgs);
+                }
+            };
+
+            $res = (new ShadowChecker([$psalmStub]))->check($projectDir, 'psalm', [], [], $shadowDir);
+
+            expect($res['ok'])->toBeTrue()
+                ->and(is_file($shadowDir . '/var/psalm/src/Box.php'))->toBeTrue()
+                ->and(is_file($shadowDir . '/var/psalm/src/Plain.php'))->toBeTrue()
+                ->and(is_dir($shadowDir . '/var/psalm/empty'))->toBeTrue()
+                ->and(is_file($shadowDir . '/var/cache/junk.php'))->toBeFalse()
+            ;
+        } finally {
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
+        }
+    });
 });
