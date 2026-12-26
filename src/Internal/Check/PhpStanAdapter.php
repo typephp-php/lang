@@ -25,6 +25,19 @@ final class PhpStanAdapter implements AnalyzerAdapter
         return 'composer require --dev phpstan/phpstan';
     }
 
+    public function requiresConfig(): bool
+    {
+        return false;
+    }
+
+    public function extraShadowFiles(string $projectRoot, array $extraArgs = []): array
+    {
+        $root = rtrim(str_replace('\\', '/', $projectRoot), '/');
+        $configFile = self::resolveActiveConfigFile($root, $extraArgs);
+
+        return $configFile !== null ? [$configFile] : [];
+    }
+
     public function hasConfig(string $projectRoot, array $extraArgs = []): bool
     {
         $root = rtrim(str_replace('\\', '/', $projectRoot), '/');
