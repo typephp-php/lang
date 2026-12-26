@@ -4,7 +4,8 @@
     "license": "MIT",
     "require": {
         "php": "^8.3",
-        "typephp/typephp": "^0.16.2"
+        "typephp/typephp": "^0.16.2",
+        "ext-tokenizer": "*"
     },
     "require-dev": {
         "pestphp/pest": "^4.0|^5.0",

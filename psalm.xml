@@ -1,7 +1,14 @@
 <?xml version="1.0"?>
-<psalm errorLevel="8" resolveFromConfigFile="true"
+<psalm
+    errorLevel="7"
+    resolveFromConfigFile="true"
+    runTaintAnalysis="false"
+    findUnusedBaselineEntry="false"
+    findUnusedCode="false"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-    xmlns="https://getpsalm.org/schema/config" xsi:schemaLocation="https://getpsalm.org/schema/config vendor/vimeo/psalm/config.xsd" findUnusedBaselineEntry="false" findUnusedCode="false">
+    xmlns="https://getpsalm.org/schema/config"
+    xsi:schemaLocation="https://getpsalm.org/schema/config vendor/vimeo/psalm/config.xsd"
+>
     <projectFiles>
         <directory name="src" />
         <ignoreFiles>
