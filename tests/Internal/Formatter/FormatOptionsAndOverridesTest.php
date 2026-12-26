@@ -103,6 +103,7 @@ PHP);
             expect(Config::getFmt())->toBe([
                 'indent_size' => 4,
                 'use_tabs' => false,
+                'max_line_length' => 120,
                 'short_closure_space' => false,
                 'not_operator_space' => true,
                 'blank_line_between_enum_cases' => false,

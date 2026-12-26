@@ -15,6 +15,7 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  * @phpstan-type FmtConfig array{
  *     indent_size: int,
  *     use_tabs: bool,
+ *     max_line_length: int|false,
  *     short_closure_space: bool,
  *     not_operator_space: bool,
  *     blank_line_between_enum_cases: bool,
@@ -91,6 +92,7 @@ final class FormatOptions
      * @param false|list<MethodSortBucket> $sortMethods
      * @param false|list<PropertySortBucket> $sortProperties
      * @param list<string> $exclude
+     * @param array<string, true> $explicitKeys
      */
     public function __construct(
         public readonly int $tabSize = 4,
@@ -104,12 +106,15 @@ final class FormatOptions
         public readonly false|array $sortMethods = false,
         public readonly false|array $sortProperties = false,
         public readonly array $exclude = [],
+        public readonly int|false $maxLineLength = 120,
+        private readonly array $explicitKeys = [],
     ) {
     }
 
     public static function reset(): void
     {
         self::$projectCache = [];
+        EditorConfigReader::reset();
     }
 
     /**
@@ -120,6 +125,7 @@ final class FormatOptions
         return [
             'indent_size' => 4,
             'use_tabs' => false,
+            'max_line_length' => 120,
             'short_closure_space' => false,
             'not_operator_space' => true,
             'blank_line_between_enum_cases' => false,
@@ -150,6 +156,16 @@ final class FormatOptions
         $useTabs = $base['use_tabs'];
         if (\array_key_exists('use_tabs', $overrides) && \is_bool($overrides['use_tabs'])) {
             $useTabs = $overrides['use_tabs'];
+        }
+
+        $maxLineLength = $base['max_line_length'];
+        if (\array_key_exists('max_line_length', $overrides)) {
+            $rawMax = $overrides['max_line_length'];
+            if ($rawMax === false || (\is_string($rawMax) && strtolower(trim($rawMax)) === 'off')) {
+                $maxLineLength = false;
+            } elseif (\is_int($rawMax) && $rawMax >= 1) {
+                $maxLineLength = $rawMax;
+            }
         }
 
         $shortClosureSpace = $base['short_closure_space'];
@@ -262,6 +278,7 @@ final class FormatOptions
         return [
             'indent_size' => $indentSize,
             'use_tabs' => $useTabs,
+            'max_line_length' => $maxLineLength,
             'short_closure_space' => $shortClosureSpace,
             'not_operator_space' => $notOperatorSpace,
             'blank_line_between_enum_cases' => $blankLineBetweenEnumCases,
@@ -276,8 +293,9 @@ final class FormatOptions
 
     /**
      * @param FmtConfig $config
+     * @param array<string, true> $explicitKeys
      */
-    public static function fromConfigArray(array $config): self
+    public static function fromConfigArray(array $config, array $explicitKeys = []): self
     {
         return new self(
             tabSize: max(1, min(16, $config['indent_size'])),
@@ -291,6 +309,8 @@ final class FormatOptions
             sortMethods: $config['sort_methods'],
             sortProperties: $config['sort_properties'],
             exclude: $config['exclude'],
+            maxLineLength: $config['max_line_length'],
+            explicitKeys: $explicitKeys,
         );
     }
 
@@ -324,12 +344,19 @@ final class FormatOptions
                 }
             }
 
+            $explicitKeys = [];
+            foreach (['indent_size', 'use_tabs', 'max_line_length'] as $key) {
+                if (\array_key_exists($key, $rawFmt)) {
+                    $explicitKeys[$key] = true;
+                }
+            }
+
             $normalized = self::normalizeConfigArray(self::defaultConfigArray(), $rawFmt);
             self::$projectCache[$normRoot] = [
                 'mtime' => $mtime,
-                'options' => self::fromConfigArray($normalized),
-                'explicitIndentSize' => \array_key_exists('indent_size', $rawFmt),
-                'explicitUseTabs' => \array_key_exists('use_tabs', $rawFmt),
+                'options' => self::fromConfigArray($normalized, $explicitKeys),
+                'explicitIndentSize' => isset($explicitKeys['indent_size']),
+                'explicitUseTabs' => isset($explicitKeys['use_tabs']),
             ];
         }
 
@@ -347,15 +374,28 @@ final class FormatOptions
             return $opts;
         }
 
-        return $opts->withIndentOverrides($effectiveTabSize, $effectiveInsertSpaces);
+        return $opts->withIndentOverrides($effectiveTabSize, $effectiveInsertSpaces, markExplicit: false);
     }
 
-    public function withIndentOverrides(?int $tabSize = null, ?bool $insertSpaces = null): self
+    public function withIndentOverrides(?int $tabSize = null, ?bool $insertSpaces = null, bool $markExplicit = true): self
     {
         $nextTabSize = $tabSize !== null ? max(1, min(16, $tabSize)) : $this->tabSize;
         $nextInsertSpaces = $insertSpaces ?? $this->insertSpaces;
+        $explicit = $this->explicitKeys;
+        if ($markExplicit) {
+            if ($tabSize !== null) {
+                $explicit['indent_size'] = true;
+            }
+            if ($insertSpaces !== null) {
+                $explicit['use_tabs'] = true;
+            }
+        }
 
-        if ($nextTabSize === $this->tabSize && $nextInsertSpaces === $this->insertSpaces) {
+        if (
+            $nextTabSize === $this->tabSize
+            && $nextInsertSpaces === $this->insertSpaces
+            && $explicit === $this->explicitKeys
+        ) {
             return $this;
         }
 
@@ -371,6 +411,54 @@ final class FormatOptions
             sortMethods: $this->sortMethods,
             sortProperties: $this->sortProperties,
             exclude: $this->exclude,
+            maxLineLength: $this->maxLineLength,
+            explicitKeys: $explicit,
+        );
+    }
+
+    /**
+     * Merges `.editorconfig` settings governing `$filePath` for any key not explicitly
+     * set in `typephp.php` `lang.fmt` or via CLI flags.
+     */
+    public function withEditorConfigForFile(string $filePath): self
+    {
+        $ec = EditorConfigReader::forFile($filePath);
+        if ($ec === []) {
+            return $this;
+        }
+
+        $nextTabSize = (! isset($this->explicitKeys['indent_size']) && isset($ec['indent_size']))
+            ? $ec['indent_size']
+            : $this->tabSize;
+        $nextInsertSpaces = (! isset($this->explicitKeys['use_tabs']) && isset($ec['use_tabs']))
+            ? ! $ec['use_tabs']
+            : $this->insertSpaces;
+        $nextMaxLineLength = (! isset($this->explicitKeys['max_line_length']) && \array_key_exists('max_line_length', $ec))
+            ? $ec['max_line_length']
+            : $this->maxLineLength;
+
+        if (
+            $nextTabSize === $this->tabSize
+            && $nextInsertSpaces === $this->insertSpaces
+            && $nextMaxLineLength === $this->maxLineLength
+        ) {
+            return $this;
+        }
+
+        return new self(
+            tabSize: $nextTabSize,
+            insertSpaces: $nextInsertSpaces,
+            shortClosureSpace: $this->shortClosureSpace,
+            notOperatorSpace: $this->notOperatorSpace,
+            blankLineBetweenEnumCases: $this->blankLineBetweenEnumCases,
+            multilineDocblocks: $this->multilineDocblocks,
+            sortImports: $this->sortImports,
+            newWithoutParentheses: $this->newWithoutParentheses,
+            sortMethods: $this->sortMethods,
+            sortProperties: $this->sortProperties,
+            exclude: $this->exclude,
+            maxLineLength: $nextMaxLineLength,
+            explicitKeys: $this->explicitKeys,
         );
     }
 
@@ -392,6 +480,8 @@ final class FormatOptions
             sortMethods: $this->sortMethods,
             sortProperties: $this->sortProperties,
             exclude: $this->exclude,
+            maxLineLength: $this->maxLineLength,
+            explicitKeys: $this->explicitKeys,
         );
     }
 
@@ -413,6 +503,8 @@ final class FormatOptions
             sortMethods: false,
             sortProperties: false,
             exclude: $this->exclude,
+            maxLineLength: $this->maxLineLength,
+            explicitKeys: $this->explicitKeys,
         );
     }
 
@@ -447,10 +539,14 @@ final class FormatOptions
 
     public function cacheHash(?int $phpVersionId = null): string
     {
+        $explicitKeys = array_keys($this->explicitKeys);
+        sort($explicitKeys);
+
         $payload = json_encode([
             'formatter_version' => self::FORMATTER_VERSION,
             'tab_size' => $this->tabSize,
             'insert_spaces' => $this->insertSpaces,
+            'max_line_length' => $this->maxLineLength,
             'short_closure_space' => $this->shortClosureSpace,
             'not_operator_space' => $this->notOperatorSpace,
             'blank_line_between_enum_cases' => $this->blankLineBetweenEnumCases,
@@ -459,6 +555,7 @@ final class FormatOptions
             'new_without_parentheses' => $this->shouldRemoveNewParentheses($phpVersionId),
             'sort_methods' => $this->sortMethods,
             'sort_properties' => $this->sortProperties,
+            'explicit_keys' => $explicitKeys,
         ]);
 
         return sha1($payload !== false ? $payload : '');

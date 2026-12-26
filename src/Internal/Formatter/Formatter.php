@@ -192,6 +192,9 @@ final class Formatter
         }
 
         $formatted = $formatter->emit($items);
+        if ($opts->maxLineLength !== false) {
+            $formatted = LineWrapper::wrap($formatted, $opts->maxLineLength, $opts->indentUnit());
+        }
 
         $transpiled = Lang::transpileWithMap($formatted, $filePath, tolerant: true);
         if ($transpiled->hasErrors()) {
