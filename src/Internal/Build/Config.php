@@ -58,6 +58,11 @@ final class Config
 
     private static ?FormatOptions $cachedFormatOptions = null;
 
+    /**
+     * @var array<string, true>
+     */
+    private static array $explicitFmtKeys = [];
+
     public static function reset(): void
     {
         self::$cached = null;
@@ -66,6 +71,7 @@ final class Config
         self::$lastLoadedRootConfig = null;
         self::$projectRootOverride = null;
         self::$cachedFormatOptions = null;
+        self::$explicitFmtKeys = [];
     }
 
     public static function setProjectRoot(?string $projectRoot): void
@@ -77,6 +83,7 @@ final class Config
         self::$extensionPaths = [];
         self::$lastLoadedRootConfig = null;
         self::$cachedFormatOptions = null;
+        self::$explicitFmtKeys = [];
     }
 
     public static function getProjectRoot(): string
@@ -125,6 +132,14 @@ final class Config
 
         $configuredExtensions = \is_array($rootConfig['extensions'] ?? null) ? $rootConfig['extensions'] : [];
         self::$extensionPaths = self::loadExtensionLangPaths($configuredExtensions);
+        $rawFmt = \is_array($langSection['fmt'] ?? null) ? $langSection['fmt'] : [];
+        $explicit = [];
+        foreach (['indent_size', 'use_tabs', 'max_line_length'] as $key) {
+            if (\array_key_exists($key, $rawFmt) || (isset(self::$manualOverrides['fmt']) && \is_array(self::$manualOverrides['fmt']) && \array_key_exists($key, self::$manualOverrides['fmt']))) {
+                $explicit[$key] = true;
+            }
+        }
+        self::$explicitFmtKeys = $explicit;
         self::$cachedFormatOptions = null;
 
         return self::$cached = $resolved;
@@ -139,6 +154,13 @@ final class Config
         self::$manualOverrides = self::$manualOverrides !== null
             ? self::mergeOverrideArrays(self::$manualOverrides, $overrides)
             : $overrides;
+        if (isset($overrides['fmt']) && \is_array($overrides['fmt'])) {
+            foreach (['indent_size', 'use_tabs', 'max_line_length'] as $key) {
+                if (\array_key_exists($key, $overrides['fmt'])) {
+                    self::$explicitFmtKeys[$key] = true;
+                }
+            }
+        }
         self::$cachedFormatOptions = null;
         self::$cached = self::normalize($current, $overrides);
     }
@@ -227,7 +249,7 @@ final class Config
     {
         self::get();
 
-        return self::$cachedFormatOptions ??= FormatOptions::fromConfigArray(self::get()['fmt']);
+        return self::$cachedFormatOptions ??= FormatOptions::fromConfigArray(self::get()['fmt'], self::$explicitFmtKeys);
     }
 
     /**

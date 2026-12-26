@@ -1273,8 +1273,10 @@ final class ProxyServer
         $opts = self::asArray($params['options'] ?? null) ?? [];
         $tabSize = max(1, min(16, self::asInt($opts['tabSize'] ?? null) ?? 4));
         $insertSpaces = \is_bool($opts['insertSpaces'] ?? null) ? $opts['insertSpaces'] : true;
-        $formatOptions = FormatOptions::forProjectRoot($this->projectRoot(), $tabSize, $insertSpaces);
         $doc = $this->documents[$realUri];
+        $formatOptions = FormatOptions::forProjectRoot($this->projectRoot(), $tabSize, $insertSpaces)
+            ->withEditorConfigForFile($doc['realPath'])
+        ;
 
         $projectRoot = $this->projectRoot();
         if ($projectRoot !== null && $formatOptions->isPathExcluded($doc['realPath'], $projectRoot)) {
@@ -1326,8 +1328,10 @@ final class ProxyServer
         $opts = self::asArray($params['options'] ?? null) ?? [];
         $tabSize = max(1, min(16, self::asInt($opts['tabSize'] ?? null) ?? 4));
         $insertSpaces = \is_bool($opts['insertSpaces'] ?? null) ? $opts['insertSpaces'] : true;
-        $formatOptions = FormatOptions::forProjectRoot($this->projectRoot(), $tabSize, $insertSpaces);
         $doc = $this->documents[$realUri];
+        $formatOptions = FormatOptions::forProjectRoot($this->projectRoot(), $tabSize, $insertSpaces)
+            ->withEditorConfigForFile($doc['realPath'])
+        ;
 
         $projectRoot = $this->projectRoot();
         if ($projectRoot !== null && $formatOptions->isPathExcluded($doc['realPath'], $projectRoot)) {

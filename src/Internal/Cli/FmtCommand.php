@@ -12,6 +12,7 @@ use SplFileInfo;
 use TypePHP\Internal\Cli\CliFormatter;
 use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
+use TypePHP\Lang\Internal\Formatter\EditorConfigReader;
 use TypePHP\Lang\Internal\Formatter\FmtManifest;
 use TypePHP\Lang\Internal\Formatter\FmtProgressRenderer;
 use TypePHP\Lang\Internal\Formatter\Formatter;
@@ -151,7 +152,10 @@ final class FmtCommand
 
         if ($useCache && $total > 0) {
             $manifestPath = FmtManifest::resolvePath($projectRoot);
-            $optionsHash = $formatOptions->cacheHash();
+            $ecFingerprint = EditorConfigReader::fingerprintForFiles($files);
+            $optionsHash = $ecFingerprint !== ''
+                ? sha1($formatOptions->cacheHash() . '|' . $ecFingerprint)
+                : $formatOptions->cacheHash();
             $prevManifest = FmtManifest::load($manifestPath, Transpiler::CACHE_VERSION, $optionsHash);
             $prevSavedAt = $prevManifest !== null ? $prevManifest['saved_at'] : 0;
             $newManifestFiles = ($targets !== [] && $prevManifest !== null)
@@ -224,7 +228,8 @@ final class FmtCommand
                     }
                 }
 
-                $formatted = Formatter::format($source, $file, options: $formatOptions);
+                $fileOptions = $formatOptions->withEditorConfigForFile($file);
+                $formatted = Formatter::format($source, $file, options: $fileOptions);
                 if ($formatted === $source) {
                     if ($useCache) {
                         if (

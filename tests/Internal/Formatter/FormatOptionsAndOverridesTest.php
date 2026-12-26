@@ -103,9 +103,13 @@ PHP);
             expect(Config::getFmt())->toBe([
                 'indent_size' => 4,
                 'use_tabs' => false,
+                'max_line_length' => 120,
+                'multiline_semicolon' => 'same_line',
                 'short_closure_space' => false,
                 'not_operator_space' => true,
                 'blank_line_between_enum_cases' => false,
+                'blank_line_between_constants' => true,
+                'blank_line_between_properties' => true,
                 'multiline_docblocks' => false,
                 'sort_imports' => false,
                 'new_without_parentheses' => false,
@@ -709,5 +713,60 @@ PHP);
             fmtOptRemoveDir($shadowDir);
             fmtOptRemoveDir($projectDir);
         }
+    });
+
+    test('supports blank_line_between_constants and blank_line_between_properties (default true, false collapses consecutive bare members)', function () {
+        $src = <<<'TPHP'
+<?php
+
+class ConfigModel
+{
+    public const int A = 1;
+
+    private const positive-int B = 2; // note
+
+    const C = 3;
+
+    /** Separate doc. */
+    public const D = 4;
+
+    private int $z = 1;
+
+    public class-string $driver;
+
+    var $legacy = 2; // keep
+
+    public private(set) string $id = 'x';
+
+    /** Separate prop doc. */
+    public static-closure $cb;
+
+    public string $hooked { get => $this->id; }
+
+    public int $afterHook = 3;
+
+    public function run(): void {}
+}
+TPHP;
+
+        $defaultFmt = Formatter::format($src, 'src/ConfigModel.tphp');
+        expect($defaultFmt)->toContain("public const int A = 1;\n\n    private const positive-int B = 2; // note\n\n    const C = 3;")
+            ->and($defaultFmt)->toContain("private int \$z = 1;\n\n    public class-string \$driver;\n\n    var \$legacy = 2; // keep")
+        ;
+
+        $compactOpts = new FormatOptions(
+            blankLineBetweenConstants: false,
+            blankLineBetweenProperties: false,
+            sortProperties: ['public', 'protected', 'private'],
+        );
+        $compact = Formatter::format($src, 'src/ConfigModel.tphp', options: $compactOpts);
+
+        expect($compact)->toContain("    public const int A = 1;\n    private const positive-int B = 2; // note\n    const C = 3;\n\n    /** Separate doc. */\n    public const D = 4;")
+            ->and($compact)->toContain("    public class-string \$driver;\n    var \$legacy = 2; // keep\n    public private(set) string \$id = 'x';\n\n    /** Separate prop doc. */\n    public static-closure \$cb;\n    public string \$hooked { get => \$this->id; }\n\n    public int \$afterHook = 3;\n    private int \$z = 1;")
+            ->and($compact)->toContain("    private int \$z = 1;\n\n    public function run(): void {}")
+            ->and(Formatter::format($compact, 'src/ConfigModel.tphp', options: $compactOpts))->toBe($compact)
+            ->and(StreamWrapper::getParser()->parse(Transpiler::transpile($compact, 'src/ConfigModel.tphp')))->not()->toBeNull()
+            ->and((new FormatOptions())->cacheHash())->not()->toBe($compactOpts->cacheHash())
+        ;
     });
 });

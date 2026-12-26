@@ -29,8 +29,6 @@ describe('CLI `tphp build --exclude` Flag', function () {
         $tmpDir = buildExcludeTempDir('tphp-build-exclude');
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
 
         try {
             mkdir($tmpDir . '/app/Debug', 0777, true);
@@ -90,9 +88,6 @@ describe('CLI `tphp build --exclude` Flag', function () {
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         $helpOut = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
-        /** @var resource $helpOut */
 
         try {
             mkdir($tmpDir . '/app', 0777, true);

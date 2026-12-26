@@ -15,9 +15,13 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  * @phpstan-type FmtConfig array{
  *     indent_size: int,
  *     use_tabs: bool,
+ *     max_line_length: int|false,
+ *     multiline_semicolon: 'same_line'|'new_line'|'preserve',
  *     short_closure_space: bool,
  *     not_operator_space: bool,
  *     blank_line_between_enum_cases: bool,
+ *     blank_line_between_constants: bool,
+ *     blank_line_between_properties: bool,
  *     multiline_docblocks: bool,
  *     sort_imports: false|'alpha'|'length',
  *     new_without_parentheses: bool|'auto',
@@ -91,6 +95,8 @@ final class FormatOptions
      * @param false|list<MethodSortBucket> $sortMethods
      * @param false|list<PropertySortBucket> $sortProperties
      * @param list<string> $exclude
+     * @param array<string, true> $explicitKeys
+     * @param 'same_line'|'new_line'|'preserve' $multilineSemicolon
      */
     public function __construct(
         public readonly int $tabSize = 4,
@@ -98,18 +104,24 @@ final class FormatOptions
         public readonly bool $shortClosureSpace = false,
         public readonly bool $notOperatorSpace = true,
         public readonly bool $blankLineBetweenEnumCases = false,
+        public readonly bool $blankLineBetweenConstants = true,
+        public readonly bool $blankLineBetweenProperties = true,
         public readonly bool $multilineDocblocks = false,
         public readonly false|string $sortImports = false,
         public readonly bool|string $newWithoutParentheses = false,
         public readonly false|array $sortMethods = false,
         public readonly false|array $sortProperties = false,
         public readonly array $exclude = [],
+        public readonly int|false $maxLineLength = 120,
+        private readonly array $explicitKeys = [],
+        public readonly string $multilineSemicolon = 'same_line',
     ) {
     }
 
     public static function reset(): void
     {
         self::$projectCache = [];
+        EditorConfigReader::reset();
     }
 
     /**
@@ -120,9 +132,13 @@ final class FormatOptions
         return [
             'indent_size' => 4,
             'use_tabs' => false,
+            'max_line_length' => 120,
+            'multiline_semicolon' => 'same_line',
             'short_closure_space' => false,
             'not_operator_space' => true,
             'blank_line_between_enum_cases' => false,
+            'blank_line_between_constants' => true,
+            'blank_line_between_properties' => true,
             'multiline_docblocks' => false,
             'sort_imports' => false,
             'new_without_parentheses' => false,
@@ -152,6 +168,24 @@ final class FormatOptions
             $useTabs = $overrides['use_tabs'];
         }
 
+        $maxLineLength = $base['max_line_length'];
+        if (\array_key_exists('max_line_length', $overrides)) {
+            $rawMax = $overrides['max_line_length'];
+            if ($rawMax === false || (\is_string($rawMax) && strtolower(trim($rawMax)) === 'off')) {
+                $maxLineLength = false;
+            } elseif (\is_int($rawMax) && $rawMax >= 1) {
+                $maxLineLength = $rawMax;
+            }
+        }
+
+        $multilineSemicolon = $base['multiline_semicolon'];
+        if (\array_key_exists('multiline_semicolon', $overrides) && \is_string($overrides['multiline_semicolon'])) {
+            $lowerSemi = strtolower(trim($overrides['multiline_semicolon']));
+            if ($lowerSemi === 'same_line' || $lowerSemi === 'new_line' || $lowerSemi === 'preserve') {
+                $multilineSemicolon = $lowerSemi;
+            }
+        }
+
         $shortClosureSpace = $base['short_closure_space'];
         if (\array_key_exists('short_closure_space', $overrides) && \is_bool($overrides['short_closure_space'])) {
             $shortClosureSpace = $overrides['short_closure_space'];
@@ -165,6 +199,16 @@ final class FormatOptions
         $blankLineBetweenEnumCases = $base['blank_line_between_enum_cases'];
         if (\array_key_exists('blank_line_between_enum_cases', $overrides) && \is_bool($overrides['blank_line_between_enum_cases'])) {
             $blankLineBetweenEnumCases = $overrides['blank_line_between_enum_cases'];
+        }
+
+        $blankLineBetweenConstants = $base['blank_line_between_constants'];
+        if (\array_key_exists('blank_line_between_constants', $overrides) && \is_bool($overrides['blank_line_between_constants'])) {
+            $blankLineBetweenConstants = $overrides['blank_line_between_constants'];
+        }
+
+        $blankLineBetweenProperties = $base['blank_line_between_properties'];
+        if (\array_key_exists('blank_line_between_properties', $overrides) && \is_bool($overrides['blank_line_between_properties'])) {
+            $blankLineBetweenProperties = $overrides['blank_line_between_properties'];
         }
 
         $multilineDocblocks = $base['multiline_docblocks'];
@@ -262,9 +306,13 @@ final class FormatOptions
         return [
             'indent_size' => $indentSize,
             'use_tabs' => $useTabs,
+            'max_line_length' => $maxLineLength,
+            'multiline_semicolon' => $multilineSemicolon,
             'short_closure_space' => $shortClosureSpace,
             'not_operator_space' => $notOperatorSpace,
             'blank_line_between_enum_cases' => $blankLineBetweenEnumCases,
+            'blank_line_between_constants' => $blankLineBetweenConstants,
+            'blank_line_between_properties' => $blankLineBetweenProperties,
             'multiline_docblocks' => $multilineDocblocks,
             'sort_imports' => $sortImports,
             'new_without_parentheses' => $newWithoutParens,
@@ -276,8 +324,9 @@ final class FormatOptions
 
     /**
      * @param FmtConfig $config
+     * @param array<string, true> $explicitKeys
      */
-    public static function fromConfigArray(array $config): self
+    public static function fromConfigArray(array $config, array $explicitKeys = []): self
     {
         return new self(
             tabSize: max(1, min(16, $config['indent_size'])),
@@ -285,12 +334,17 @@ final class FormatOptions
             shortClosureSpace: $config['short_closure_space'],
             notOperatorSpace: $config['not_operator_space'],
             blankLineBetweenEnumCases: $config['blank_line_between_enum_cases'],
+            blankLineBetweenConstants: $config['blank_line_between_constants'],
+            blankLineBetweenProperties: $config['blank_line_between_properties'],
             multilineDocblocks: $config['multiline_docblocks'],
             sortImports: $config['sort_imports'],
             newWithoutParentheses: $config['new_without_parentheses'],
             sortMethods: $config['sort_methods'],
             sortProperties: $config['sort_properties'],
             exclude: $config['exclude'],
+            maxLineLength: $config['max_line_length'],
+            explicitKeys: $explicitKeys,
+            multilineSemicolon: $config['multiline_semicolon'],
         );
     }
 
@@ -324,12 +378,19 @@ final class FormatOptions
                 }
             }
 
+            $explicitKeys = [];
+            foreach (['indent_size', 'use_tabs', 'max_line_length'] as $key) {
+                if (\array_key_exists($key, $rawFmt)) {
+                    $explicitKeys[$key] = true;
+                }
+            }
+
             $normalized = self::normalizeConfigArray(self::defaultConfigArray(), $rawFmt);
             self::$projectCache[$normRoot] = [
                 'mtime' => $mtime,
-                'options' => self::fromConfigArray($normalized),
-                'explicitIndentSize' => \array_key_exists('indent_size', $rawFmt),
-                'explicitUseTabs' => \array_key_exists('use_tabs', $rawFmt),
+                'options' => self::fromConfigArray($normalized, $explicitKeys),
+                'explicitIndentSize' => isset($explicitKeys['indent_size']),
+                'explicitUseTabs' => isset($explicitKeys['use_tabs']),
             ];
         }
 
@@ -347,15 +408,28 @@ final class FormatOptions
             return $opts;
         }
 
-        return $opts->withIndentOverrides($effectiveTabSize, $effectiveInsertSpaces);
+        return $opts->withIndentOverrides($effectiveTabSize, $effectiveInsertSpaces, markExplicit: false);
     }
 
-    public function withIndentOverrides(?int $tabSize = null, ?bool $insertSpaces = null): self
+    public function withIndentOverrides(?int $tabSize = null, ?bool $insertSpaces = null, bool $markExplicit = true): self
     {
         $nextTabSize = $tabSize !== null ? max(1, min(16, $tabSize)) : $this->tabSize;
         $nextInsertSpaces = $insertSpaces ?? $this->insertSpaces;
+        $explicit = $this->explicitKeys;
+        if ($markExplicit) {
+            if ($tabSize !== null) {
+                $explicit['indent_size'] = true;
+            }
+            if ($insertSpaces !== null) {
+                $explicit['use_tabs'] = true;
+            }
+        }
 
-        if ($nextTabSize === $this->tabSize && $nextInsertSpaces === $this->insertSpaces) {
+        if (
+            $nextTabSize === $this->tabSize
+            && $nextInsertSpaces === $this->insertSpaces
+            && $explicit === $this->explicitKeys
+        ) {
             return $this;
         }
 
@@ -365,12 +439,66 @@ final class FormatOptions
             shortClosureSpace: $this->shortClosureSpace,
             notOperatorSpace: $this->notOperatorSpace,
             blankLineBetweenEnumCases: $this->blankLineBetweenEnumCases,
+            blankLineBetweenConstants: $this->blankLineBetweenConstants,
+            blankLineBetweenProperties: $this->blankLineBetweenProperties,
             multilineDocblocks: $this->multilineDocblocks,
             sortImports: $this->sortImports,
             newWithoutParentheses: $this->newWithoutParentheses,
             sortMethods: $this->sortMethods,
             sortProperties: $this->sortProperties,
             exclude: $this->exclude,
+            maxLineLength: $this->maxLineLength,
+            explicitKeys: $explicit,
+            multilineSemicolon: $this->multilineSemicolon,
+        );
+    }
+
+    /**
+     * Merges `.editorconfig` settings governing `$filePath` for any key not explicitly
+     * set in `typephp.php` `lang.fmt` or via CLI flags.
+     */
+    public function withEditorConfigForFile(string $filePath): self
+    {
+        $ec = EditorConfigReader::forFile($filePath);
+        if ($ec === []) {
+            return $this;
+        }
+
+        $nextTabSize = (! isset($this->explicitKeys['indent_size']) && isset($ec['indent_size']))
+            ? $ec['indent_size']
+            : $this->tabSize;
+        $nextInsertSpaces = (! isset($this->explicitKeys['use_tabs']) && isset($ec['use_tabs']))
+            ? ! $ec['use_tabs']
+            : $this->insertSpaces;
+        $nextMaxLineLength = (! isset($this->explicitKeys['max_line_length']) && \array_key_exists('max_line_length', $ec))
+            ? $ec['max_line_length']
+            : $this->maxLineLength;
+
+        if (
+            $nextTabSize === $this->tabSize
+            && $nextInsertSpaces === $this->insertSpaces
+            && $nextMaxLineLength === $this->maxLineLength
+        ) {
+            return $this;
+        }
+
+        return new self(
+            tabSize: $nextTabSize,
+            insertSpaces: $nextInsertSpaces,
+            shortClosureSpace: $this->shortClosureSpace,
+            notOperatorSpace: $this->notOperatorSpace,
+            blankLineBetweenEnumCases: $this->blankLineBetweenEnumCases,
+            blankLineBetweenConstants: $this->blankLineBetweenConstants,
+            blankLineBetweenProperties: $this->blankLineBetweenProperties,
+            multilineDocblocks: $this->multilineDocblocks,
+            sortImports: $this->sortImports,
+            newWithoutParentheses: $this->newWithoutParentheses,
+            sortMethods: $this->sortMethods,
+            sortProperties: $this->sortProperties,
+            exclude: $this->exclude,
+            maxLineLength: $nextMaxLineLength,
+            explicitKeys: $this->explicitKeys,
+            multilineSemicolon: $this->multilineSemicolon,
         );
     }
 
@@ -386,12 +514,17 @@ final class FormatOptions
             shortClosureSpace: $this->shortClosureSpace,
             notOperatorSpace: $this->notOperatorSpace,
             blankLineBetweenEnumCases: $this->blankLineBetweenEnumCases,
+            blankLineBetweenConstants: $this->blankLineBetweenConstants,
+            blankLineBetweenProperties: $this->blankLineBetweenProperties,
             multilineDocblocks: $this->multilineDocblocks,
             sortImports: false,
             newWithoutParentheses: $this->newWithoutParentheses,
             sortMethods: $this->sortMethods,
             sortProperties: $this->sortProperties,
             exclude: $this->exclude,
+            maxLineLength: $this->maxLineLength,
+            explicitKeys: $this->explicitKeys,
+            multilineSemicolon: $this->multilineSemicolon,
         );
     }
 
@@ -407,12 +540,17 @@ final class FormatOptions
             shortClosureSpace: $this->shortClosureSpace,
             notOperatorSpace: $this->notOperatorSpace,
             blankLineBetweenEnumCases: $this->blankLineBetweenEnumCases,
+            blankLineBetweenConstants: $this->blankLineBetweenConstants,
+            blankLineBetweenProperties: $this->blankLineBetweenProperties,
             multilineDocblocks: $this->multilineDocblocks,
             sortImports: false,
             newWithoutParentheses: $this->newWithoutParentheses,
             sortMethods: false,
             sortProperties: false,
             exclude: $this->exclude,
+            maxLineLength: $this->maxLineLength,
+            explicitKeys: $this->explicitKeys,
+            multilineSemicolon: $this->multilineSemicolon,
         );
     }
 
@@ -447,18 +585,26 @@ final class FormatOptions
 
     public function cacheHash(?int $phpVersionId = null): string
     {
+        $explicitKeys = array_keys($this->explicitKeys);
+        sort($explicitKeys);
+
         $payload = json_encode([
             'formatter_version' => self::FORMATTER_VERSION,
             'tab_size' => $this->tabSize,
             'insert_spaces' => $this->insertSpaces,
+            'max_line_length' => $this->maxLineLength,
+            'multiline_semicolon' => $this->multilineSemicolon,
             'short_closure_space' => $this->shortClosureSpace,
             'not_operator_space' => $this->notOperatorSpace,
             'blank_line_between_enum_cases' => $this->blankLineBetweenEnumCases,
+            'blank_line_between_constants' => $this->blankLineBetweenConstants,
+            'blank_line_between_properties' => $this->blankLineBetweenProperties,
             'multiline_docblocks' => $this->multilineDocblocks,
             'sort_imports' => $this->sortImports,
             'new_without_parentheses' => $this->shouldRemoveNewParentheses($phpVersionId),
             'sort_methods' => $this->sortMethods,
             'sort_properties' => $this->sortProperties,
+            'explicit_keys' => $explicitKeys,
         ]);
 
         return sha1($payload !== false ? $payload : '');
