@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>No mandatory build step. Zero DocBlock boilerplate. 1:1 exact line numbers.<br>
-  A typed PHP 8.3+ superset with native PHPDoc interop, PHPStan support, and reified generics.</b>
+  A typed PHP 8.3+ superset with native PHPDoc interop, PHPStan &amp; Psalm support, and reified generics.</b>
 </p>
 
 <p align="center">
@@ -16,7 +16,7 @@
 
 ---
 
-TypePHP Lang (`typephp/lang`) compiles `.tphp` files on the fly (JIT) into clean, standard **PHP 8.3+ + PHPDoc** with exact **1-to-1 line numbers**, powered by [`typephp/typephp`](https://github.com/typephp-php/typephp) at runtime and reusable directly with **PHPStan** via `tphp check`.
+TypePHP Lang (`typephp/lang`) compiles `.tphp` files on the fly (JIT) into clean, standard **PHP 8.3+ + PHPDoc** with exact **1-to-1 line numbers**, powered by [`typephp/typephp`](https://github.com/typephp-php/typephp) at runtime and reusable directly with **PHPStan** and **Psalm** via `tphp check`.
 
 Choose **erased static-only generics** (`'enabled' => false` + `tphp check`), **runtime checks in dev/tests with zero prod overhead** (optional incremental `tphp build`), or **full live reification in production** from the exact same `.tphp` codebase.
 
@@ -33,7 +33,7 @@ vendor/bin/tphp run script.tphp
 ```
 
 * PHP **8.3+** required. `typephp/typephp` is installed automatically as a dependency (only `composer require typephp/typephp` directly if you want Phase 2 runtime enforcement kept in prod after `composer install --no-dev`).
-* Optional static analysis: `composer require --dev phpstan/phpstan`, then run `vendor/bin/tphp check`.
+* Optional static analysis: `composer require --dev phpstan/phpstan` or `composer require --dev vimeo/psalm`, then run `vendor/bin/tphp check` (auto-detected, or pinned via `lang.check.tool` in `typephp.php`).
 * **No build step required in dev:** run your Laravel/Symfony app or Pest/PHPUnit suites (`*Test.tphp`, serial or `--parallel`) directly.
 
 ---
@@ -157,7 +157,7 @@ class Account extends \Illuminate\Database\Eloquent\Model
 
 Everything ships in one CLI (`vendor/bin/tphp`) plus zero-config IDE extensions:
 
-* **Static Analysis:** `vendor/bin/tphp check` runs real **PHPStan** across `.tphp` and `.php` files (inheriting Larastan, Symfony, Doctrine & `.tphp` baselines).
+* **Static Analysis:** `vendor/bin/tphp check` runs real **PHPStan** or **Psalm** across `.tphp` and `.php` files (auto-detected, whole-workspace result cached, inheriting Larastan, Symfony, Doctrine, Valinor, taint analysis & native `.tphp` baselines).
 * **Formatting:** `vendor/bin/tphp fmt [--check]` formats `.tphp` files (PSR-12 + `.tphp` syntax, fail-safe).
 * **Optional AOT Builds:** `vendor/bin/tphp build --strict` compiles incrementally to `dist/` (or `--side-by-side`) so `typephp/lang` can be uninstalled in production.
 * **VS Code:** [`ReymartCalicdan.typephp-lang`](https://marketplace.visualstudio.com/items?itemName=ReymartCalicdan.typephp-lang) ([GitHub](https://github.com/typephp-php/typephp-vscode))
@@ -167,7 +167,7 @@ Everything ships in one CLI (`vendor/bin/tphp`) plus zero-config IDE extensions:
 
 ## Documentation
 
-For full syntax guides, configuration, Laravel/Symfony deployment recipes, PHPStan limitations, and CLI reference, visit **[typephp.dev/lang/](https://typephp.dev/lang/)**:
+For full syntax guides, configuration, Laravel/Symfony deployment recipes, static-analyzer limitations, and CLI reference, visit **[typephp.dev/lang/](https://typephp.dev/lang/)**:
 
 * [Installation & Quick Start](https://typephp.dev/lang/docs/getting-started/installation) · [Configuration](https://typephp.dev/lang/docs/getting-started/configuration) · [Comparison](https://typephp.dev/lang/docs/getting-started/comparison)
 * [Generics & Variance](https://typephp.dev/lang/docs/syntax/generics-and-variance) · [Multi-Line Short Closures](https://typephp.dev/lang/docs/syntax/multi-line-short-closures) · [Aliases & Imports](https://typephp.dev/lang/docs/syntax/type-aliases-and-imports) · [Typestates & Out Params](https://typephp.dev/lang/docs/syntax/typestates-and-out-params)
@@ -179,6 +179,7 @@ For full syntax guides, configuration, Laravel/Symfony deployment recipes, PHPSt
 
 * **[`typephp/typephp`](https://github.com/typephp-php/typephp)**: runtime enforcement & `\WeakMap` reified generics engine.
 * **[PHPStan](https://phpstan.org/) & [`phpstan/phpdoc-parser`](https://github.com/phpstan/phpdoc-parser)**: modern PHP type standard & `tphp check` backend.
+* **[Psalm](https://psalm.dev/)**: supported `tphp check` static analysis & taint-analysis backend.
 * **[`nikic/php-parser`](https://github.com/nikic/PHP-Parser)**: fail-safe formatter validation & AST transformation.
 * **[`phpantom_lsp`](https://github.com/PHPantom-dev/phpantom_lsp)**: upstream PHP Language Server behind `tphp lsp`.
 
