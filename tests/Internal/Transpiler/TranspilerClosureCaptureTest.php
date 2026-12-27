@@ -492,4 +492,214 @@ TPHP;
             ->and($cmp())->toBeTrue()
         ;
     });
+
+    test('captures anonymous class constructor arguments without leaking class body variables across return, assignment, arrow, attribute, foreach, and keyword-member contexts', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+#[Attribute]
+final class AnonCaptureAttr {}
+
+readonly class AnonCaptureBase<T> {}
+
+function makeNamedArgProbe(int $class, int $trait): int
+{
+    return $class + $trait;
+}
+
+class KeywordMemberHost
+{
+    public function class(int $v): int
+    {
+        return $v;
+    }
+}
+
+function anonClassCaptures(int $outer, int $second, int $leak, KeywordMemberHost $host): array
+{
+    $returnedAnon = fn (): object {
+        return new class($outer) {
+            public function __construct(public int $v) {}
+
+            public function bodyOnly(): int
+            {
+                return $leak;
+            }
+        };
+    };
+
+    $assignedAnon = fn (): object {
+        $obj = new class($outer) {
+            public function __construct(public int $v) {}
+
+            public function bodyOnly(): int
+            {
+                return $leak;
+            }
+        };
+
+        return $obj;
+    };
+
+    $typedLocalAnon = fn (): object {
+        object $obj = new #[AnonCaptureAttr] readonly class($outer) extends AnonCaptureBase<array{id: int}> {
+            public function __construct(public int $v) {}
+
+            public function bodyOnly(): int
+            {
+                return $leak;
+            }
+        };
+
+        return $obj;
+    };
+
+    $nestedAnonInCtor = fn (): object {
+        return new class(
+            new class($outer) {
+                public function __construct(public int $inner) {}
+
+                public function bodyOnly(): int
+                {
+                    return $leak;
+                }
+            },
+            $second,
+        ) {
+            public function __construct(public object $child, public int $extra) {}
+
+            public function bodyOnly(): int
+            {
+                return $leak;
+            }
+        };
+    };
+
+    $arrowAnon = fn (): Closure {
+        return fn (): object => new #[AnonCaptureAttr] class($outer) {
+            public function __construct(public int $v) {}
+
+            public function bodyOnly(): int
+            {
+                return $leak;
+            }
+        };
+    };
+
+    $ctorClosure = fn (): object {
+        return new class(fn (): int {
+            return $outer + $second;
+        }) {
+            public function __construct(public Closure $cb) {}
+
+            public function makeAdder(int $step): Closure
+            {
+                return fn (int $n): int {
+                    return $step + $n;
+                };
+            }
+
+            public function bodyOnly(): int
+            {
+                return $leak;
+            }
+        };
+    };
+
+    $foreachAnon = fn (): int {
+        $sum = 0;
+        foreach (new class($outer, $second) implements IteratorAggregate {
+            public function __construct(private int $a, private int $b) {}
+
+            public function getIterator(): Traversable
+            {
+                $unused = $leak ?? 0;
+
+                return new ArrayIterator([$this->a, $this->b]);
+            }
+        } as $n) {
+            $sum += $n;
+        }
+
+        return $sum;
+    };
+
+    $keywordCalls = fn (): array {
+        return [
+            $host->class($outer),
+            $host?->class($second),
+            makeNamedArgProbe(class: $outer, trait: $second),
+        ];
+    };
+
+    $ctorSeedAssigned = new class($seed = 5, fn (): int {
+        return $seed + 1;
+    }) {
+        public function __construct(public int $seed, public Closure $cb) {}
+    };
+
+    return [
+        $returnedAnon,
+        $assignedAnon,
+        $typedLocalAnon,
+        $nestedAnonInCtor,
+        $arrowAnon,
+        $ctorClosure,
+        $foreachAnon,
+        $keywordCalls,
+        $ctorSeedAssigned,
+    ];
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/AnonClassCapture.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
+            ->and($php)->toContain('$returnedAnon = function () use ($outer): object {')
+            ->and($php)->toContain('$assignedAnon = function () use ($outer): object {')
+            ->and($php)->toContain('$typedLocalAnon = function () use ($outer): object {')
+            ->and($php)->toContain('$nestedAnonInCtor = function () use ($outer, $second): object {')
+            ->and($php)->toContain('$arrowAnon = function () use ($outer): Closure {')
+            ->and($php)->toContain('$ctorClosure = function () use ($outer, $second): object {')
+            ->and($php)->toContain('return new class(function () use ($outer, $second): int {')
+            ->and($php)->toContain('return function (int $n) use ($step): int {')
+            ->and($php)->toContain('$foreachAnon = function () use ($outer, $second): int {')
+            ->and($php)->toContain('$keywordCalls = function () use ($host, $outer, $second): array {')
+            ->and($php)->toContain('new class($seed = 5, function () use ($seed): int {')
+            ->and($php)->not()->toContain('use ($leak')
+            ->and($php)->not()->toContain(', $leak)')
+        ;
+
+        $exec = preg_replace('/^<\?php\b/', '', $php) ?? $php;
+        eval($exec);
+
+        [
+            $returnedAnon,
+            $assignedAnon,
+            $typedLocalAnon,
+            $nestedAnonInCtor,
+            $arrowAnon,
+            $ctorClosure,
+            $foreachAnon,
+            $keywordCalls,
+            $ctorSeedAssigned,
+        ] = anonClassCaptures(10, 20, 999, new KeywordMemberHost());
+
+        $nested = $nestedAnonInCtor();
+        $withClosure = $ctorClosure();
+
+        expect($returnedAnon()->v)->toBe(10)
+            ->and($assignedAnon()->v)->toBe(10)
+            ->and($typedLocalAnon()->v)->toBe(10)
+            ->and($nested->child->inner)->toBe(10)
+            ->and($nested->extra)->toBe(20)
+            ->and($arrowAnon()()->v)->toBe(10)
+            ->and(($withClosure->cb)())->toBe(30)
+            ->and(($withClosure->makeAdder(7))(3))->toBe(10)
+            ->and($foreachAnon())->toBe(30)
+            ->and($keywordCalls())->toBe([10, 20, 30])
+            ->and(($ctorSeedAssigned->cb)())->toBe(6)
+        ;
+    });
 });
