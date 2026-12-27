@@ -31,6 +31,14 @@ final class ClosureCaptureScanner
         '$_ENV' => true,
     ];
 
+    private const DISALLOWED_CLASSLIKE_PREV_TOKENS = [
+        \T_DOUBLE_COLON => true,
+        \T_OBJECT_OPERATOR => true,
+        \T_NULLSAFE_OBJECT_OPERATOR => true,
+        \T_FUNCTION => true,
+        \T_CONST => true,
+    ];
+
     /**
      * Resolves the exclusive upper token index for outer-variable scanning before a multi-line
      * `fn (...) { ... }` closure at `$fnIdx`. Steps backward past optional `static` and `#[...]`
@@ -129,130 +137,181 @@ final class ClosureCaptureScanner
             /** @var array<string, true> $vars */
             $vars = $inheritedOuterVars;
             $stream->seek($scopeStartIdx);
-
-            while (! $stream->eof() && $stream->index() < $beforeIdx) {
-                $stream->skipTrivia();
-                if ($stream->index() >= $beforeIdx) {
-                    break;
-                }
-
-                $tok = $stream->current();
-                if ($tok === null) {
-                    break;
-                }
-
-                if ($tok->id === \T_ATTRIBUTE) {
-                    $stream->skipAttributeGroups();
-
-                    continue;
-                }
-
-                if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && ! TphpSyntax::startsHyphenatedType($stream)) {
-                    $prev = TphpSyntax::previousSignificantToken($stream, $stream->index());
-                    if ($prev?->id !== \T_DOUBLE_COLON) {
-                        while (! $stream->eof() && $stream->index() < $beforeIdx) {
-                            $c = $stream->current();
-                            if ($c === null || TokenStream::isOpenBrace($c)) {
-                                break;
-                            }
-                            $stream->advance();
-                        }
-                        if ($stream->index() < $beforeIdx && $stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
-                            $stream->skipBalanced('{', '}');
-                        }
-
-                        continue;
-                    }
-                }
-
-                if ($tok->id === \T_FUNCTION || $tok->id === \T_FN) {
-                    $isFn = $tok->id === \T_FN;
-                    $stream->advance();
-                    $stream->skipTrivia();
-
-                    if ($stream->currentText() === '&') {
-                        $stream->advance();
-                        $stream->skipTrivia();
-                    }
-
-                    if (! $isFn && TokenStream::isIdentifierLike($stream->current())) {
-                        $stream->advance();
-                        $stream->skipTrivia();
-                    }
-
-                    if (TphpSyntax::isGenericOpenToken($stream->current())) {
-                        TphpSyntax::skipAngles($stream);
-                        $stream->skipTrivia();
-                    }
-
-                    if ($stream->currentText() === '(') {
-                        $stream->skipBalanced('(', ')');
-                        $stream->skipTrivia();
-                    }
-
-                    if (! $isFn && $stream->currentId() === \T_USE) {
-                        $stream->advance();
-                        $stream->skipTrivia();
-                        if ($stream->currentText() === '(') {
-                            $stream->advance();
-                            $pDepth = 1;
-                            while (! $stream->eof() && $pDepth > 0 && $stream->index() < $beforeIdx) {
-                                $ut = $stream->current();
-                                if ($ut === null) {
-                                    break;
-                                }
-                                if ($ut->text === '(') {
-                                    $pDepth++;
-                                } elseif ($ut->text === ')') {
-                                    $pDepth--;
-                                } elseif ($ut->id === \T_VARIABLE && self::isCapturableVarName($ut->text)) {
-                                    $vars[$ut->text] = true;
-                                }
-                                $stream->advance();
-                            }
-                            $stream->skipTrivia();
-                        }
-                    }
-
-                    if ($stream->currentText() === ':') {
-                        $stream->advance();
-                        self::skipReturnTypeHeader($stream);
-                    }
-
-                    $stream->skipTrivia();
-                    $bodyTok = $stream->current();
-                    if ($stream->index() < $beforeIdx && $bodyTok !== null && TokenStream::isOpenBrace($bodyTok)) {
-                        $stream->skipBalanced('{', '}');
-
-                        continue;
-                    }
-
-                    if ($isFn && $stream->index() < $beforeIdx && $stream->currentId() === \T_DOUBLE_ARROW) {
-                        self::skipArrowExpr($stream);
-
-                        continue;
-                    }
-
-                    continue;
-                }
-
-                if ($tok->text === '<' && self::trySkipShorthandGenericArrow($stream, $beforeIdx)) {
-                    continue;
-                }
-
-                if ($tok->id === \T_VARIABLE && self::isCapturableVarName($tok->text)) {
-                    $prev = TphpSyntax::previousSignificantToken($stream, $stream->index());
-                    if ($prev?->id !== \T_DOUBLE_COLON) {
-                        $vars[$tok->text] = true;
-                    }
-                }
-
-                $stream->advance();
-            }
+            self::scanOuterVarsRange($stream, $beforeIdx, $vars, stopAtCloseParen: false);
 
             return $vars;
         } finally {
             $stream->rollback($cp);
+        }
+    }
+
+    /**
+     * @param array<string, true> $vars
+     */
+    private static function scanOuterVarsRange(
+        TokenStream $stream,
+        int $beforeIdx,
+        array &$vars,
+        bool $stopAtCloseParen,
+    ): void {
+        $parenDepth = 0;
+
+        while (! $stream->eof() && $stream->index() < $beforeIdx) {
+            $stream->skipTrivia();
+            if ($stream->index() >= $beforeIdx) {
+                break;
+            }
+
+            $tok = $stream->current();
+            if ($tok === null) {
+                break;
+            }
+
+            if ($stopAtCloseParen) {
+                if ($tok->text === '(') {
+                    $parenDepth++;
+                    $stream->advance();
+
+                    continue;
+                }
+
+                if ($tok->text === ')') {
+                    if ($parenDepth === 0) {
+                        $stream->advance();
+
+                        return;
+                    }
+                    $parenDepth--;
+                    $stream->advance();
+
+                    continue;
+                }
+            }
+
+            if ($tok->id === \T_ATTRIBUTE) {
+                $stream->skipAttributeGroups();
+
+                continue;
+            }
+
+            if (self::isClassLikeDeclaration($stream, $tok)) {
+                $isClass = $tok->id === \T_CLASS;
+                $stream->advance();
+                $stream->skipTrivia();
+
+                if ($isClass && $stream->index() < $beforeIdx && $stream->currentText() === '(') {
+                    $stream->advance();
+                    self::scanOuterVarsRange($stream, $beforeIdx, $vars, stopAtCloseParen: true);
+                }
+
+                while (! $stream->eof() && $stream->index() < $beforeIdx) {
+                    $stream->skipTrivia();
+                    if ($stream->index() >= $beforeIdx) {
+                        break;
+                    }
+                    $c = $stream->current();
+                    if ($c === null || TokenStream::isOpenBrace($c) || $c->text === ';') {
+                        break;
+                    }
+                    if ($c->text === '<') {
+                        TphpSyntax::skipAngles($stream);
+
+                        continue;
+                    }
+                    $stream->advance();
+                }
+
+                $bodyTok = $stream->current();
+                if ($stream->index() < $beforeIdx && $bodyTok !== null && TokenStream::isOpenBrace($bodyTok)) {
+                    $stream->skipBalanced('{', '}');
+                }
+
+                continue;
+            }
+
+            if ($tok->id === \T_FUNCTION || $tok->id === \T_FN) {
+                $isFn = $tok->id === \T_FN;
+                $stream->advance();
+                $stream->skipTrivia();
+
+                if ($stream->currentText() === '&') {
+                    $stream->advance();
+                    $stream->skipTrivia();
+                }
+
+                if (! $isFn && TokenStream::isIdentifierLike($stream->current())) {
+                    $stream->advance();
+                    $stream->skipTrivia();
+                }
+
+                if (TphpSyntax::isGenericOpenToken($stream->current())) {
+                    TphpSyntax::skipAngles($stream);
+                    $stream->skipTrivia();
+                }
+
+                if ($stream->currentText() === '(') {
+                    $stream->skipBalanced('(', ')');
+                    $stream->skipTrivia();
+                }
+
+                if (! $isFn && $stream->currentId() === \T_USE) {
+                    $stream->advance();
+                    $stream->skipTrivia();
+                    if ($stream->currentText() === '(') {
+                        $stream->advance();
+                        $pDepth = 1;
+                        while (! $stream->eof() && $pDepth > 0 && $stream->index() < $beforeIdx) {
+                            $ut = $stream->current();
+                            if ($ut === null) {
+                                break;
+                            }
+                            if ($ut->text === '(') {
+                                $pDepth++;
+                            } elseif ($ut->text === ')') {
+                                $pDepth--;
+                            } elseif ($ut->id === \T_VARIABLE && self::isCapturableVarName($ut->text)) {
+                                $vars[$ut->text] = true;
+                            }
+                            $stream->advance();
+                        }
+                        $stream->skipTrivia();
+                    }
+                }
+
+                if ($stream->currentText() === ':') {
+                    $stream->advance();
+                    self::skipReturnTypeHeader($stream);
+                }
+
+                $stream->skipTrivia();
+                $bodyTok = $stream->current();
+                if ($stream->index() < $beforeIdx && $bodyTok !== null && TokenStream::isOpenBrace($bodyTok)) {
+                    $stream->skipBalanced('{', '}');
+
+                    continue;
+                }
+
+                if ($isFn && $stream->index() < $beforeIdx && $stream->currentId() === \T_DOUBLE_ARROW) {
+                    self::skipArrowExpr($stream);
+
+                    continue;
+                }
+
+                continue;
+            }
+
+            if ($tok->text === '<' && self::trySkipShorthandGenericArrow($stream, $beforeIdx)) {
+                continue;
+            }
+
+            if ($tok->id === \T_VARIABLE && self::isCapturableVarName($tok->text)) {
+                $prev = TphpSyntax::previousSignificantToken($stream, $stream->index());
+                if ($prev?->id !== \T_DOUBLE_COLON) {
+                    $vars[$tok->text] = true;
+                }
+            }
+
+            $stream->advance();
         }
     }
 
@@ -440,23 +499,11 @@ final class ClosureCaptureScanner
                 continue;
             }
 
-            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && ! TphpSyntax::startsHyphenatedType($stream)) {
-                $prev = TphpSyntax::previousSignificantToken($stream, $stream->index());
-                if ($prev?->id !== \T_DOUBLE_COLON) {
-                    while (! $stream->eof()) {
-                        $c = $stream->current();
-                        if ($c === null || TokenStream::isOpenBrace($c)) {
-                            break;
-                        }
-                        $stream->advance();
-                    }
-                    if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
-                        $stream->skipBalanced('{', '}');
-                    }
-                    $atStmtStart = false;
+            if (self::isClassLikeDeclaration($stream, $tok)) {
+                self::scanClassLike($stream, $locals, $captures);
+                $atStmtStart = false;
 
-                    continue;
-                }
+                continue;
             }
 
             if ($tok->id === \T_FOR && $parenDepth === 0 && $bracketDepth === 0) {
@@ -1232,6 +1279,12 @@ final class ClosureCaptureScanner
                 return;
             }
 
+            if ($tok->id === \T_ATTRIBUTE) {
+                $stream->skipAttributeGroups();
+
+                continue;
+            }
+
             if ($tok->id === \T_FN) {
                 self::scanNestedShortClosure($stream, $locals, $captures);
 
@@ -1245,6 +1298,12 @@ final class ClosureCaptureScanner
             }
 
             if ($tok->text === '<' && self::tryScanNestedShorthandGenericArrow($stream, $locals, $captures)) {
+                continue;
+            }
+
+            if (self::isClassLikeDeclaration($stream, $tok)) {
+                self::scanClassLike($stream, $locals, $captures);
+
                 continue;
             }
 
@@ -1310,6 +1369,12 @@ final class ClosureCaptureScanner
                 return;
             }
 
+            if ($tok->id === \T_ATTRIBUTE) {
+                $stream->skipAttributeGroups();
+
+                continue;
+            }
+
             if ($tok->id === \T_FN) {
                 self::scanNestedShortClosure($stream, $locals, $captures);
 
@@ -1323,6 +1388,12 @@ final class ClosureCaptureScanner
             }
 
             if ($tok->text === '<' && self::tryScanNestedShorthandGenericArrow($stream, $locals, $captures)) {
+                continue;
+            }
+
+            if (self::isClassLikeDeclaration($stream, $tok)) {
+                self::scanClassLike($stream, $locals, $captures);
+
                 continue;
             }
 
@@ -1373,6 +1444,16 @@ final class ClosureCaptureScanner
             $t = $stream->current();
             if ($t === null) {
                 return;
+            }
+            if ($t->id === \T_ATTRIBUTE) {
+                $stream->skipAttributeGroups();
+
+                continue;
+            }
+            if (! $afterAs && self::isClassLikeDeclaration($stream, $t)) {
+                self::scanClassLike($stream, $locals, $captures);
+
+                continue;
             }
             if ($t->text === '(') {
                 $depth++;
@@ -1637,6 +1718,11 @@ final class ClosureCaptureScanner
             if ($tok === null) {
                 return;
             }
+            if ($tok->id === \T_ATTRIBUTE) {
+                $stream->skipAttributeGroups();
+
+                continue;
+            }
             if (
                 $paren === 0
                 && $bracket === 0
@@ -1671,6 +1757,69 @@ final class ClosureCaptureScanner
             }
             $stream->advance();
         }
+    }
+
+    /**
+     * Scans a class/interface/trait/enum declaration inside a closure body, capturing outer
+     * variables used in anonymous class constructor arguments (`new class($outer) { ... }`)
+     * while skipping the isolated class body `{ ... }`.
+     *
+     * @param array<string, true> $locals
+     * @param array<string, true> $captures
+     */
+    private static function scanClassLike(
+        TokenStream $stream,
+        array &$locals,
+        array &$captures,
+    ): void {
+        $tok = $stream->current();
+        if ($tok === null) {
+            return;
+        }
+
+        $isClass = $tok->id === \T_CLASS;
+        $stream->advance();
+        $stream->skipTrivia();
+
+        if ($isClass && $stream->currentText() === '(') {
+            $stream->advance();
+            self::scanExprUntil($stream, [')'], $locals, $captures);
+        }
+
+        while (! $stream->eof()) {
+            $stream->skipTrivia();
+            $c = $stream->current();
+            if ($c === null || TokenStream::isOpenBrace($c) || $c->text === ';') {
+                break;
+            }
+            if ($c->text === '<') {
+                TphpSyntax::skipAngles($stream);
+
+                continue;
+            }
+            $stream->advance();
+        }
+
+        $bodyTok = $stream->current();
+        if ($bodyTok !== null && TokenStream::isOpenBrace($bodyTok)) {
+            $stream->skipBalanced('{', '}');
+        }
+    }
+
+    private static function isClassLikeDeclaration(TokenStream $stream, PhpToken $tok): bool
+    {
+        if (! isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) || TphpSyntax::startsHyphenatedType($stream)) {
+            return false;
+        }
+
+        $prev = TphpSyntax::previousSignificantToken($stream, $stream->index());
+        if ($prev !== null && isset(self::DISALLOWED_CLASSLIKE_PREV_TOKENS[$prev->id])) {
+            return false;
+        }
+
+        $next = $stream->peekSignificant(1);
+
+        return $next !== null && $next->text !== ':';
     }
 
     /**
