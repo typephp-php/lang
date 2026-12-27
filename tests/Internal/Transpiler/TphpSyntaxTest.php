@@ -320,7 +320,7 @@ function helper(): void
 }
 TPHP;
 
-        $classExport = \TypePHP\Lang\Internal\Lsp\CompletionEnricher::inspectExportedAliases(
+        $classExport = TypePHP\Lang\Internal\Lsp\CompletionEnricher::inspectExportedAliases(
             'class',
             'Holder',
             null,
@@ -333,7 +333,7 @@ TPHP;
             [],
         );
 
-        $fnExport = \TypePHP\Lang\Internal\Lsp\CompletionEnricher::inspectExportedAliases(
+        $fnExport = TypePHP\Lang\Internal\Lsp\CompletionEnricher::inspectExportedAliases(
             'function',
             'helper',
             null,
