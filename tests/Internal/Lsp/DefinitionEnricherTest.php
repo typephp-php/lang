@@ -360,4 +360,161 @@ TPHP;
             ShadowWorkspace::deleteDirectorySafe($projectDir);
         }
     });
+
+    test('resolves Laravel Blade views across view(), View::*, Route::view(), Content, mail/Livewire methods, #[Layout], config/view.php, and vendor overrides without false positives', function () {
+        $projectDir = defTestCreateDir('tphp-def-blade');
+        $shadowDir = defTestCreateDir('tphp-def-blade-shadow');
+
+        try {
+            mkdir($projectDir . '/resources/views/blog', 0777, true);
+            mkdir($projectDir . '/resources/views/emails/orders', 0777, true);
+            mkdir($projectDir . '/resources/views/components/layouts', 0777, true);
+            mkdir($projectDir . '/resources/views/vendor/mail/html', 0777, true);
+            mkdir($projectDir . '/modules/Admin/views', 0777, true);
+            mkdir($projectDir . '/config', 0777, true);
+            mkdir($projectDir . '/app/Http/Controllers', 0777, true);
+
+            $showBlade = $projectDir . '/resources/views/blog/show.blade.php';
+            $shippedBlade = $projectDir . '/resources/views/emails/orders/shipped.blade.php';
+            $plainTextBlade = $projectDir . '/resources/views/emails/orders/plain.blade.php';
+            $layoutBlade = $projectDir . '/resources/views/components/layouts/app.blade.php';
+            $vendorMailBlade = $projectDir . '/resources/views/vendor/mail/html/button.blade.php';
+            $customModuleBlade = $projectDir . '/modules/Admin/views/panel.blade.php';
+            $phpFallbackView = $projectDir . '/resources/views/blog/raw.php';
+
+            file_put_contents($showBlade, '<h1>Show</h1>');
+            file_put_contents($shippedBlade, '<p>Shipped</p>');
+            file_put_contents($plainTextBlade, 'Shipped');
+            file_put_contents($layoutBlade, '{{ $slot }}');
+            file_put_contents($vendorMailBlade, '<button/>');
+            file_put_contents($customModuleBlade, '<div>Admin</div>');
+            file_put_contents($phpFallbackView, '<?php echo "raw";');
+
+            file_put_contents($projectDir . '/config/view.php', <<<'PHP'
+<?php
+return [
+    'paths' => [
+        base_path('modules/Admin/views'),
+        resource_path('views'),
+    ],
+];
+PHP);
+
+            $ctrlPath = $projectDir . '/app/Http/Controllers/BlogController.tphp';
+            $source = <<<'TPHP'
+<?php
+
+namespace App\Http\Controllers;
+
+use Illuminate\Mail\Mailables\Content;
+use Illuminate\Support\Facades\Response;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\View;
+use Livewire\Attributes\Layout;
+
+#[Layout('components.layouts.app')]
+class BlogController
+{
+    public function demo(): mixed
+    {
+        $a = view('blog.show', ['title' => 'blog.show']);
+        $b = View::make('blog.show');
+        $c = View::exists('blog.raw');
+        $d = View::first(['missing.view', 'blog.show']);
+        $e = response()->view('blog.show');
+        $f = Response::view('panel');
+        $g = Route::view('/blog', 'blog.show');
+        $h = new Content(view: 'emails.orders.shipped', text: 'emails.orders.plain');
+        $i = new Content('emails.orders.shipped');
+        $j = $this->markdown('mail::html.button');
+        $k = $this->layout('components.layouts.app');
+        $l = $this->extends('components.layouts.app');
+        $explicit = 'blog/show.blade.php';
+
+        // Must NOT falsely resolve non-view calls or wrong arg slots:
+        $fp1 = route('blog.show');
+        $fp2 = config('blog.show');
+        $fp3 = __('blog.show');
+        $fp4 = App::make('blog.show');
+        $fp5 = Route::view('blog.show', 'missing.view');
+        $fp6 = 'blog.show';
+
+        return [$a, $b, $c, $d, $e, $f, $g, $h, $i, $j, $k, $l, $explicit, $fp1, $fp2, $fp3, $fp4, $fp5, $fp6];
+    }
+}
+TPHP;
+            file_put_contents($ctrlPath, $source);
+            $lines = explode("\n", $source);
+            $colOf = static fn (int $lineIdx, string $needle): int => (int) strpos($lines[$lineIdx], $needle) + 2;
+
+            expect(DefinitionEnricher::resolve($source, 10, $colOf(10, 'components.layouts.app'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($layoutBlade)
+                ->and(DefinitionEnricher::resolve($source, 15, $colOf(15, "'blog.show'"), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($showBlade)
+                ->and(DefinitionEnricher::resolve($source, 15, (int) strrpos($lines[15], 'blog.show') + 2, $ctrlPath, $projectDir))->toBeNull()
+                ->and(DefinitionEnricher::resolve($source, 16, $colOf(16, 'blog.show'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($showBlade)
+                ->and(DefinitionEnricher::resolve($source, 17, $colOf(17, 'blog.raw'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($phpFallbackView)
+                ->and(DefinitionEnricher::resolve($source, 18, $colOf(18, 'blog.show'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($showBlade)
+                ->and(DefinitionEnricher::resolve($source, 19, $colOf(19, 'blog.show'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($showBlade)
+                ->and(DefinitionEnricher::resolve($source, 20, $colOf(20, 'panel'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($customModuleBlade)
+                ->and(DefinitionEnricher::resolve($source, 21, $colOf(21, 'blog.show'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($showBlade)
+                ->and(DefinitionEnricher::resolve($source, 22, $colOf(22, 'emails.orders.shipped'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($shippedBlade)
+                ->and(DefinitionEnricher::resolve($source, 22, $colOf(22, 'emails.orders.plain'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($plainTextBlade)
+                ->and(DefinitionEnricher::resolve($source, 23, $colOf(23, 'emails.orders.shipped'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($shippedBlade)
+                ->and(DefinitionEnricher::resolve($source, 24, $colOf(24, 'mail::html.button'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($vendorMailBlade)
+                ->and(DefinitionEnricher::resolve($source, 25, $colOf(25, 'components.layouts.app'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($layoutBlade)
+                ->and(DefinitionEnricher::resolve($source, 26, $colOf(26, 'components.layouts.app'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($layoutBlade)
+                ->and(DefinitionEnricher::resolve($source, 27, $colOf(27, 'blog/show.blade.php'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($showBlade)
+                // False-positive guards
+                ->and(DefinitionEnricher::resolve($source, 30, $colOf(30, 'blog.show'), $ctrlPath, $projectDir))->toBeNull()
+                ->and(DefinitionEnricher::resolve($source, 31, $colOf(31, 'blog.show'), $ctrlPath, $projectDir))->toBeNull()
+                ->and(DefinitionEnricher::resolve($source, 32, $colOf(32, 'blog.show'), $ctrlPath, $projectDir))->toBeNull()
+                ->and(DefinitionEnricher::resolve($source, 33, $colOf(33, 'blog.show'), $ctrlPath, $projectDir))->toBeNull()
+                ->and(DefinitionEnricher::resolve($source, 34, $colOf(34, 'blog.show'), $ctrlPath, $projectDir))->toBeNull()
+                ->and(DefinitionEnricher::resolve($source, 35, $colOf(35, 'blog.show'), $ctrlPath, $projectDir))->toBeNull()
+            ;
+
+            // End-to-end ProxyServer check with LocationLink enabled
+            /** @var list<array<string, mixed>> $clientInbox */
+            $clientInbox = [];
+            $proxy = new ProxyServer(
+                sendToClient: static function (array $msg) use (&$clientInbox): void {
+                    $clientInbox[] = $msg;
+                },
+                sendToUpstream: static function (array $msg): void {
+                },
+                workspace: new ShadowWorkspace($projectDir, $shadowDir),
+            );
+
+            $ctrlUri = UriMapper::pathToUri($ctrlPath);
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => [
+                    'rootUri' => UriMapper::pathToUri($projectDir),
+                    'capabilities' => ['textDocument' => ['definition' => ['linkSupport' => true]]],
+                ],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => ['textDocument' => ['uri' => $ctrlUri, 'languageId' => 'tphp', 'version' => 1, 'text' => $source]],
+            ]);
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 50,
+                'method' => 'textDocument/definition',
+                'params' => ['textDocument' => ['uri' => $ctrlUri], 'position' => ['line' => 15, 'character' => $colOf(15, "'blog.show'")]],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 50, 'result' => null]);
+
+            $bladeRes = end($clientInbox)['result'];
+            expect($bladeRes)->toHaveCount(1)
+                ->and($bladeRes[0]['targetUri'])->toBe(UriMapper::pathToUri($showBlade))
+            ;
+        } finally {
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
+        }
+    });
 });

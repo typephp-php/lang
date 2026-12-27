@@ -15,6 +15,8 @@ use TypePHP\Lang\Internal\Util\Utf16;
  * Resolves non-PHP Go to Definition targets in `.tphp` files (100% regex-free):
  * - Twig template string literals (`'blog/show.html.twig'`, `'@Admin/index.html.twig'`)
  *   using Symfony `config/packages/twig.{yaml,yml,php}`, `config/bundles.php`, and standard template dirs.
+ * - Laravel Blade view string literals (`view('blog.show')`, `View::make(...)`, `Route::view(...)`,
+ *   `new Content(view: ...)`, `->markdown(...)`, `#[Layout(...)]`, explicit `.blade.php`) using `config/view.php` & `resources/views/`.
  * - Relative/project file paths in PHPDoc `@see` and `{@see ...}` tags (with optional `:line` / `#Lline`).
  *
  * @phpstan-type DefinitionMatch array{
@@ -29,6 +31,10 @@ use TypePHP\Lang\Internal\Util\Utf16;
  *     namespaces: array<string, list<string>>,
  *     bundles: array<string, string>
  * }
+ * @phpstan-type BladeConfig array{
+ *     mtimeKey: string,
+ *     paths: list<string>
+ * }
  *
  * @internal
  */
@@ -41,14 +47,26 @@ final class DefinitionEnricher
         'app/Resources/views',
     ];
 
+    private const BLADE_EXTENSIONS = [
+        '.blade.php',
+        '.php',
+        '.html',
+    ];
+
     /**
      * @var array<string, TwigConfig>
      */
     private static array $twigConfigCache = [];
 
+    /**
+     * @var array<string, BladeConfig>
+     */
+    private static array $bladeConfigCache = [];
+
     public static function reset(): void
     {
         self::$twigConfigCache = [];
+        self::$bladeConfigCache = [];
     }
 
     /**
@@ -72,17 +90,20 @@ final class DefinitionEnricher
 
         /** @var list<PhpToken> $tokens */
         $tokens = PhpToken::tokenize($source);
-        $targetToken = self::findTokenAtOffset($tokens, $cursorOffset);
-        if ($targetToken === null) {
+        $found = self::findTokenAtOffset($tokens, $cursorOffset);
+        if ($found === null) {
             return null;
         }
+
+        $targetToken = $found['token'];
+        $targetIndex = $found['index'];
 
         $normProjectRoot = ($projectRoot !== null && trim($projectRoot) !== '')
             ? PathUtil::canonicalize($projectRoot)
             : null;
 
         if ($targetToken->id === \T_CONSTANT_ENCAPSED_STRING) {
-            return self::resolveFromStringToken($targetToken, $filePath, $normProjectRoot);
+            return self::resolveFromStringToken($tokens, $targetIndex, $filePath, $normProjectRoot);
         }
 
         if ($targetToken->id === \T_DOC_COMMENT) {
@@ -94,8 +115,10 @@ final class DefinitionEnricher
 
     /**
      * @param list<PhpToken> $tokens
+     *
+     * @return array{token: PhpToken, index: int}|null
      */
-    private static function findTokenAtOffset(array $tokens, int $offset): ?PhpToken
+    private static function findTokenAtOffset(array $tokens, int $offset): ?array
     {
         $low = 0;
         $high = \count($tokens) - 1;
@@ -114,11 +137,11 @@ final class DefinitionEnricher
                 if ($offset === $end && $mid + 1 < \count($tokens)) {
                     $next = $tokens[$mid + 1];
                     if ($next->id === \T_CONSTANT_ENCAPSED_STRING || $next->id === \T_DOC_COMMENT) {
-                        return $next;
+                        return ['token' => $next, 'index' => $mid + 1];
                     }
                 }
 
-                return $tok;
+                return ['token' => $tok, 'index' => $mid];
             }
         }
 
@@ -126,23 +149,33 @@ final class DefinitionEnricher
     }
 
     /**
+     * @param list<PhpToken> $tokens
+     *
      * @return DefinitionMatch|null
      */
     private static function resolveFromStringToken(
-        PhpToken $tok,
+        array $tokens,
+        int $tokenIndex,
         string $filePath,
         ?string $projectRoot,
     ): ?array {
+        $tok = $tokens[$tokenIndex];
         $decoded = self::decodeConstantString($tok->text);
         if ($decoded === null || $decoded === '' || str_contains($decoded, "\n") || str_contains($decoded, "\r")) {
             return null;
         }
 
-        if (! str_ends_with(strtolower($decoded), '.twig')) {
-            return null;
+        $lower = strtolower($decoded);
+        $resolvedPath = null;
+
+        if (str_ends_with($lower, '.twig')) {
+            $resolvedPath = self::resolveTwigTemplatePath($decoded, $filePath, $projectRoot);
+        } elseif (str_ends_with($lower, '.blade.php')) {
+            $resolvedPath = self::resolveExplicitBladePath($decoded, $filePath, $projectRoot);
+        } elseif ($projectRoot !== null && self::isBladeViewArgumentContext($tokens, $tokenIndex)) {
+            $resolvedPath = self::resolveBladeViewName($decoded, $projectRoot);
         }
 
-        $resolvedPath = self::resolveTwigTemplatePath($decoded, $filePath, $projectRoot);
         if ($resolvedPath === null) {
             return null;
         }
@@ -543,6 +576,506 @@ final class DefinitionEnricher
         }
 
         return null;
+    }
+
+    /**
+     * Checks whether the string literal at `$tokenIndex` occupies a known Laravel Blade view
+     * argument slot (preventing false positives on `route()`, `config()`, `__()`, etc.).
+     *
+     * @param list<PhpToken> $tokens
+     */
+    private static function isBladeViewArgumentContext(array $tokens, int $tokenIndex): bool
+    {
+        $call = self::findEnclosingCallArg($tokens, $tokenIndex);
+        if ($call === null) {
+            return false;
+        }
+
+        $openParenIdx = $call['openParenIdx'];
+        $argIndex = $call['argIndex'];
+        $namedArg = $call['namedArg'];
+        $insideArray = $call['insideArray'];
+
+        $calleeIdx = self::prevSignificantTokenIndex($tokens, $openParenIdx - 1);
+        if ($calleeIdx === null) {
+            return false;
+        }
+
+        $calleeTok = $tokens[$calleeIdx];
+        if (! TokenStream::isNameToken($calleeTok) && ! TokenStream::isIdentifierLike($calleeTok)) {
+            return false;
+        }
+
+        $calleeShortLower = strtolower(TphpSyntax::shortName($calleeTok->text));
+        $beforeIdx = self::prevSignificantTokenIndex($tokens, $calleeIdx - 1);
+        $beforeTok = $beforeIdx !== null ? $tokens[$beforeIdx] : null;
+
+        if ($beforeTok !== null && $beforeTok->id === \T_DOUBLE_COLON) {
+            $classIdx = self::prevSignificantTokenIndex($tokens, $beforeIdx - 1);
+            if ($classIdx === null || ! TokenStream::isNameToken($tokens[$classIdx])) {
+                return false;
+            }
+            $classShortLower = strtolower(TphpSyntax::shortName($tokens[$classIdx]->text));
+
+            if ($classShortLower === 'view') {
+                if ($calleeShortLower === 'make' || $calleeShortLower === 'exists') {
+                    return ! $insideArray && ($namedArg === 'view' || ($namedArg === null && $argIndex === 0));
+                }
+                if ($calleeShortLower === 'first') {
+                    return $insideArray && ($namedArg === 'views' || ($namedArg === null && $argIndex === 0));
+                }
+
+                return false;
+            }
+
+            if ($classShortLower === 'route' && $calleeShortLower === 'view') {
+                return ! $insideArray && ($namedArg === 'view' || ($namedArg === null && $argIndex === 1));
+            }
+
+            if ($classShortLower === 'response' && $calleeShortLower === 'view') {
+                return ! $insideArray && ($namedArg === 'view' || ($namedArg === null && $argIndex === 0));
+            }
+
+            return false;
+        }
+
+        if ($beforeTok !== null && ($beforeTok->id === \T_OBJECT_OPERATOR || $beforeTok->id === \T_NULLSAFE_OBJECT_OPERATOR)) {
+            if ($insideArray) {
+                return false;
+            }
+
+            return match ($calleeShortLower) {
+                'view' => $namedArg === 'view' || ($namedArg === null && $argIndex === 0),
+                'markdown' => $namedArg === 'view' || $namedArg === 'markdown' || ($namedArg === null && $argIndex === 0),
+                'text' => $namedArg === 'text' || $namedArg === 'view' || ($namedArg === null && $argIndex === 0),
+                'layout' => $namedArg === 'view' || $namedArg === 'layout' || ($namedArg === null && $argIndex === 0),
+                'extends' => $namedArg === 'view' || $namedArg === 'extends' || ($namedArg === null && $argIndex === 0),
+                default => false,
+            };
+        }
+
+        if ($beforeTok !== null && $beforeTok->id === \T_NEW) {
+            if ($insideArray || $calleeShortLower !== 'content') {
+                return false;
+            }
+
+            if ($namedArg !== null) {
+                return \in_array($namedArg, ['view', 'html', 'text', 'markdown'], true);
+            }
+
+            return $argIndex >= 0 && $argIndex <= 3;
+        }
+
+        if ($calleeShortLower === 'layout' && ! $insideArray && self::isInsideAttributeGroup($tokens, $calleeIdx)) {
+            return $namedArg === 'name' || $namedArg === 'view' || ($namedArg === null && $argIndex === 0);
+        }
+
+        if ($calleeShortLower === 'view' && ! $insideArray) {
+            return $namedArg === 'view' || ($namedArg === null && $argIndex === 0);
+        }
+
+        return false;
+    }
+
+    /**
+     * Finds the enclosing `(` call argument position and optional named argument label for `$tokenIndex`,
+     * allowing one surrounding array literal (`[...]`) for `View::first(['a', 'b'])`.
+     *
+     * @param list<PhpToken> $tokens
+     *
+     * @return array{openParenIdx: int, argIndex: int, namedArg: ?string, insideArray: bool}|null
+     */
+    private static function findEnclosingCallArg(array $tokens, int $tokenIndex): ?array
+    {
+        $scanFrom = $tokenIndex - 1;
+        $namedArg = null;
+
+        $prevIdx = self::prevSignificantTokenIndex($tokens, $scanFrom);
+        if ($prevIdx !== null && $tokens[$prevIdx]->text === ':') {
+            $labelIdx = self::prevSignificantTokenIndex($tokens, $prevIdx - 1);
+            if ($labelIdx !== null && TokenStream::isIdentifierLike($tokens[$labelIdx])) {
+                $namedArg = strtolower($tokens[$labelIdx]->text);
+                $scanFrom = $labelIdx - 1;
+            }
+        }
+
+        $first = self::scanBackwardToUnmatchedOpener($tokens, $scanFrom);
+        if ($first === null) {
+            return null;
+        }
+
+        if ($first['openerText'] === '(') {
+            return [
+                'openParenIdx' => $first['openerIdx'],
+                'argIndex' => $first['commaCount'],
+                'namedArg' => $namedArg,
+                'insideArray' => false,
+            ];
+        }
+
+        if ($first['openerText'] !== '[' || $namedArg !== null) {
+            return null;
+        }
+
+        $arrayScanFrom = $first['openerIdx'] - 1;
+        $arrayNamedArg = null;
+        $beforeBracketIdx = self::prevSignificantTokenIndex($tokens, $arrayScanFrom);
+        if ($beforeBracketIdx !== null && $tokens[$beforeBracketIdx]->text === ':') {
+            $labelIdx = self::prevSignificantTokenIndex($tokens, $beforeBracketIdx - 1);
+            if ($labelIdx !== null && TokenStream::isIdentifierLike($tokens[$labelIdx])) {
+                $arrayNamedArg = strtolower($tokens[$labelIdx]->text);
+                $arrayScanFrom = $labelIdx - 1;
+            }
+        }
+
+        $outer = self::scanBackwardToUnmatchedOpener($tokens, $arrayScanFrom);
+        if ($outer === null || $outer['openerText'] !== '(') {
+            return null;
+        }
+
+        return [
+            'openParenIdx' => $outer['openerIdx'],
+            'argIndex' => $outer['commaCount'],
+            'namedArg' => $arrayNamedArg,
+            'insideArray' => true,
+        ];
+    }
+
+    /**
+     * @param list<PhpToken> $tokens
+     *
+     * @return array{openerIdx: int, openerText: '('|'[', commaCount: int}|null
+     */
+    private static function scanBackwardToUnmatchedOpener(array $tokens, int $fromIndex): ?array
+    {
+        $paren = 0;
+        $bracket = 0;
+        $brace = 0;
+        $commaCount = 0;
+
+        for ($i = $fromIndex; $i >= 0; $i--) {
+            $tok = $tokens[$i];
+            if (TokenStream::isTrivia($tok)) {
+                continue;
+            }
+
+            if ($tok->text === ')') {
+                $paren++;
+            } elseif ($tok->text === '(') {
+                if ($paren === 0 && $bracket === 0 && $brace === 0) {
+                    return ['openerIdx' => $i, 'openerText' => '(', 'commaCount' => $commaCount];
+                }
+                if ($paren > 0) {
+                    $paren--;
+                }
+            } elseif ($tok->text === ']') {
+                $bracket++;
+            } elseif ($tok->text === '[' || $tok->id === \T_ATTRIBUTE) {
+                if ($paren === 0 && $bracket === 0 && $brace === 0) {
+                    return $tok->text === '['
+                        ? ['openerIdx' => $i, 'openerText' => '[', 'commaCount' => $commaCount]
+                        : null;
+                }
+                if ($bracket > 0) {
+                    $bracket--;
+                }
+            } elseif (TokenStream::isCloseBrace($tok)) {
+                $brace++;
+            } elseif (TokenStream::isOpenBrace($tok)) {
+                if ($brace === 0) {
+                    return null;
+                }
+                $brace--;
+            } elseif ($tok->text === ';' || $tok->id === \T_OPEN_TAG) {
+                if ($paren === 0 && $bracket === 0 && $brace === 0) {
+                    return null;
+                }
+            } elseif ($tok->text === ',' && $paren === 0 && $bracket === 0 && $brace === 0) {
+                $commaCount++;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param list<PhpToken> $tokens
+     */
+    private static function isInsideAttributeGroup(array $tokens, int $index): bool
+    {
+        $bracketDepth = 0;
+
+        for ($i = $index - 1; $i >= 0; $i--) {
+            $tok = $tokens[$i];
+            if ($tok->text === ';') {
+                return false;
+            }
+            if ($tok->text === ']') {
+                $bracketDepth++;
+            } elseif ($tok->id === \T_ATTRIBUTE) {
+                if ($bracketDepth === 0) {
+                    return true;
+                }
+                $bracketDepth--;
+            } elseif ($tok->text === '[' && $bracketDepth > 0) {
+                $bracketDepth--;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param list<PhpToken> $tokens
+     */
+    private static function prevSignificantTokenIndex(array $tokens, int $fromIndex): ?int
+    {
+        for ($i = $fromIndex; $i >= 0; $i--) {
+            if (! TokenStream::isTrivia($tokens[$i])) {
+                return $i;
+            }
+        }
+
+        return null;
+    }
+
+    private static function resolveExplicitBladePath(
+        string $rawPath,
+        string $filePath,
+        ?string $projectRoot,
+    ): ?string {
+        $norm = str_replace('\\', '/', trim($rawPath));
+        if ($norm === '') {
+            return null;
+        }
+
+        if ($projectRoot !== null) {
+            $rel = ltrim($norm, '/');
+            foreach (self::loadBladeConfig($projectRoot)['paths'] as $dir) {
+                $candidate = $dir . '/' . $rel;
+                if (is_file($candidate)) {
+                    return PathUtil::canonicalize($candidate);
+                }
+            }
+        }
+
+        return self::resolveLocalOrProjectFile($norm, $filePath, $projectRoot);
+    }
+
+    private static function resolveBladeViewName(string $viewName, string $projectRoot): ?string
+    {
+        $trimmed = trim($viewName);
+        if ($trimmed === '' || str_contains($trimmed, ' ') || str_contains($trimmed, '://') || str_contains($trimmed, '..')) {
+            return null;
+        }
+
+        $paths = self::loadBladeConfig($projectRoot)['paths'];
+        $sepPos = strpos($trimmed, '::');
+
+        if ($sepPos !== false) {
+            $namespace = trim(substr($trimmed, 0, $sepPos));
+            $subView = trim(substr($trimmed, $sepPos + 2));
+            if ($namespace === '' || $subView === '') {
+                return null;
+            }
+
+            $rel = ltrim(str_replace(['\\', '.'], '/', $subView), '/');
+            if ($rel === '') {
+                return null;
+            }
+
+            $nsCandidates = [$namespace];
+            $lowerNs = strtolower($namespace);
+            if ($lowerNs !== $namespace) {
+                $nsCandidates[] = $lowerNs;
+            }
+
+            foreach ($paths as $dir) {
+                foreach ($nsCandidates as $nsDir) {
+                    foreach (self::BLADE_EXTENSIONS as $ext) {
+                        $candidate = $dir . '/vendor/' . $nsDir . '/' . $rel . $ext;
+                        if (is_file($candidate)) {
+                            return PathUtil::canonicalize($candidate);
+                        }
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        $rel = ltrim(str_replace(['\\', '.'], '/', $trimmed), '/');
+        if ($rel === '') {
+            return null;
+        }
+
+        foreach ($paths as $dir) {
+            foreach (self::BLADE_EXTENSIONS as $ext) {
+                $candidate = $dir . '/' . $rel . $ext;
+                if (is_file($candidate)) {
+                    return PathUtil::canonicalize($candidate);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return BladeConfig
+     */
+    private static function loadBladeConfig(string $projectRoot): array
+    {
+        $viewConfigFile = $projectRoot . '/config/view.php';
+        clearstatcache(true, $viewConfigFile);
+        $mtimeKey = is_file($viewConfigFile) ? (string) (@filemtime($viewConfigFile) ?: 0) : '-1';
+
+        if (isset(self::$bladeConfigCache[$projectRoot]) && self::$bladeConfigCache[$projectRoot]['mtimeKey'] === $mtimeKey) {
+            return self::$bladeConfigCache[$projectRoot];
+        }
+
+        /** @var list<string> $paths */
+        $paths = [];
+
+        if (is_file($viewConfigFile)) {
+            $raw = @file_get_contents($viewConfigFile);
+            if (\is_string($raw) && $raw !== '') {
+                self::parseLaravelViewConfigPhp($raw, \dirname($viewConfigFile), $projectRoot, $paths);
+            }
+        }
+
+        $defaultViews = $projectRoot . '/resources/views';
+        if (! \in_array($defaultViews, $paths, true)) {
+            $paths[] = $defaultViews;
+        }
+
+        return self::$bladeConfigCache[$projectRoot] = [
+            'mtimeKey' => $mtimeKey,
+            'paths' => $paths,
+        ];
+    }
+
+    /**
+     * Statically extracts `'paths' => [...]` entries from Laravel `config/view.php` without executing PHP.
+     *
+     * @param list<string> $paths
+     */
+    private static function parseLaravelViewConfigPhp(
+        string $source,
+        string $configDir,
+        string $projectRoot,
+        array &$paths,
+    ): void {
+        $stream = TokenStream::fromSource($source);
+
+        while (! $stream->eof()) {
+            $stream->skipTrivia();
+            $tok = $stream->current();
+            if ($tok === null) {
+                break;
+            }
+
+            if ($tok->id === \T_CONSTANT_ENCAPSED_STRING && self::decodeConstantString($tok->text) === 'paths') {
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($stream->currentId() !== \T_DOUBLE_ARROW) {
+                    continue;
+                }
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($stream->currentText() !== '[') {
+                    continue;
+                }
+                $stream->advance();
+
+                while (! $stream->eof()) {
+                    $stream->skipTrivia();
+                    if ($stream->currentText() === ']') {
+                        $stream->advance();
+
+                        break;
+                    }
+
+                    $resolved = self::parseLaravelPathExpr($stream, $configDir, $projectRoot);
+                    if ($resolved !== null && ! \in_array($resolved, $paths, true)) {
+                        $paths[] = $resolved;
+                    }
+
+                    $stream->skipTrivia();
+                    if ($stream->currentText() === ',') {
+                        $stream->advance();
+
+                        continue;
+                    }
+                    if ($stream->currentText() !== ']') {
+                        $stream->advance();
+                    }
+                }
+
+                return;
+            }
+
+            $stream->advance();
+        }
+    }
+
+    /**
+     * Parses Laravel helper calls (`resource_path(...)`, `base_path(...)`, `app_path(...)`)
+     * or static `__DIR__` / string path expressions inside `config/view.php`.
+     */
+    private static function parseLaravelPathExpr(TokenStream $stream, string $configDir, string $projectRoot): ?string
+    {
+        $tok = $stream->current();
+        if ($tok === null) {
+            return null;
+        }
+
+        if ($tok->id === \T_STRING || $tok->id === \T_NAME_FULLY_QUALIFIED) {
+            $helperBase = match (strtolower(ltrim($tok->text, '\\'))) {
+                'resource_path' => $projectRoot . '/resources',
+                'base_path' => $projectRoot,
+                'app_path' => $projectRoot . '/app',
+                default => null,
+            };
+
+            if ($helperBase !== null) {
+                $cp = $stream->checkpoint();
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($stream->currentText() === '(') {
+                    $stream->advance();
+                    $stream->skipTrivia();
+                    $sub = '';
+                    if ($stream->currentText() !== ')') {
+                        $argTok = $stream->current();
+                        if ($argTok === null || $argTok->id !== \T_CONSTANT_ENCAPSED_STRING) {
+                            $stream->rollback($cp);
+
+                            return null;
+                        }
+                        $decoded = self::decodeConstantString($argTok->text);
+                        if ($decoded === null) {
+                            $stream->rollback($cp);
+
+                            return null;
+                        }
+                        $sub = ltrim(str_replace('\\', '/', $decoded), '/');
+                        $stream->advance();
+                        $stream->skipTrivia();
+                    }
+                    if ($stream->currentText() === ')') {
+                        $stream->advance();
+
+                        return PathUtil::canonicalize($sub !== '' ? ($helperBase . '/' . $sub) : $helperBase);
+                    }
+                }
+                $stream->rollback($cp);
+            }
+        }
+
+        $raw = self::parsePhpPathExpr($stream, $configDir, $projectRoot);
+
+        return $raw !== null ? PathUtil::canonicalize(PathUtil::resolveProjectPath($raw, $projectRoot)) : null;
     }
 
     /**
