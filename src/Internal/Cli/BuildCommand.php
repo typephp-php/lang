@@ -11,15 +11,23 @@ use TypePHP\Lang\Internal\Build\BuildAuditor;
 use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\BuildProgressRenderer;
 use TypePHP\Lang\Internal\Build\Config;
+use TypePHP\Lang\Internal\Check\CheckOutputFormatter;
+use TypePHP\Lang\Internal\Check\CheckProgressRenderer;
+use TypePHP\Lang\Internal\Check\ShadowChecker;
 use TypePHP\Lang\Internal\Util\PathUtil;
 
 /**
- * `tphp build [--out=dir|--side-by-side] [--force] [--emit-autoload|--no-autoload] [--copy-php] [--init-bridge] [--bridge=path] [--no-composer-update] [--strict] [--no-progress]`
+ * `tphp build [--out=dir|--side-by-side] [--force] [--check|--no-check] [--emit-autoload|--no-autoload] [--copy-php] [--init-bridge] [--bridge=path] [--no-composer-update] [--strict] [--no-progress]`
  *
  * @internal
  */
 final class BuildCommand
 {
+    public function __construct(
+        private readonly ?ShadowChecker $checker = null,
+    ) {
+    }
+
     /**
      * @param list<string> $args
      * @param resource $outputStream
@@ -38,6 +46,7 @@ final class BuildCommand
         $bridgeOverride = null;
         $updateComposer = true;
         $strict = false;
+        $checkBeforeBuild = null;
         $runHooks = true;
         $incremental = true;
         $noProgress = false;
@@ -87,6 +96,16 @@ final class BuildCommand
             }
             if ($arg === '--strict') {
                 $strict = true;
+
+                continue;
+            }
+            if ($arg === '--check') {
+                $checkBeforeBuild = true;
+
+                continue;
+            }
+            if ($arg === '--no-check') {
+                $checkBeforeBuild = false;
 
                 continue;
             }
@@ -184,6 +203,48 @@ final class BuildCommand
             return 1;
         }
 
+        $effectiveCheck = $checkBeforeBuild ?? Config::shouldCheckBeforeBuild();
+        $checkSummary = null;
+
+        if ($effectiveCheck) {
+            $projectRoot = Config::getProjectRoot();
+            $checker = $this->checker ?? new ShadowChecker();
+            $checkProgress = (! $noProgress && TerminalProgress::isSupported($errorStream))
+                ? new CheckProgressRenderer($errorStream)
+                : null;
+
+            try {
+                $checkResult = $checker->check(
+                    projectRoot: $projectRoot,
+                    tool: 'auto',
+                    onProgress: $checkProgress !== null ? $checkProgress->handle(...) : null,
+                );
+            } finally {
+                $checkProgress?->clear();
+            }
+
+            if ($checkResult['exitCode'] !== 0) {
+                $rendered = CheckOutputFormatter::format(
+                    format: 'text',
+                    tool: $checkResult['tool'],
+                    diagnostics: $checkResult['diagnostics'],
+                    ok: $checkResult['ok'],
+                    error: $checkResult['error'],
+                    targets: $checkResult['targets'],
+                    durationMs: $checkResult['durationMs'],
+                );
+                fwrite($checkResult['ok'] ? $outputStream : $errorStream, $rendered);
+
+                if ($checkResult['ok']) {
+                    fwrite($errorStream, '  ' . $c('✗', 'red') . " Build aborted due to static analysis errors.\n\n");
+                }
+
+                return 1;
+            }
+
+            $checkSummary = ['tool' => $checkResult['tool'], 'durationMs' => $checkResult['durationMs']];
+        }
+
         $bridgeResult = null;
         $composerRegistration = null;
         $bridgeRegistered = true;
@@ -240,9 +301,25 @@ final class BuildCommand
             $progress?->clear();
         }
 
-        $durationLabel = DurationFormatter::format(DurationFormatter::elapsedMs($startedAt));
-        fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('AOT Build', 'bold') . '  ' . $c($durationLabel, 'dim') . "\n\n");
-        fwrite($outputStream, '  ' . $c('✓ Build complete', 'green') . '  ' . $c("({$durationLabel})", 'dim') . "\n");
+        $totalDurationLabel = DurationFormatter::format(DurationFormatter::elapsedMs($startedAt));
+        fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('AOT Build', 'bold') . '  ' . $c($totalDurationLabel, 'dim') . "\n\n");
+
+        if ($checkSummary !== null) {
+            $checkMeta = [];
+            if ($checkSummary['tool'] !== '') {
+                $checkMeta[] = $checkSummary['tool'];
+            }
+            $checkMeta[] = DurationFormatter::format($checkSummary['durationMs']);
+            fwrite(
+                $outputStream,
+                '  ' . $c('✓ Check passed', 'green') . '  ' . $c('(' . implode(' · ', $checkMeta) . ')', 'dim') . "\n",
+            );
+        }
+
+        $buildDurationLabel = $checkSummary !== null
+            ? DurationFormatter::format($result['duration_ms'])
+            : $totalDurationLabel;
+        fwrite($outputStream, '  ' . $c('✓ Build complete', 'green') . '  ' . $c("({$buildDurationLabel})", 'dim') . "\n");
         fwrite($outputStream, '    ' . $c('•', 'cyan') . ' Scanned:  ' . $c((string) $result['total'], 'bold') . " file(s)\n");
         fwrite($outputStream, '    ' . $c('•', 'cyan') . ' Compiled: ' . $c((string) $result['compiled'], 'bold') . " file(s)\n");
         fwrite($outputStream, '    ' . $c('•', 'cyan') . ' Skipped:  ' . $c((string) $result['skipped'], 'bold') . " file(s)\n");

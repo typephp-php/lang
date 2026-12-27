@@ -19,6 +19,7 @@ final class CleanCommand
 {
     public function __construct(
         private readonly ?string $projectRoot = null,
+        private readonly ?string $tempDir = null,
     ) {
     }
 
@@ -109,7 +110,7 @@ final class CleanCommand
                 ? $this->projectRoot
                 : Config::getProjectRoot();
 
-            $removedDirs = ShadowWorkspace::cleanShadowWorkspaces($root, $cleanAllShadows);
+            $removedDirs = ShadowWorkspace::cleanShadowWorkspaces($root, $cleanAllShadows, $this->tempDir);
 
             fwrite($outputStream, "\n  " . $c(' TPHP ', 'badge') . ' ' . $c('Clean Shadow', 'bold') . "\n\n");
             if ($removedDirs === []) {
