@@ -22,10 +22,11 @@ describe('Shadow Workspace Versioning & `tphp clean --shadow`', function () {
     test('tphp clean --shadow removes current project shadow workspaces safely without touching symlinked vendor files or other projects', function () {
         $projectA = cleanShadowCreateDir('tphp-clean-proj-a');
         $projectB = cleanShadowCreateDir('tphp-clean-proj-b');
+        $fakeTmp = cleanShadowCreateDir('tphp-clean-shadow-tmp');
 
-        $lspShadowA = ShadowWorkspace::defaultShadowRoot($projectA, 'tphp-lsp-');
-        $checkShadowA = ShadowWorkspace::defaultShadowRoot($projectA, 'tphp-check-');
-        $lspShadowB = ShadowWorkspace::defaultShadowRoot($projectB, 'tphp-lsp-');
+        $lspShadowA = ShadowWorkspace::defaultShadowRoot($projectA, 'tphp-lsp-', $fakeTmp);
+        $checkShadowA = ShadowWorkspace::defaultShadowRoot($projectA, 'tphp-check-', $fakeTmp);
+        $lspShadowB = ShadowWorkspace::defaultShadowRoot($projectB, 'tphp-lsp-', $fakeTmp);
 
         $out1 = fopen('php://memory', 'r+');
         $out2 = fopen('php://memory', 'r+');
@@ -116,7 +117,7 @@ describe('Shadow Workspace Versioning & `tphp clean --shadow`', function () {
                 }
             };
 
-            (new ShadowChecker([$fakeAdapter]))->check($projectA, 'fake', ['src']);
+            (new ShadowChecker([$fakeAdapter]))->check($projectA, 'fake', ['src'], [], $checkShadowA);
 
             expect(is_dir($lspShadowA))->toBeTrue()
                 ->and(is_dir($checkShadowA))->toBeTrue()
@@ -125,7 +126,7 @@ describe('Shadow Workspace Versioning & `tphp clean --shadow`', function () {
                 ->and(trim((string) file_get_contents($checkShadowA . '/' . ShadowWorkspace::VERSION_FILENAME)))->toBe(Transpiler::CACHE_VERSION)
             ;
 
-            $cmd = new CleanCommand($projectA);
+            $cmd = new CleanCommand($projectA, $fakeTmp);
             expect($cmd->execute(['clean', '--shadow'], $out1, $err))->toBe(0)
                 ->and(is_dir($lspShadowA))->toBeFalse()
                 ->and(is_dir($checkShadowA))->toBeFalse()
@@ -162,9 +163,7 @@ describe('Shadow Workspace Versioning & `tphp clean --shadow`', function () {
             fclose($out2);
             fclose($err);
             fclose($helpOut);
-            ShadowWorkspace::deleteDirectorySafe($lspShadowA);
-            ShadowWorkspace::deleteDirectorySafe($checkShadowA);
-            ShadowWorkspace::deleteDirectorySafe($lspShadowB);
+            ShadowWorkspace::deleteDirectorySafe($fakeTmp);
             ShadowWorkspace::deleteDirectorySafe($projectA);
             ShadowWorkspace::deleteDirectorySafe($projectB);
         }

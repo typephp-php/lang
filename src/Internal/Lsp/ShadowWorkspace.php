@@ -56,12 +56,12 @@ final class ShadowWorkspace
         $this->uriMapper = new UriMapper($normProject, $shadowRoot);
     }
 
-    public static function defaultShadowRoot(string $projectRoot, string $prefix = 'tphp-lsp-'): string
+    public static function defaultShadowRoot(string $projectRoot, string $prefix = 'tphp-lsp-', ?string $tempDir = null): string
     {
         $realProject = realpath($projectRoot);
         $normProject = UriMapper::normalizePath($realProject !== false ? $realProject : $projectRoot);
 
-        $rawTmp = sys_get_temp_dir();
+        $rawTmp = ($tempDir !== null && $tempDir !== '') ? $tempDir : sys_get_temp_dir();
         $realTmp = realpath($rawTmp);
         $normTmp = UriMapper::normalizePath($realTmp !== false ? $realTmp : $rawTmp);
 
@@ -431,12 +431,12 @@ final class ShadowWorkspace
      *
      * @return list<string> Removed directory paths
      */
-    public static function cleanShadowWorkspaces(string $projectRoot, bool $all = false): array
+    public static function cleanShadowWorkspaces(string $projectRoot, bool $all = false, ?string $tempDir = null): array
     {
         $realProject = realpath($projectRoot);
         $normProject = UriMapper::normalizePath($realProject !== false ? $realProject : $projectRoot);
 
-        $rawTmp = sys_get_temp_dir();
+        $rawTmp = ($tempDir !== null && $tempDir !== '') ? $tempDir : sys_get_temp_dir();
         $realTmp = realpath($rawTmp);
         $normTmp = UriMapper::normalizePath($realTmp !== false ? $realTmp : $rawTmp);
 
@@ -444,8 +444,8 @@ final class ShadowWorkspace
         $candidates = [];
 
         if (! $all) {
-            $candidates[] = self::defaultShadowRoot($normProject, 'tphp-lsp-');
-            $candidates[] = self::defaultShadowRoot($normProject, 'tphp-check-');
+            $candidates[] = self::defaultShadowRoot($normProject, 'tphp-lsp-', $normTmp);
+            $candidates[] = self::defaultShadowRoot($normProject, 'tphp-check-', $normTmp);
         } elseif (is_dir($normTmp)) {
             foreach (new FilesystemIterator($normTmp, FilesystemIterator::SKIP_DOTS) as $item) {
                 if (! ($item instanceof SplFileInfo)) {

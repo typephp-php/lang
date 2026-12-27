@@ -246,6 +246,7 @@ final class Lang
      *     copy_php: bool,
      *     files: list<string>,
      *     rewrite_requires: bool,
+     *     check_before_build: bool,
      *     hooks: array{after_build: list<callable(list<string>, ?string): void|AfterBuildHook|class-string<AfterBuildHook>>},
      *     fmt: array{
      *         indent_size: int,

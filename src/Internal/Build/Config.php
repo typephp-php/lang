@@ -26,6 +26,7 @@ use TypePHP\Lang\Internal\Formatter\FormatOptions;
  *     copy_php: bool,
  *     files: list<string>,
  *     rewrite_requires: bool,
+ *     check_before_build: bool,
  *     hooks: array{after_build: list<AfterBuildHookEntry>},
  *     fmt: FmtConfig,
  *     check: array{tool: string}
@@ -230,6 +231,11 @@ final class Config
         return self::get()['rewrite_requires'];
     }
 
+    public static function shouldCheckBeforeBuild(): bool
+    {
+        return self::get()['check_before_build'];
+    }
+
     /**
      * @return list<AfterBuildHookEntry>
      */
@@ -354,6 +360,7 @@ final class Config
             'copy_php' => false,
             'files' => [],
             'rewrite_requires' => true,
+            'check_before_build' => false,
             'hooks' => [
                 'after_build' => [],
             ],
@@ -411,6 +418,11 @@ final class Config
         $rewriteRequires = $base['rewrite_requires'];
         if (\array_key_exists('rewrite_requires', $overrides) && \is_bool($overrides['rewrite_requires'])) {
             $rewriteRequires = $overrides['rewrite_requires'];
+        }
+
+        $checkBeforeBuild = $base['check_before_build'];
+        if (\array_key_exists('check_before_build', $overrides) && \is_bool($overrides['check_before_build'])) {
+            $checkBeforeBuild = $overrides['check_before_build'];
         }
 
         $files = $base['files'];
@@ -475,6 +487,7 @@ final class Config
             'copy_php' => $copyPhp,
             'files' => $files,
             'rewrite_requires' => $rewriteRequires,
+            'check_before_build' => $checkBeforeBuild,
             'hooks' => [
                 'after_build' => $afterBuild,
             ],
