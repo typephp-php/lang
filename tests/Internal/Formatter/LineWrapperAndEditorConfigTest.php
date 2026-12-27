@@ -298,4 +298,70 @@ TPHP;
             ->not()->toBe($newLineOpts->cacheHash())
         ;
     });
+
+    test('does not split calls inside array literals, fluent method chains, or ending before max_line_length, and wraps closure use (...) per PER-CS 3.1', function () {
+        $request = <<<'TPHP'
+<?php
+
+namespace App\Http\Requests\Api\User;
+
+use App\Enums\UserRole;
+use App\Models\User;
+use App\Rules\PhoneNumber;
+use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
+
+class UpdateUserRequest extends FormRequest
+{
+    public function rules(): array<string, mixed>
+    {
+        User $actor = $this->user();
+        User $target = $this->route('user');
+
+        $chain = Rule::unique('users', 'username')->whereNull('deleted_at')->where('tenant_id', $actor->id)->ignore($target->id);
+        $commented = foo($actor, $target); // keep this short call untouched even though the trailing comment exceeds 120 chars
+
+        $cb = function (int $x) use (&$veryLongCaptureOne, $veryLongCaptureTwo, $veryLongCaptureThree, $veryLongCaptureFour): string
+        {
+            return (string) $x;
+        };
+
+        return [
+            'username' => ['sometimes', 'required', 'string', 'max:100', Rule::unique('users', 'username')->whereNull('deleted_at')->ignore($target->id)],
+            'email' => ['sometimes', 'nullable', 'email', 'max:255', Rule::unique('users', 'email')->whereNull('deleted_at')->ignore($target->id)],
+            'phone_number' => ['sometimes', 'required', 'string', 'max:30', new PhoneNumber()],
+            'legacy' => array('a', 'b', 'c', Rule::unique('users', 'legacy')->whereNull('deleted_at')->ignore($target->id)),
+            'handler' => function (non-empty-string $firstArg, list<UserRole> $secondArg, positive-int $thirdArg, bool $fourthArg = false): void {},
+        ];
+    }
+}
+TPHP;
+
+        $formatted = Formatter::format($request, 'app/Http/Requests/Api/User/UpdateUserRequest.tphp');
+
+        expect($formatted)->toContain("        \$chain = Rule::unique('users', 'username')->whereNull('deleted_at')->where('tenant_id', \$actor->id)->ignore(\$target->id);")
+            ->and($formatted)->toContain('        $commented = foo($actor, $target); // keep this short call untouched even though the trailing comment exceeds 120 chars')
+            ->and($formatted)->toContain("            'username' => ['sometimes', 'required', 'string', 'max:100', Rule::unique('users', 'username')->whereNull('deleted_at')->ignore(\$target->id)],")
+            ->and($formatted)->toContain("            'email' => ['sometimes', 'nullable', 'email', 'max:255', Rule::unique('users', 'email')->whereNull('deleted_at')->ignore(\$target->id)],")
+            ->and($formatted)->toContain("            'legacy' => array('a', 'b', 'c', Rule::unique('users', 'legacy')->whereNull('deleted_at')->ignore(\$target->id)),")
+            ->and($formatted)->toContain(<<<'TPHP'
+        $cb = function (int $x) use (
+            &$veryLongCaptureOne,
+            $veryLongCaptureTwo,
+            $veryLongCaptureThree,
+            $veryLongCaptureFour,
+        ): string {
+TPHP)
+            ->and($formatted)->toContain(<<<'TPHP'
+            'handler' => function (
+                non-empty-string $firstArg,
+                list<UserRole> $secondArg,
+                positive-int $thirdArg,
+                bool $fourthArg = false,
+            ): void {},
+TPHP)
+            ->and(Formatter::format($formatted, 'app/Http/Requests/Api/User/UpdateUserRequest.tphp'))->toBe($formatted)
+            ->and(StreamWrapper::getParser()->parse(Transpiler::transpile($formatted, 'app/Http/Requests/Api/User/UpdateUserRequest.tphp')))->not()->toBeNull()
+        ;
+    });
 });

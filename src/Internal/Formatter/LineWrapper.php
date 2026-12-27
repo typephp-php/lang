@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Internal\Formatter;
 
+use PhpToken;
 use TypePHP\Lang\Internal\Transpiler\PatchSet;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
@@ -54,7 +55,6 @@ final class LineWrapper
         \T_YIELD_FROM => true,
         \T_CLONE => true,
         \T_CASE => true,
-        \T_USE => true,
         \T_LOGICAL_AND => true,
         \T_LOGICAL_OR => true,
         \T_LOGICAL_XOR => true,
@@ -87,6 +87,13 @@ final class LineWrapper
         $lines = explode("\n", $source);
         /** @var array<int, true> $longLines 1-based line numbers exceeding $maxLineLength */
         $longLines = [];
+        /** @var list<int> $lineStartOffsets 0-based line index => byte offset */
+        $lineStartOffsets = [0];
+        $offsetCursor = 0;
+        while (($nlPos = strpos($source, "\n", $offsetCursor)) !== false) {
+            $lineStartOffsets[] = $nlPos + 1;
+            $offsetCursor = $nlPos + 1;
+        }
 
         foreach ($lines as $idx => $lineText) {
             if (self::utf8Length($lineText) > $maxLineLength && str_contains($lineText, '(')) {
@@ -110,7 +117,8 @@ final class LineWrapper
                 continue;
             }
 
-            $candidate = self::inspectParenCandidate($stream, $i);
+            $lineStart = $lineStartOffsets[$tok->line - 1] ?? 0;
+            $candidate = self::inspectParenCandidate($stream, $i, $maxLineLength, $lineStart);
             if ($candidate === null) {
                 continue;
             }
@@ -155,8 +163,12 @@ final class LineWrapper
     /**
      * @return SplittableList|null
      */
-    private static function inspectParenCandidate(TokenStream $stream, int $openIdx): ?array
-    {
+    private static function inspectParenCandidate(
+        TokenStream $stream,
+        int $openIdx,
+        int $maxLineLength,
+        int $lineStartOffset,
+    ): ?array {
         $openTok = $stream->tokenAt($openIdx);
         if ($openTok === null || $openTok->text !== '(') {
             return null;
@@ -221,6 +233,17 @@ final class LineWrapper
         $closeTok = $stream->tokenAt($closeIdx);
         if ($closeTok === null || $closeTok->line !== $openTok->line) {
             return null;
+        }
+
+        if ($classification === 'arg') {
+            $closeCol = self::utf8Length(substr($stream->source(), $lineStartOffset, max(0, ($closeTok->pos + 1) - $lineStartOffset)));
+            if (
+                $closeCol <= $maxLineLength
+                || self::isInsideArrayLiteral($stream, $openIdx)
+                || self::isPartOfFluentChain($stream, $openIdx, $closeIdx)
+            ) {
+                return null;
+            }
         }
 
         return [
@@ -296,6 +319,12 @@ final class LineWrapper
 
         if ($prev->id === \T_FN || $prev->id === \T_FUNCTION) {
             return 'param';
+        }
+
+        if ($prev->id === \T_USE) {
+            $beforeUse = TphpSyntax::previousSignificantToken($stream, $prevIdx);
+
+            return $beforeUse?->text === ')' ? 'param' : null;
         }
 
         if ($prev->text === '&') {
@@ -666,6 +695,120 @@ final class LineWrapper
         }
 
         return false;
+    }
+
+    /**
+     * Returns true when an argument list sits directly inside an array literal (`[...]` or `array(...)`)
+     * without an intervening block body `{ ... }`, leaving array-element layout intact.
+     */
+    private static function isInsideArrayLiteral(TokenStream $stream, int $openIdx): bool
+    {
+        $paren = 0;
+        $bracket = 0;
+        $brace = 0;
+
+        for ($i = $openIdx - 1; $i >= 0; $i--) {
+            $t = $stream->tokenAt($i);
+            if ($t === null) {
+                return false;
+            }
+            if (TokenStream::isTrivia($t)) {
+                continue;
+            }
+
+            if ($t->text === ')') {
+                $paren++;
+            } elseif ($t->text === '(') {
+                if ($paren === 0 && $bracket === 0 && $brace === 0) {
+                    $beforeOpen = TphpSyntax::previousSignificantToken($stream, $i);
+                    if ($beforeOpen !== null && $beforeOpen->id === \T_ARRAY) {
+                        return true;
+                    }
+                } elseif ($paren > 0) {
+                    $paren--;
+                }
+            } elseif ($t->text === ']') {
+                $bracket++;
+            } elseif ($t->text === '[' || $t->id === \T_ATTRIBUTE) {
+                if ($paren === 0 && $bracket === 0 && $brace === 0) {
+                    return $t->text === '[';
+                }
+                if ($bracket > 0) {
+                    $bracket--;
+                }
+            } elseif (TokenStream::isCloseBrace($t)) {
+                $brace++;
+            } elseif (TokenStream::isOpenBrace($t)) {
+                if ($brace === 0) {
+                    return false;
+                }
+                $brace--;
+            } elseif (($t->text === ';' || $t->id === \T_OPEN_TAG || $t->id === \T_CLOSE_TAG) && $paren === 0 && $bracket === 0 && $brace === 0) {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Returns true when a call/`new` argument list is part of a fluent method chain
+     * (either immediately followed by `->`/`?->` or invoked on a chained `)->` / `?->` receiver).
+     */
+    private static function isPartOfFluentChain(TokenStream $stream, int $openIdx, int $closeIdx): bool
+    {
+        $afterClose = self::nextSignificantToken($stream, $closeIdx);
+        if (
+            $afterClose !== null
+            && ($afterClose->id === \T_OBJECT_OPERATOR || $afterClose->id === \T_NULLSAFE_OBJECT_OPERATOR)
+        ) {
+            return true;
+        }
+
+        $prevIdx = TphpSyntax::previousSignificantIndex($stream, $openIdx);
+        if ($prevIdx === null) {
+            return false;
+        }
+
+        $prev = $stream->tokenAt($prevIdx);
+        if ($prev !== null && ($prev->text === '>' || $prev->id === \T_SR)) {
+            $openAngleIdx = self::findMatchingOpenAngleBackwards($stream, $prevIdx);
+            if ($openAngleIdx === null) {
+                return false;
+            }
+            $prevIdx = TphpSyntax::previousSignificantIndex($stream, $openAngleIdx);
+            if ($prevIdx === null) {
+                return false;
+            }
+        }
+
+        $beforeCalleeIdx = TphpSyntax::previousSignificantIndex($stream, $prevIdx);
+        $beforeCallee = $beforeCalleeIdx !== null ? $stream->tokenAt($beforeCalleeIdx) : null;
+        if (
+            $beforeCalleeIdx === null
+            || $beforeCallee === null
+            || ($beforeCallee->id !== \T_OBJECT_OPERATOR && $beforeCallee->id !== \T_NULLSAFE_OBJECT_OPERATOR)
+        ) {
+            return false;
+        }
+
+        $receiverEnd = TphpSyntax::previousSignificantToken($stream, $beforeCalleeIdx);
+
+        return $receiverEnd !== null && $receiverEnd->text === ')';
+    }
+
+    private static function nextSignificantToken(TokenStream $stream, int $afterIndex): ?PhpToken
+    {
+        $count = $stream->count();
+
+        for ($i = $afterIndex + 1; $i < $count; $i++) {
+            $t = $stream->tokenAt($i);
+            if ($t !== null && ! TokenStream::isTrivia($t)) {
+                return $t;
+            }
+        }
+
+        return null;
     }
 
     private static function utf8Length(string $line): int
