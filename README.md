@@ -18,7 +18,7 @@
 
 TypePHP Lang (`typephp/lang`) compiles `.tphp` files on the fly (JIT) into clean, standard **PHP 8.3+ + PHPDoc** with exact **1-to-1 line numbers**, powered by [`typephp/typephp`](https://github.com/typephp-php/typephp) at runtime and reusable directly with **PHPStan** and **Psalm** via `tphp check`.
 
-Choose **erased static-only generics** (`'enabled' => false` + `tphp check`), **runtime checks in dev/tests with zero prod overhead** (optional incremental `tphp build`), or **full live reification in production** from the exact same `.tphp` codebase.
+Choose **erased static-only generics** (`'enabled' => false` + `tphp check`), **runtime checks in dev/tests with zero prod overhead** (optional incremental `tphp build` / `tphp build --check`), or **full live reification in production** from the exact same `.tphp` codebase.
 
 **[Read the Documentation »](https://typephp.dev/lang/)** | **[Try It in the Playground »](https://typephp.dev/playground)** | **[TypePHP Core »](https://typephp.dev/)**
 
@@ -158,8 +158,8 @@ class Account extends \Illuminate\Database\Eloquent\Model
 Everything ships in one CLI (`vendor/bin/tphp`) plus zero-config IDE extensions:
 
 * **Static Analysis:** `vendor/bin/tphp check` runs real **PHPStan** or **Psalm** across `.tphp` and `.php` files (auto-detected, whole-workspace result cached, inheriting Larastan, Symfony, Doctrine, Valinor, taint analysis & native `.tphp` baselines).
-* **Formatting:** `vendor/bin/tphp fmt [--check]` formats `.tphp` files (PSR-12 + `.tphp` syntax, fail-safe).
-* **Optional AOT Builds:** `vendor/bin/tphp build --strict` compiles incrementally to `dist/` (or `--side-by-side`) so `typephp/lang` can be uninstalled in production.
+* **Formatting:** `vendor/bin/tphp fmt [--check]` formats `.tphp` files (PER-CS + `.tphp` syntax, fail-safe).
+* **Optional AOT Builds:** `vendor/bin/tphp build [--strict]` compiles incrementally to `dist/` (or `--side-by-side`) so `typephp/lang` can be uninstalled in production. Pass `--check` (or set `lang.check_before_build => true` in `typephp.php`) to run `tphp check` first as a compile guard and aborting before emitting files or running hooks on errors (bypass with `--no-check`).
 * **VS Code:** [`ReymartCalicdan.typephp-lang`](https://marketplace.visualstudio.com/items?itemName=ReymartCalicdan.typephp-lang) ([GitHub](https://github.com/typephp-php/typephp-vscode))
 * **PhpStorm / JetBrains:** [`TypePHP (.tphp)`](https://plugins.jetbrains.com/plugin/37465-typephp--tphp-) ([GitHub](https://github.com/typephp-php/typephp-phpstorm))
 
