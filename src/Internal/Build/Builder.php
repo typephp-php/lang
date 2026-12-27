@@ -15,10 +15,10 @@ use TypePHP\Internal\Util\PathMatcher;
 use TypePHP\Lang\Build\AfterBuildHook;
 use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
 use TypePHP\Lang\Internal\Cli\DurationFormatter;
-use TypePHP\Lang\Internal\Lsp\ComposerProjectIndex;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
+use TypePHP\Lang\Internal\Util\IncrementalDependencyTracker;
 use TypePHP\Lang\Internal\Util\PathUtil;
 
 /**
@@ -149,91 +149,15 @@ final class Builder
         try {
             HierarchySymbolScanner::reset();
 
-            /** @var array<string, string> $buildSymbolMap Lowercased FQCN => canonical `.tphp` source path */
-            $buildSymbolMap = [];
-            /** @var array<string, list<string>> $fileDirectParents Canonical `.tphp` path => direct parent FQCNs */
-            $fileDirectParents = [];
-            /**
-             * @var array<string, array{
-             *     mtime: int,
-             *     size: int,
-             *     sha1: string,
-             *     unchanged: bool,
-             *     declared: list<string>,
-             *     parents: list<string>,
-             *     raw: ?string
-             * }> $sourceStates
-             */
-            $sourceStates = [];
-
-            foreach ($sourceFiles as $sourceFile) {
-                $canonicalSrc = PathUtil::canonicalize($sourceFile);
-                clearstatcache(true, $sourceFile);
-                $rawMtime = @filemtime($sourceFile);
-                $rawSize = @filesize($sourceFile);
-                $srcMtime = $rawMtime !== false ? $rawMtime : 0;
-                $srcSize = $rawSize !== false ? $rawSize : 0;
-
-                $prevEntry = $prevManifest['files'][$canonicalSrc] ?? null;
-
-                if (
-                    $prevEntry !== null
-                    && $srcMtime === $prevEntry['mtime']
-                    && $srcSize === $prevEntry['size']
-                    && $srcMtime < $prevBuiltAt - 1
-                ) {
-                    $state = [
-                        'mtime' => $srcMtime,
-                        'size' => $srcSize,
-                        'sha1' => $prevEntry['sha1'],
-                        'unchanged' => true,
-                        'declared' => $prevEntry['declared'],
-                        'parents' => $prevEntry['parents'],
-                        'raw' => null,
-                    ];
-                } else {
-                    $rawSrc = @file_get_contents($sourceFile);
-                    $srcStr = \is_string($rawSrc) ? $rawSrc : '';
-                    $srcSha1 = sha1($srcStr);
-
-                    if ($prevEntry !== null && $srcSha1 === $prevEntry['sha1']) {
-                        if ($srcMtime !== $prevEntry['mtime']) {
-                            $manifestDirty = true;
-                        }
-                        $state = [
-                            'mtime' => $srcMtime,
-                            'size' => $srcSize,
-                            'sha1' => $srcSha1,
-                            'unchanged' => true,
-                            'declared' => $prevEntry['declared'],
-                            'parents' => $prevEntry['parents'],
-                            'raw' => $srcStr,
-                        ];
-                    } else {
-                        $relations = $srcStr !== ''
-                            ? HierarchySymbolScanner::extractFileRelations($srcStr)
-                            : ['declared' => [], 'parents' => []];
-                        $state = [
-                            'mtime' => $srcMtime,
-                            'size' => $srcSize,
-                            'sha1' => $srcSha1,
-                            'unchanged' => false,
-                            'declared' => $relations['declared'],
-                            'parents' => $relations['parents'],
-                            'raw' => $srcStr,
-                        ];
-                    }
-                }
-
-                $sourceStates[$canonicalSrc] = $state;
-
-                foreach ($state['declared'] as $fqcn) {
-                    $buildSymbolMap[strtolower($fqcn)] = $canonicalSrc;
-                }
-                if ($state['parents'] !== []) {
-                    $fileDirectParents[$canonicalSrc] = $state['parents'];
-                }
-            }
+            $scannedSources = IncrementalDependencyTracker::scanSources(
+                $sourceFiles,
+                $prevManifest !== null ? $prevManifest['files'] : [],
+                $prevBuiltAt,
+                $manifestDirty,
+            );
+            $sourceStates = $scannedSources['sourceStates'];
+            $buildSymbolMap = $scannedSources['symbolMap'];
+            $fileDirectParents = $scannedSources['fileDirectParents'];
 
             /** @var array<string, ExternalAncestorEntry> $externalAncestors */
             $externalAncestors = [];
@@ -255,7 +179,7 @@ final class Builder
                     $srcState = $sourceStates[$canonicalSrc];
                     $prevEntry = $prevManifest['files'][$canonicalSrc] ?? null;
 
-                    $ancestorsHash = self::resolveAncestorsHash(
+                    $ancestorsHash = IncrementalDependencyTracker::resolveAncestorsHash(
                         $canonicalSrc,
                         $projectRoot,
                         $fileDirectParents,
@@ -274,7 +198,7 @@ final class Builder
                         && $ancestorsHash === $prevEntry['ancestors_hash']
                         && ! ($rewriteOptionChanged && $prevEntry['has_require'])
                         && ! ($effectiveRewriteRequires && $prevEntry['has_require'] && ($compiledSetChanged || $copyPhpOptionChanged))
-                        && self::isOutputIntact($targetPhp, $prevEntry, $prevBuiltAt);
+                        && IncrementalDependencyTracker::isOutputIntact($targetPhp, $prevEntry, $prevBuiltAt);
 
                     if ($canSkip) {
                         $needsRecompileForRequires = false;
@@ -474,7 +398,7 @@ final class Builder
                     if (
                         $copySrcUnchanged
                         && $prevCopy !== null
-                        && self::isOutputIntact($targetPhp, $prevCopy, $prevBuiltAt)
+                        && IncrementalDependencyTracker::isOutputIntact($targetPhp, $prevCopy, $prevBuiltAt)
                     ) {
                         clearstatcache(true, $targetPhp);
                         $curOutMtime = @filemtime($targetPhp);
@@ -1023,176 +947,6 @@ final class Builder
         }
 
         return $norm;
-    }
-
-    /**
-     * Computes a deterministic content-hash digest across all transitive ancestor `.tphp` and
-     * external `.php` files referenced by `$canonicalSource` via `extends`, `implements`, or trait `use`.
-     *
-     * @param array<string, list<string>> $fileDirectParents
-     * @param array<string, string> $buildSymbolMap
-     * @param array<string, array{
-     *     mtime: int,
-     *     size: int,
-     *     sha1: string,
-     *     unchanged: bool,
-     *     declared: list<string>,
-     *     parents: list<string>,
-     *     raw: ?string
-     * }> $sourceStates
-     * @param array<string, ExternalAncestorEntry> $prevExternalAncestors
-     * @param array<string, ExternalAncestorEntry> $externalAncestors
-     */
-    private static function resolveAncestorsHash(
-        string $canonicalSource,
-        string $projectRoot,
-        array $fileDirectParents,
-        array &$buildSymbolMap,
-        array $sourceStates,
-        array $prevExternalAncestors,
-        int $prevBuiltAt,
-        array &$externalAncestors,
-        bool &$manifestDirty,
-    ): string {
-        $queue = $fileDirectParents[$canonicalSource] ?? [];
-        if ($queue === []) {
-            return '';
-        }
-
-        /** @var array<string, true> $visitedFiles */
-        $visitedFiles = [$canonicalSource => true];
-        /** @var array<string, true> $visitedFqcns */
-        $visitedFqcns = [];
-        /** @var array<string, string> $ancestorHashes */
-        $ancestorHashes = [];
-        $qIdx = 0;
-
-        while (isset($queue[$qIdx])) {
-            $parentFqcn = ltrim($queue[$qIdx++], '\\');
-            $lowerFqcn = strtolower($parentFqcn);
-            if ($lowerFqcn === '' || isset($visitedFqcns[$lowerFqcn])) {
-                continue;
-            }
-            $visitedFqcns[$lowerFqcn] = true;
-
-            $parentFile = $buildSymbolMap[$lowerFqcn]
-                ?? ComposerProjectIndex::locateClassFile($parentFqcn, $projectRoot)
-                ?? HierarchySymbolScanner::locateClassFile($parentFqcn);
-            if ($parentFile === null || ! is_file($parentFile)) {
-                $ancestorHashes['missing:' . $lowerFqcn] = '';
-
-                continue;
-            }
-
-            $canonicalParent = PathUtil::canonicalize($parentFile);
-            if (! isset($buildSymbolMap[$lowerFqcn])) {
-                $buildSymbolMap[$lowerFqcn] = $canonicalParent;
-                HierarchySymbolScanner::setSourceOverrides($buildSymbolMap);
-            }
-            if (isset($visitedFiles[$canonicalParent])) {
-                continue;
-            }
-            $visitedFiles[$canonicalParent] = true;
-
-            if (isset($sourceStates[$canonicalParent])) {
-                $ancestorHashes[$canonicalParent] = $sourceStates[$canonicalParent]['sha1'];
-                $grandParents = $fileDirectParents[$canonicalParent] ?? [];
-            } else {
-                if (! isset($externalAncestors[$canonicalParent])) {
-                    clearstatcache(true, $canonicalParent);
-                    $rawMtime = @filemtime($canonicalParent);
-                    $rawSize = @filesize($canonicalParent);
-                    $pMtime = $rawMtime !== false ? $rawMtime : 0;
-                    $pSize = $rawSize !== false ? $rawSize : 0;
-                    $prevExt = $prevExternalAncestors[$canonicalParent] ?? null;
-
-                    if (
-                        $prevExt !== null
-                        && $pMtime === $prevExt['mtime']
-                        && $pSize === $prevExt['size']
-                        && $pMtime < $prevBuiltAt - 1
-                    ) {
-                        $externalAncestors[$canonicalParent] = $prevExt;
-                    } else {
-                        $rawParent = @file_get_contents($canonicalParent);
-                        $parentStr = \is_string($rawParent) ? $rawParent : '';
-                        $pSha1 = sha1($parentStr);
-
-                        if ($prevExt !== null && $pSha1 === $prevExt['sha1']) {
-                            if ($pMtime !== $prevExt['mtime']) {
-                                $manifestDirty = true;
-                            }
-                            $externalAncestors[$canonicalParent] = [
-                                'mtime' => $pMtime,
-                                'size' => $pSize,
-                                'sha1' => $pSha1,
-                                'parents' => $prevExt['parents'],
-                            ];
-                        } else {
-                            $manifestDirty = true;
-                            $externalAncestors[$canonicalParent] = [
-                                'mtime' => $pMtime,
-                                'size' => $pSize,
-                                'sha1' => $pSha1,
-                                'parents' => $parentStr !== ''
-                                    ? HierarchySymbolScanner::extractFileRelations($parentStr)['parents']
-                                    : [],
-                            ];
-                        }
-                    }
-                }
-
-                $ancestorHashes[$canonicalParent] = $externalAncestors[$canonicalParent]['sha1'];
-                $grandParents = $externalAncestors[$canonicalParent]['parents'];
-            }
-
-            foreach ($grandParents as $gp) {
-                $queue[] = $gp;
-            }
-        }
-
-        if ($ancestorHashes === []) {
-            return '';
-        }
-
-        ksort($ancestorHashes);
-        $parts = [];
-        foreach ($ancestorHashes as $path => $hash) {
-            $parts[] = $path . '=' . $hash;
-        }
-
-        return sha1(implode("\n", $parts));
-    }
-
-    /**
-     * Verifies an emitted or copied `.php` output artifact still exists and matches its manifest fingerprint.
-     *
-     * @param SourceManifestEntry|CopiedManifestEntry $entry
-     */
-    private static function isOutputIntact(string $targetPhp, array $entry, int $prevBuiltAt): bool
-    {
-        clearstatcache(true, $targetPhp);
-        if (! is_file($targetPhp)) {
-            return false;
-        }
-
-        if (PathUtil::canonicalize($targetPhp) !== $entry['out_path']) {
-            return false;
-        }
-
-        $outSize = @filesize($targetPhp);
-        $outMtime = @filemtime($targetPhp);
-        if ($outSize === false || $outMtime === false || $outSize !== $entry['out_size']) {
-            return false;
-        }
-
-        if ($outMtime === $entry['out_mtime'] && $outMtime < $prevBuiltAt - 1) {
-            return true;
-        }
-
-        $curSha1 = @sha1_file($targetPhp);
-
-        return $curSha1 !== false && $curSha1 === $entry['out_sha1'];
     }
 
     /**

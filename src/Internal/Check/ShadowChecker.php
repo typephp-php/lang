@@ -10,11 +10,11 @@ use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
 use TypePHP\Lang\Exception\TranspileError;
-use TypePHP\Lang\Internal\Lsp\ComposerProjectIndex;
 use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Lsp\UriMapper;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
+use TypePHP\Lang\Internal\Util\IncrementalDependencyTracker;
 use TypePHP\Lang\Internal\Util\PathUtil;
 use TypePHP\Lang\Lang;
 use TypePHP\Lang\SourceMap;
@@ -692,7 +692,7 @@ final class ShadowChecker
                 continue;
             }
             $real = $fileInfo->getRealPath();
-            $norm = UriMapper::normalizePath($real !== false ? $real : $fileInfo->getPathname());
+            $norm = PathUtil::canonicalize($real !== false ? $real : $fileInfo->getPathname());
             $ext = strtolower($fileInfo->getExtension());
 
             if ($ext === 'tphp') {
@@ -750,89 +750,15 @@ final class ShadowChecker
         $expectedShadowFiles = [];
         /** @var array<string, true> $shadowedPhpTargets */
         $shadowedPhpTargets = [];
-        /** @var array<string, string> $symbolMap */
-        $symbolMap = [];
-        /** @var array<string, list<string>> $fileDirectParents */
-        $fileDirectParents = [];
-        /**
-         * @var array<string, array{
-         *     mtime: int,
-         *     size: int,
-         *     sha1: string,
-         *     unchanged: bool,
-         *     declared: list<string>,
-         *     parents: list<string>,
-         *     raw: ?string
-         * }> $sourceStates
-         */
-        $sourceStates = [];
-
-        foreach ($tphpFiles as $tphpFile) {
-            clearstatcache(true, $tphpFile);
-            $rawMtime = @filemtime($tphpFile);
-            $rawSize = @filesize($tphpFile);
-            $srcMtime = $rawMtime !== false ? $rawMtime : 0;
-            $srcSize = $rawSize !== false ? $rawSize : 0;
-            $prevEntry = $prevManifest['files'][$tphpFile] ?? null;
-
-            if (
-                $prevEntry !== null
-                && $srcMtime === $prevEntry['mtime']
-                && $srcSize === $prevEntry['size']
-                && $srcMtime < $prevSyncedAt - 1
-            ) {
-                $state = [
-                    'mtime' => $srcMtime,
-                    'size' => $srcSize,
-                    'sha1' => $prevEntry['sha1'],
-                    'unchanged' => true,
-                    'declared' => $prevEntry['declared'],
-                    'parents' => $prevEntry['parents'],
-                    'raw' => null,
-                ];
-            } else {
-                $rawSrc = @file_get_contents($tphpFile);
-                $srcStr = \is_string($rawSrc) ? $rawSrc : '';
-                $srcSha1 = sha1($srcStr);
-
-                if ($prevEntry !== null && $srcSha1 === $prevEntry['sha1']) {
-                    if ($srcMtime !== $prevEntry['mtime']) {
-                        $manifestDirty = true;
-                    }
-                    $state = [
-                        'mtime' => $srcMtime,
-                        'size' => $srcSize,
-                        'sha1' => $srcSha1,
-                        'unchanged' => true,
-                        'declared' => $prevEntry['declared'],
-                        'parents' => $prevEntry['parents'],
-                        'raw' => $srcStr,
-                    ];
-                } else {
-                    $relations = $srcStr !== ''
-                        ? HierarchySymbolScanner::extractFileRelations($srcStr)
-                        : ['declared' => [], 'parents' => []];
-                    $state = [
-                        'mtime' => $srcMtime,
-                        'size' => $srcSize,
-                        'sha1' => $srcSha1,
-                        'unchanged' => false,
-                        'declared' => $relations['declared'],
-                        'parents' => $relations['parents'],
-                        'raw' => $srcStr,
-                    ];
-                }
-            }
-
-            $sourceStates[$tphpFile] = $state;
-
-            foreach ($state['declared'] as $fqcn) {
-                $symbolMap[strtolower($fqcn)] = $tphpFile;
-            }
-            if ($state['parents'] !== []) {
-                $fileDirectParents[$tphpFile] = $state['parents'];
-            }
-        }
+        $scannedSources = IncrementalDependencyTracker::scanSources(
+            $tphpFiles,
+            $prevManifest !== null ? $prevManifest['files'] : [],
+            $prevSyncedAt,
+            $manifestDirty,
+        );
+        $sourceStates = $scannedSources['sourceStates'];
+        $symbolMap = $scannedSources['symbolMap'];
+        $fileDirectParents = $scannedSources['fileDirectParents'];
 
         HierarchySymbolScanner::reset();
         HierarchySymbolScanner::setSourceOverrides($symbolMap);
@@ -868,7 +794,7 @@ final class ShadowChecker
                 $srcState = $sourceStates[$tphpFile];
                 $prevEntry = $prevManifest['files'][$tphpFile] ?? null;
 
-                $ancestorsHash = self::resolveAncestorsHash(
+                $ancestorsHash = IncrementalDependencyTracker::resolveAncestorsHash(
                     $tphpFile,
                     $projectRoot,
                     $fileDirectParents,
@@ -884,7 +810,7 @@ final class ShadowChecker
                     && $prevEntry !== null
                     && $srcState['unchanged']
                     && $ancestorsHash === $prevEntry['ancestors_hash']
-                    && self::isOutputIntact($shadowPhp, $prevEntry, $prevSyncedAt);
+                    && IncrementalDependencyTracker::isOutputIntact($shadowPhp, $prevEntry, $prevSyncedAt, rejectSymlink: true);
 
                 if ($canSkip) {
                     if ($isCheckedTarget && $prevEntry['transpile_errors'] !== []) {
@@ -948,7 +874,7 @@ final class ShadowChecker
                     'mtime' => $srcState['mtime'],
                     'size' => $srcState['size'],
                     'sha1' => $srcState['sha1'],
-                    'out_path' => UriMapper::normalizePath($written),
+                    'out_path' => PathUtil::canonicalize($written),
                     'out_mtime' => $outMtimeInt,
                     'out_size' => \strlen($result->code),
                     'out_sha1' => sha1($result->code),
@@ -1110,173 +1036,6 @@ final class ShadowChecker
             'manifestData' => $manifestData,
             'workspaceHashBase' => $workspaceHashBase,
         ];
-    }
-
-    /**
-     * @param array<string, list<string>> $fileDirectParents
-     * @param array<string, string> $symbolMap
-     * @param array<string, array{
-     *     mtime: int,
-     *     size: int,
-     *     sha1: string,
-     *     unchanged: bool,
-     *     declared: list<string>,
-     *     parents: list<string>,
-     *     raw: ?string
-     * }> $sourceStates
-     * @param array<string, ShadowExternalAncestorEntry> $prevExternalAncestors
-     * @param array<string, ShadowExternalAncestorEntry> $externalAncestors
-     */
-    private static function resolveAncestorsHash(
-        string $canonicalSource,
-        string $projectRoot,
-        array $fileDirectParents,
-        array &$symbolMap,
-        array $sourceStates,
-        array $prevExternalAncestors,
-        int $prevSyncedAt,
-        array &$externalAncestors,
-        bool &$manifestDirty,
-    ): string {
-        $queue = $fileDirectParents[$canonicalSource] ?? [];
-        if ($queue === []) {
-            return '';
-        }
-
-        /** @var array<string, true> $visitedFiles */
-        $visitedFiles = [$canonicalSource => true];
-        /** @var array<string, true> $visitedFqcns */
-        $visitedFqcns = [];
-        /** @var array<string, string> $ancestorHashes */
-        $ancestorHashes = [];
-        $qIdx = 0;
-
-        while (isset($queue[$qIdx])) {
-            $parentFqcn = ltrim($queue[$qIdx++], '\\');
-            $lowerFqcn = strtolower($parentFqcn);
-            if ($lowerFqcn === '' || isset($visitedFqcns[$lowerFqcn])) {
-                continue;
-            }
-            $visitedFqcns[$lowerFqcn] = true;
-
-            $parentFile = $symbolMap[$lowerFqcn]
-                ?? ComposerProjectIndex::locateClassFile($parentFqcn, $projectRoot)
-                ?? HierarchySymbolScanner::locateClassFile($parentFqcn);
-
-            if ($parentFile === null || ! is_file($parentFile)) {
-                $ancestorHashes['missing:' . $lowerFqcn] = '';
-
-                continue;
-            }
-
-            $realParent = realpath($parentFile);
-            $normParent = UriMapper::normalizePath($realParent !== false ? $realParent : $parentFile);
-            if (! isset($symbolMap[$lowerFqcn])) {
-                $symbolMap[$lowerFqcn] = $normParent;
-                HierarchySymbolScanner::setSourceOverrides($symbolMap);
-            }
-            if (isset($visitedFiles[$normParent])) {
-                continue;
-            }
-            $visitedFiles[$normParent] = true;
-
-            if (isset($sourceStates[$normParent])) {
-                $ancestorHashes[$normParent] = $sourceStates[$normParent]['sha1'];
-                $grandParents = $fileDirectParents[$normParent] ?? [];
-            } else {
-                if (! isset($externalAncestors[$normParent])) {
-                    clearstatcache(true, $normParent);
-                    $rawMtime = @filemtime($normParent);
-                    $rawSize = @filesize($normParent);
-                    $pMtime = $rawMtime !== false ? $rawMtime : 0;
-                    $pSize = $rawSize !== false ? $rawSize : 0;
-                    $prevExt = $prevExternalAncestors[$normParent] ?? null;
-
-                    if (
-                        $prevExt !== null
-                        && $pMtime === $prevExt['mtime']
-                        && $pSize === $prevExt['size']
-                        && $pMtime < $prevSyncedAt - 1
-                    ) {
-                        $externalAncestors[$normParent] = $prevExt;
-                    } else {
-                        $rawParent = @file_get_contents($normParent);
-                        $parentStr = \is_string($rawParent) ? $rawParent : '';
-                        $pSha1 = sha1($parentStr);
-
-                        if ($prevExt !== null && $pSha1 === $prevExt['sha1']) {
-                            if ($pMtime !== $prevExt['mtime']) {
-                                $manifestDirty = true;
-                            }
-                            $externalAncestors[$normParent] = [
-                                'mtime' => $pMtime,
-                                'size' => $pSize,
-                                'sha1' => $pSha1,
-                                'parents' => $prevExt['parents'],
-                            ];
-                        } else {
-                            $manifestDirty = true;
-                            $externalAncestors[$normParent] = [
-                                'mtime' => $pMtime,
-                                'size' => $pSize,
-                                'sha1' => $pSha1,
-                                'parents' => $parentStr !== ''
-                                    ? HierarchySymbolScanner::extractFileRelations($parentStr)['parents']
-                                    : [],
-                            ];
-                        }
-                    }
-                }
-
-                $ancestorHashes[$normParent] = $externalAncestors[$normParent]['sha1'];
-                $grandParents = $externalAncestors[$normParent]['parents'];
-            }
-
-            foreach ($grandParents as $gp) {
-                $queue[] = $gp;
-            }
-        }
-
-        if ($ancestorHashes === []) {
-            return '';
-        }
-
-        ksort($ancestorHashes);
-        $parts = [];
-        foreach ($ancestorHashes as $path => $hash) {
-            $parts[] = $path . '=' . $hash;
-        }
-
-        return sha1(implode("\n", $parts));
-    }
-
-    /**
-     * @param ShadowSourceEntry $entry
-     */
-    private static function isOutputIntact(string $shadowPhp, array $entry, int $prevSyncedAt): bool
-    {
-        clearstatcache(true, $shadowPhp);
-        if (! is_file($shadowPhp) || is_link($shadowPhp)) {
-            return false;
-        }
-
-        if (! UriMapper::pathsEqual($shadowPhp, $entry['out_path'])) {
-            return false;
-        }
-
-        $outSize = @filesize($shadowPhp);
-        $outMtime = @filemtime($shadowPhp);
-        if ($outSize === false || $outMtime === false || $outSize !== $entry['out_size']) {
-            return false;
-        }
-
-        if ($outMtime === $entry['out_mtime'] && $outMtime < $prevSyncedAt - 1) {
-            return true;
-        }
-
-        $curSha1 = @sha1_file($shadowPhp);
-
-        return $curSha1 !== false && $curSha1 === $entry['out_sha1'];
     }
 
     /**

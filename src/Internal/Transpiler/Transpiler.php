@@ -962,14 +962,7 @@ final class Transpiler
                 $stream->advance();
                 $stream->skipTrivia();
 
-                if (
-                    $stream->currentText() === '('
-                    && strtolower((string) $stream->peekSignificant(1)?->text) === 'set'
-                    && $stream->peekSignificant(2)?->text === ')'
-                ) {
-                    $stream->skipBalanced('(', ')');
-                    $stream->skipTrivia();
-                }
+                TphpSyntax::skipAsymmetricVisibilityParens($stream);
 
                 continue;
             }
@@ -2541,14 +2534,7 @@ final class Transpiler
                     $isPromoted = true;
                     $stream->advance();
                     $stream->skipTrivia();
-                    if (
-                        $stream->currentText() === '('
-                        && strtolower((string) $stream->peekSignificant(1)?->text) === 'set'
-                        && $stream->peekSignificant(2)?->text === ')'
-                    ) {
-                        $stream->skipBalanced('(', ')');
-                        $stream->skipTrivia();
-                    }
+                    TphpSyntax::skipAsymmetricVisibilityParens($stream);
 
                     continue;
                 }
@@ -3457,22 +3443,7 @@ final class Transpiler
     {
         $stream = $this->stream;
         $firstTok = $stream->current();
-        if ($firstTok === null || $firstTok->id === \T_VARIABLE) {
-            return false;
-        }
-
-        if (
-            isset(TphpSyntax::DISALLOWED_LOCAL_TYPE_STARTERS[$firstTok->id])
-            && ! (isset(TphpSyntax::HYPHENATED_KEYWORD_TYPE_STARTERS[$firstTok->id]) && TphpSyntax::startsHyphenatedType($stream))
-        ) {
-            return false;
-        }
-
-        if (
-            $firstTok->id === \T_STRING
-            && $stream->rawPeek(1)?->text === '('
-            && strtolower($firstTok->text) !== 'closure'
-        ) {
+        if ($firstTok === null || ! TphpSyntax::canStartTypedLocal($stream)) {
             return false;
         }
 
@@ -6649,7 +6620,7 @@ final class Transpiler
         $lineIndent = '';
         if ($this->lspMode) {
             $targetOffset = $existingDoc !== null ? $existingDoc->pos : $declStartOffset;
-            $lineIndent = $this->extractLineIndent($targetOffset);
+            $lineIndent = TphpSyntax::extractLineIndent($this->source, $targetOffset);
         }
 
         DocblockMerger::addDocblockPatch(
@@ -6661,24 +6632,5 @@ final class Transpiler
             lineIndent: $lineIndent,
             nl: $this->nl,
         );
-    }
-
-    private function extractLineIndent(int $offset): string
-    {
-        if ($offset <= 0) {
-            return '';
-        }
-
-        $lineStart = $offset;
-        while ($lineStart > 0 && $this->source[$lineStart - 1] !== "\n") {
-            $lineStart--;
-        }
-
-        $indentEnd = $lineStart;
-        while ($indentEnd < $offset && ($this->source[$indentEnd] === ' ' || $this->source[$indentEnd] === "\t")) {
-            $indentEnd++;
-        }
-
-        return $indentEnd > $lineStart ? substr($this->source, $lineStart, $indentEnd - $lineStart) : '';
     }
 }

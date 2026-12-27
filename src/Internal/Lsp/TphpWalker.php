@@ -818,10 +818,7 @@ abstract class TphpWalker
                 }
                 $stream->advance();
                 $stream->skipTrivia();
-                if ($stream->currentText() === '(') {
-                    $stream->skipBalanced('(', ')');
-                    $stream->skipTrivia();
-                }
+                TphpSyntax::skipAsymmetricVisibilityParens($stream);
 
                 continue;
             }
@@ -1586,10 +1583,7 @@ abstract class TphpWalker
                     $isPromoted = true;
                     $stream->advance();
                     $stream->skipTrivia();
-                    if ($stream->currentText() === '(') {
-                        $stream->skipBalanced('(', ')');
-                        $stream->skipTrivia();
-                    }
+                    TphpSyntax::skipAsymmetricVisibilityParens($stream);
 
                     continue;
                 }
@@ -1965,22 +1959,7 @@ abstract class TphpWalker
     {
         $stream = $this->stream;
         $firstTok = $stream->current();
-        if ($firstTok === null || $firstTok->id === \T_VARIABLE) {
-            return false;
-        }
-
-        if (
-            isset(TphpSyntax::DISALLOWED_LOCAL_TYPE_STARTERS[$firstTok->id])
-            && ! (isset(TphpSyntax::HYPHENATED_KEYWORD_TYPE_STARTERS[$firstTok->id]) && TphpSyntax::startsHyphenatedType($stream))
-        ) {
-            return false;
-        }
-
-        if (
-            $firstTok->id === \T_STRING
-            && $stream->rawPeek(1)?->text === '('
-            && strtolower($firstTok->text) !== 'closure'
-        ) {
+        if ($firstTok === null || ! TphpSyntax::canStartTypedLocal($stream)) {
             return false;
         }
 

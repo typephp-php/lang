@@ -3151,7 +3151,7 @@ final class CompletionEnricher
                 }
             }
 
-            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
+            if (TphpSyntax::isClassLikeDeclaration($stream, $tok)) {
                 $doc = TphpSyntax::findDeclarationDocblock($stream, $stream->index());
                 $stream->advance();
                 $stream->skipTrivia();
@@ -3168,15 +3168,7 @@ final class CompletionEnricher
                     }
                 }
 
-                while (! $stream->eof()) {
-                    $c = $stream->current();
-                    if ($c === null || TokenStream::isOpenBrace($c)) {
-                        break;
-                    }
-                    $stream->advance();
-                }
-
-                if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
+                if (TphpSyntax::advanceToClassBodyOpenBrace($stream)) {
                     $stream->advance();
                     $depth = 1;
                     $atStmtStart = true;
@@ -4006,7 +3998,7 @@ final class CompletionEnricher
 
                 continue;
             }
-            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
+            if (TphpSyntax::isClassLikeDeclaration($stream, $tok)) {
                 $doc = TphpSyntax::findDeclarationDocblock($stream, $stream->index());
                 $stream->advance();
                 $stream->skipTrivia();
@@ -4104,7 +4096,7 @@ final class CompletionEnricher
                     continue;
                 }
             }
-            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
+            if (TphpSyntax::isClassLikeDeclaration($stream, $tok)) {
                 $stream->advance();
                 $stream->skipTrivia();
                 $nameTok = $stream->current();
@@ -4114,23 +4106,17 @@ final class CompletionEnricher
                 $fqcn = strtolower($namespace !== '' ? $namespace . '\\' . $nameTok->text : $nameTok->text);
                 $stream->advance();
 
-                while (! $stream->eof()) {
-                    $c = $stream->current();
-                    if ($c === null || TokenStream::isOpenBrace($c)) {
-                        break;
-                    }
-                    $stream->advance();
-                }
+                $hasBody = TphpSyntax::advanceToClassBodyOpenBrace($stream);
 
                 if ($fqcn !== $targetLower) {
-                    if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
+                    if ($hasBody) {
                         $stream->skipBalanced('{', '}');
                     }
 
                     continue;
                 }
 
-                if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
+                if ($hasBody) {
                     $stream->advance();
                     $depth = 1;
                     while (! $stream->eof() && $depth > 0) {
@@ -4217,11 +4203,9 @@ final class CompletionEnricher
                     continue;
                 }
             }
-            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id])) {
-                while (! $stream->eof() && ! TokenStream::isOpenBrace($stream->current() ?? $tok)) {
-                    $stream->advance();
-                }
-                if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
+            if (TphpSyntax::isClassLikeDeclaration($stream, $tok)) {
+                $stream->advance();
+                if (TphpSyntax::advanceToClassBodyOpenBrace($stream)) {
                     $stream->skipBalanced('{', '}');
                 }
 

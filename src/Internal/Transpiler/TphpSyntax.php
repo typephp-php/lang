@@ -21,6 +21,14 @@ final class TphpSyntax
         \T_ENUM => true,
     ];
 
+    public const DISALLOWED_CLASSLIKE_PREV_TOKENS = [
+        \T_DOUBLE_COLON => true,
+        \T_OBJECT_OPERATOR => true,
+        \T_NULLSAFE_OBJECT_OPERATOR => true,
+        \T_FUNCTION => true,
+        \T_CONST => true,
+    ];
+
     public const MODIFIER_TOKENS = [
         \T_PUBLIC => true,
         \T_PROTECTED => true,
@@ -141,6 +149,161 @@ final class TphpSyntax
         return (\defined('T_PUBLIC_SET') && $tok->id === \constant('T_PUBLIC_SET'))
             || (\defined('T_PROTECTED_SET') && $tok->id === \constant('T_PROTECTED_SET'))
             || (\defined('T_PRIVATE_SET') && $tok->id === \constant('T_PRIVATE_SET'));
+    }
+
+    public static function isClassLikeDeclaration(TokenStream $stream, ?PhpToken $tok = null): bool
+    {
+        $tok ??= $stream->current();
+        if ($tok === null || ! isset(self::CLASSLIKE_TOKENS[$tok->id]) || self::startsHyphenatedType($stream)) {
+            return false;
+        }
+
+        $prev = self::previousSignificantToken($stream, $stream->index());
+        if ($prev !== null && isset(self::DISALLOWED_CLASSLIKE_PREV_TOKENS[$prev->id])) {
+            return false;
+        }
+
+        $next = $stream->peekSignificant(1);
+
+        return $next !== null && $next->text !== ':';
+    }
+
+    /**
+     * Skips a PHP 8.4 asymmetric visibility `(set)` group (when tokenized separately
+     * from `public`/`protected`/`private`) plus trailing trivia.
+     */
+    public static function skipAsymmetricVisibilityParens(TokenStream $stream): bool
+    {
+        if (
+            $stream->currentText() === '('
+            && strtolower((string) $stream->peekSignificant(1)?->text) === 'set'
+            && $stream->peekSignificant(2)?->text === ')'
+        ) {
+            $stream->skipBalanced('(', ')');
+            $stream->skipTrivia();
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Fast pre-filter checking whether the current token can plausibly begin a `.tphp`
+     * typed local variable declaration.
+     */
+    public static function canStartTypedLocal(TokenStream $stream): bool
+    {
+        $firstTok = $stream->current();
+        if ($firstTok === null || $firstTok->id === \T_VARIABLE) {
+            return false;
+        }
+
+        if (
+            isset(self::DISALLOWED_LOCAL_TYPE_STARTERS[$firstTok->id])
+            && ! (isset(self::HYPHENATED_KEYWORD_TYPE_STARTERS[$firstTok->id]) && self::startsHyphenatedType($stream))
+        ) {
+            return false;
+        }
+
+        if (
+            $firstTok->id === \T_STRING
+            && $stream->rawPeek(1)?->text === '('
+            && strtolower($firstTok->text) !== 'closure'
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Advances from after a class/interface/trait/enum keyword (and optional name) to its
+     * body opening `{`, skipping `(...)` constructor args and `<...>` generic type lists.
+     */
+    public static function advanceToClassBodyOpenBrace(TokenStream $stream): bool
+    {
+        while (! $stream->eof()) {
+            $stream->skipTrivia();
+            $tok = $stream->current();
+            if ($tok === null) {
+                return false;
+            }
+            if (TokenStream::isOpenBrace($tok)) {
+                return true;
+            }
+            if ($tok->text === ';') {
+                return false;
+            }
+            if ($tok->text === '(') {
+                if (! $stream->skipBalanced('(', ')')) {
+                    return false;
+                }
+
+                continue;
+            }
+            if ($tok->text === '<') {
+                self::skipAngles($stream);
+
+                continue;
+            }
+            $stream->advance();
+        }
+
+        return false;
+    }
+
+    /**
+     * Extracts the leading horizontal whitespace of the line containing `$offset`.
+     */
+    public static function extractLineIndent(string $source, int $offset): string
+    {
+        if ($offset <= 0) {
+            return '';
+        }
+
+        $lineStart = $offset;
+        while ($lineStart > 0 && $source[$lineStart - 1] !== "\n") {
+            $lineStart--;
+        }
+
+        $indentEnd = $lineStart;
+        while ($indentEnd < $offset && ($source[$indentEnd] === ' ' || $source[$indentEnd] === "\t")) {
+            $indentEnd++;
+        }
+
+        return $indentEnd > $lineStart ? substr($source, $lineStart, $indentEnd - $lineStart) : '';
+    }
+
+    /**
+     * Consumes a single-line trailing comment (`// ...` or single-line `/* ... *\/`) on the same
+     * line after `$memberEnd`, returning its trimmed end byte offset (or `$memberEnd` if none).
+     */
+    public static function consumeSameLineTrailingCommentEnd(TokenStream $stream, int $memberEnd): int
+    {
+        $cp = $stream->checkpoint();
+        $tok = $stream->current();
+
+        if ($tok !== null && $tok->id === \T_WHITESPACE) {
+            if (str_contains($tok->text, "\n") || str_contains($tok->text, "\r")) {
+                return $memberEnd;
+            }
+            $stream->advance();
+            $tok = $stream->current();
+        }
+
+        if ($tok !== null && $tok->id === \T_COMMENT) {
+            $trimmed = rtrim($tok->text, "\r\n");
+            if (! str_contains($trimmed, "\n") && ! str_contains($trimmed, "\r")) {
+                $stream->advance();
+
+                return $tok->pos + \strlen($trimmed);
+            }
+        }
+
+        $stream->rollback($cp);
+
+        return $memberEnd;
     }
 
     public static function isGenericOpenToken(?PhpToken $tok): bool

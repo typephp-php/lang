@@ -31,14 +31,6 @@ final class ClosureCaptureScanner
         '$_ENV' => true,
     ];
 
-    private const DISALLOWED_CLASSLIKE_PREV_TOKENS = [
-        \T_DOUBLE_COLON => true,
-        \T_OBJECT_OPERATOR => true,
-        \T_NULLSAFE_OBJECT_OPERATOR => true,
-        \T_FUNCTION => true,
-        \T_CONST => true,
-    ];
-
     /**
      * Resolves the exclusive upper token index for outer-variable scanning before a multi-line
      * `fn (...) { ... }` closure at `$fnIdx`. Steps backward past optional `static` and `#[...]`
@@ -194,7 +186,7 @@ final class ClosureCaptureScanner
                 continue;
             }
 
-            if (self::isClassLikeDeclaration($stream, $tok)) {
+            if (TphpSyntax::isClassLikeDeclaration($stream, $tok)) {
                 $isClass = $tok->id === \T_CLASS;
                 $stream->advance();
                 $stream->skipTrivia();
@@ -499,7 +491,7 @@ final class ClosureCaptureScanner
                 continue;
             }
 
-            if (self::isClassLikeDeclaration($stream, $tok)) {
+            if (TphpSyntax::isClassLikeDeclaration($stream, $tok)) {
                 self::scanClassLike($stream, $locals, $captures);
                 $atStmtStart = false;
 
@@ -705,22 +697,7 @@ final class ClosureCaptureScanner
         array &$captures,
     ): bool {
         $firstTok = $stream->current();
-        if ($firstTok === null || $firstTok->id === \T_VARIABLE) {
-            return false;
-        }
-
-        if (
-            isset(TphpSyntax::DISALLOWED_LOCAL_TYPE_STARTERS[$firstTok->id])
-            && ! (isset(TphpSyntax::HYPHENATED_KEYWORD_TYPE_STARTERS[$firstTok->id]) && TphpSyntax::startsHyphenatedType($stream))
-        ) {
-            return false;
-        }
-
-        if (
-            $firstTok->id === \T_STRING
-            && $stream->rawPeek(1)?->text === '('
-            && strtolower($firstTok->text) !== 'closure'
-        ) {
+        if ($firstTok === null || ! TphpSyntax::canStartTypedLocal($stream)) {
             return false;
         }
 
@@ -1301,7 +1278,7 @@ final class ClosureCaptureScanner
                 continue;
             }
 
-            if (self::isClassLikeDeclaration($stream, $tok)) {
+            if (TphpSyntax::isClassLikeDeclaration($stream, $tok)) {
                 self::scanClassLike($stream, $locals, $captures);
 
                 continue;
@@ -1391,7 +1368,7 @@ final class ClosureCaptureScanner
                 continue;
             }
 
-            if (self::isClassLikeDeclaration($stream, $tok)) {
+            if (TphpSyntax::isClassLikeDeclaration($stream, $tok)) {
                 self::scanClassLike($stream, $locals, $captures);
 
                 continue;
@@ -1450,7 +1427,7 @@ final class ClosureCaptureScanner
 
                 continue;
             }
-            if (! $afterAs && self::isClassLikeDeclaration($stream, $t)) {
+            if (! $afterAs && TphpSyntax::isClassLikeDeclaration($stream, $t)) {
                 self::scanClassLike($stream, $locals, $captures);
 
                 continue;
@@ -1786,40 +1763,9 @@ final class ClosureCaptureScanner
             self::scanExprUntil($stream, [')'], $locals, $captures);
         }
 
-        while (! $stream->eof()) {
-            $stream->skipTrivia();
-            $c = $stream->current();
-            if ($c === null || TokenStream::isOpenBrace($c) || $c->text === ';') {
-                break;
-            }
-            if ($c->text === '<') {
-                TphpSyntax::skipAngles($stream);
-
-                continue;
-            }
-            $stream->advance();
-        }
-
-        $bodyTok = $stream->current();
-        if ($bodyTok !== null && TokenStream::isOpenBrace($bodyTok)) {
+        if (TphpSyntax::advanceToClassBodyOpenBrace($stream)) {
             $stream->skipBalanced('{', '}');
         }
-    }
-
-    private static function isClassLikeDeclaration(TokenStream $stream, PhpToken $tok): bool
-    {
-        if (! isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) || TphpSyntax::startsHyphenatedType($stream)) {
-            return false;
-        }
-
-        $prev = TphpSyntax::previousSignificantToken($stream, $stream->index());
-        if ($prev !== null && isset(self::DISALLOWED_CLASSLIKE_PREV_TOKENS[$prev->id])) {
-            return false;
-        }
-
-        $next = $stream->peekSignificant(1);
-
-        return $next !== null && $next->text !== ':';
     }
 
     /**

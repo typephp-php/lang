@@ -7,6 +7,7 @@ namespace TypePHP\Lang\Internal\Formatter;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\PatchSet;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
+use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
 
 /**
  * Pure `\PhpToken` pre-pass sorting namespace-level `use` import blocks in PER-CS 3 order
@@ -221,7 +222,7 @@ final class ImportSorter
                 $semiEnd = $tok->pos + 1;
                 $stream->advance();
 
-                $endOffset = self::consumeSameLineTrailingCommentEnd($stream, $semiEnd);
+                $endOffset = TphpSyntax::consumeSameLineTrailingCommentEnd($stream, $semiEnd);
                 $rawText = substr($source, $startOffset, $endOffset - $startOffset);
 
                 if (
@@ -287,36 +288,6 @@ final class ImportSorter
         }
 
         return null;
-    }
-
-    /**
-     * Includes a trailing same-line `//` or single-line `/* ... *\/` comment attached to a `use` statement.
-     */
-    private static function consumeSameLineTrailingCommentEnd(TokenStream $stream, int $semiEnd): int
-    {
-        $cp = $stream->checkpoint();
-        $tok = $stream->current();
-
-        if ($tok !== null && $tok->id === \T_WHITESPACE) {
-            if (str_contains($tok->text, "\n") || str_contains($tok->text, "\r")) {
-                return $semiEnd;
-            }
-            $stream->advance();
-            $tok = $stream->current();
-        }
-
-        if ($tok !== null && $tok->id === \T_COMMENT) {
-            $trimmed = rtrim($tok->text, "\r\n");
-            if (! str_contains($trimmed, "\n") && ! str_contains($trimmed, "\r")) {
-                $stream->advance();
-
-                return $tok->pos + \strlen($trimmed);
-            }
-        }
-
-        $stream->rollback($cp);
-
-        return $semiEnd;
     }
 
     /**
@@ -394,7 +365,7 @@ final class ImportSorter
             return self::compareKeys($a['sortKey'], $b['sortKey'], $mode);
         });
 
-        $indent = self::extractLineIndent($source, $startOffset);
+        $indent = TphpSyntax::extractLineIndent($source, $startOffset);
         $out = '';
         $prevRank = null;
 
@@ -425,24 +396,5 @@ final class ImportSorter
         }
 
         return strcasecmp($a, $b) ?: strcmp($a, $b);
-    }
-
-    private static function extractLineIndent(string $source, int $offset): string
-    {
-        if ($offset <= 0) {
-            return '';
-        }
-
-        $lineStart = $offset;
-        while ($lineStart > 0 && $source[$lineStart - 1] !== "\n") {
-            $lineStart--;
-        }
-
-        $indentEnd = $lineStart;
-        while ($indentEnd < $offset && ($source[$indentEnd] === ' ' || $source[$indentEnd] === "\t")) {
-            $indentEnd++;
-        }
-
-        return $indentEnd > $lineStart ? substr($source, $lineStart, $indentEnd - $lineStart) : '';
     }
 }

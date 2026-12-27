@@ -19,14 +19,6 @@ use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
  */
 final class ClassMapScanner
 {
-    private const DISALLOWED_PREV_TOKENS = [
-        \T_DOUBLE_COLON => true,
-        \T_OBJECT_OPERATOR => true,
-        \T_NULLSAFE_OBJECT_OPERATOR => true,
-        \T_FUNCTION => true,
-        \T_CONST => true,
-    ];
-
     /**
      * @var array<string, array{mtime: int, classes: list<string>}>
      */
@@ -214,7 +206,7 @@ final class ClassMapScanner
 
             if ($tok->id === \T_NAMESPACE) {
                 $prevSig = self::findPreviousSignificant($tokens, $i);
-                if ($prevSig !== null && isset(self::DISALLOWED_PREV_TOKENS[$prevSig->id])) {
+                if ($prevSig !== null && isset(TphpSyntax::DISALLOWED_CLASSLIKE_PREV_TOKENS[$prevSig->id])) {
                     continue;
                 }
 
@@ -247,7 +239,7 @@ final class ClassMapScanner
             }
 
             $prevSig = self::findPreviousSignificant($tokens, $i);
-            if ($prevSig !== null && isset(self::DISALLOWED_PREV_TOKENS[$prevSig->id])) {
+            if ($prevSig !== null && isset(TphpSyntax::DISALLOWED_CLASSLIKE_PREV_TOKENS[$prevSig->id])) {
                 continue;
             }
 
