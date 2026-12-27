@@ -80,6 +80,8 @@ final class ProxyServer
 
     private bool $pullDiagnosticsActive = false;
 
+    private bool $clientDefinitionLinkSupport = false;
+
     private int $activeProbeCount = 0;
 
     /**
@@ -398,7 +400,14 @@ final class ProxyServer
             || $pending['method'] === 'textDocument/implementation'
             || $pending['method'] === 'textDocument/references'
         ) {
-            $msg['result'] = $this->transformLocationsResult($msg['result'] ?? null);
+            $transformed = $this->transformLocationsResult($msg['result'] ?? null);
+            if ($pending['method'] === 'textDocument/definition' && self::isEmptyLocationResult($transformed)) {
+                $fallback = $this->resolveCustomDefinition($pending);
+                if ($fallback !== null) {
+                    $transformed = $fallback;
+                }
+            }
+            $msg['result'] = $transformed;
             ($this->sendToClient)($msg);
 
             return;
@@ -613,6 +622,7 @@ final class ProxyServer
         GenericArityChecker::reset();
         ComposerProjectIndex::reset();
         CompletionEnricher::reset();
+        DefinitionEnricher::reset();
         HoverEnricher::reset();
 
         if ($vendorMetadataChanged && ! $hasLockChange) {
@@ -656,6 +666,10 @@ final class ProxyServer
     private function handleInitialize(array $msg, int|string|null $id): void
     {
         $params = self::asArray($msg['params'] ?? null) ?? [];
+        $clientCaps = self::asArray($params['capabilities'] ?? null);
+        $textDocCaps = $clientCaps !== null ? self::asArray($clientCaps['textDocument'] ?? null) : null;
+        $defCaps = $textDocCaps !== null ? self::asArray($textDocCaps['definition'] ?? null) : null;
+        $this->clientDefinitionLinkSupport = ($defCaps['linkSupport'] ?? false) === true;
 
         $rootUri = self::asString($params['rootUri'] ?? null);
         $wslPrefix = $rootUri !== null ? UriMapper::extractWslUriPrefix($rootUri) : '';
@@ -1091,9 +1105,9 @@ final class ProxyServer
                 'probeLine' => null,
                 'probeVersion' => null,
                 'docVersion' => null,
-                'realLine' => 0,
-                'realPrefixStartCol' => 0,
-                'realCursorCol' => 0,
+                'realLine' => $line,
+                'realPrefixStartCol' => $char,
+                'realCursorCol' => $char,
             ];
         }
 
@@ -1954,6 +1968,68 @@ final class ProxyServer
         return $resArr;
     }
 
+    /**
+     * Resolves `.tphp`-specific Go to Definition fallbacks (Twig template string literals
+     * and relative/project file paths in `@see` PHPDoc tags) when upstream returns empty.
+     *
+     * @param PendingRequest $pending
+     *
+     * @return array<int|string, mixed>|null
+     */
+    private function resolveCustomDefinition(array $pending): ?array
+    {
+        $realUri = $pending['realUri'];
+        $source = $pending['source'];
+        if ($realUri === null || $source === null || ! isset($this->documents[$realUri])) {
+            return null;
+        }
+
+        $doc = $this->documents[$realUri];
+        $match = DefinitionEnricher::resolve(
+            $source,
+            $pending['realLine'],
+            $pending['realCursorCol'],
+            $doc['realPath'],
+            $this->projectRoot(),
+        );
+
+        if ($match === null) {
+            return null;
+        }
+
+        $wslPrefix = $this->workspace !== null ? $this->workspace->uriMapper()->clientUriPrefix() : '';
+        $targetUri = UriMapper::pathToUri($match['targetPath'], $wslPrefix);
+        $targetRange = [
+            'start' => ['line' => $match['targetLine'], 'character' => 0],
+            'end' => ['line' => $match['targetLine'], 'character' => 0],
+        ];
+
+        if ($this->clientDefinitionLinkSupport) {
+            $originStart = Utf16::offsetToPosition($source, $match['originStartOffset']);
+            $originEnd = Utf16::offsetToPosition($source, $match['originEndOffset']);
+
+            return [[
+                'originSelectionRange' => [
+                    'start' => ['line' => $originStart['line'], 'character' => $originStart['column']],
+                    'end' => ['line' => $originEnd['line'], 'character' => $originEnd['column']],
+                ],
+                'targetUri' => $targetUri,
+                'targetRange' => $targetRange,
+                'targetSelectionRange' => $targetRange,
+            ]];
+        }
+
+        return [
+            'uri' => $targetUri,
+            'range' => $targetRange,
+        ];
+    }
+
+    private static function isEmptyLocationResult(mixed $result): bool
+    {
+        return $result === null || (\is_array($result) && $result === []);
+    }
+
     private function transformLocationsResult(mixed $result): mixed
     {
         if (! \is_array($result)) {
@@ -2381,6 +2457,7 @@ final class ProxyServer
                     GenericArityChecker::reset();
                     ComposerProjectIndex::reset();
                     CompletionEnricher::reset();
+                    DefinitionEnricher::reset();
                     HoverEnricher::reset();
                 }
 

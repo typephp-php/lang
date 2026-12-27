@@ -12,6 +12,7 @@ use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Formatter\FormatOptions;
 use TypePHP\Lang\Internal\Lsp\CompletionEnricher;
 use TypePHP\Lang\Internal\Lsp\ComposerProjectIndex;
+use TypePHP\Lang\Internal\Lsp\DefinitionEnricher;
 use TypePHP\Lang\Internal\Lsp\GenericArityChecker;
 use TypePHP\Lang\Internal\Lsp\HoverEnricher;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
@@ -291,5 +292,6 @@ final class Lang
         HoverEnricher::reset();
         ComposerProjectIndex::reset();
         CompletionEnricher::reset();
+        DefinitionEnricher::reset();
     }
 }
