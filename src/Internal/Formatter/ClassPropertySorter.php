@@ -33,14 +33,6 @@ use TypePHP\Lang\Internal\Transpiler\TypeParser;
  */
 final class ClassPropertySorter
 {
-    private const DISALLOWED_CLASSLIKE_PREV_TOKENS = [
-        \T_DOUBLE_COLON => true,
-        \T_OBJECT_OPERATOR => true,
-        \T_NULLSAFE_OBJECT_OPERATOR => true,
-        \T_FUNCTION => true,
-        \T_CONST => true,
-    ];
-
     /**
      * @param list<PropertySortBucket> $order
      */
@@ -76,23 +68,12 @@ final class ClassPropertySorter
                 continue;
             }
 
-            if (
-                isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id])
-                && ! TphpSyntax::startsHyphenatedType($stream)
-            ) {
-                $prev = TphpSyntax::previousSignificantToken($stream, $stream->index());
-                $next = $stream->peekSignificant(1);
-                if (
-                    ($prev === null || ! isset(self::DISALLOWED_CLASSLIKE_PREV_TOKENS[$prev->id]))
-                    && $next !== null
-                    && $next->text !== ':'
-                ) {
-                    $stream->advance();
-                    if (self::advanceToClassBodyOpenBrace($stream)) {
-                        self::processClassBody($stream, $source, $nl, $order, $patches);
+            if (TphpSyntax::isClassLikeDeclaration($stream, $tok)) {
+                $stream->advance();
+                if (TphpSyntax::advanceToClassBodyOpenBrace($stream)) {
+                    self::processClassBody($stream, $source, $nl, $order, $patches);
 
-                        continue;
-                    }
+                    continue;
                 }
             }
 
@@ -100,38 +81,6 @@ final class ClassPropertySorter
         }
 
         return $patches->apply($source);
-    }
-
-    private static function advanceToClassBodyOpenBrace(TokenStream $stream): bool
-    {
-        while (! $stream->eof()) {
-            $stream->skipTrivia();
-            $tok = $stream->current();
-            if ($tok === null) {
-                return false;
-            }
-            if (TokenStream::isOpenBrace($tok)) {
-                return true;
-            }
-            if ($tok->text === ';') {
-                return false;
-            }
-            if ($tok->text === '(') {
-                if (! $stream->skipBalanced('(', ')')) {
-                    return false;
-                }
-
-                continue;
-            }
-            if ($tok->text === '<') {
-                TphpSyntax::skipAngles($stream);
-
-                continue;
-            }
-            $stream->advance();
-        }
-
-        return false;
     }
 
     /**
@@ -224,14 +173,7 @@ final class ClassPropertySorter
 
                 $stream->advance();
                 $stream->skipTrivia();
-                if (
-                    $stream->currentText() === '('
-                    && strtolower((string) $stream->peekSignificant(1)?->text) === 'set'
-                    && $stream->peekSignificant(2)?->text === ')'
-                ) {
-                    $stream->skipBalanced('(', ')');
-                    $stream->skipTrivia();
-                }
+                TphpSyntax::skipAsymmetricVisibilityParens($stream);
             }
 
             $afterMods = $stream->current();
@@ -514,7 +456,7 @@ final class ClassPropertySorter
             return null;
         }
 
-        $endOffset = self::consumeSameLineTrailingCommentEnd($stream, $bodyEnd);
+        $endOffset = TphpSyntax::consumeSameLineTrailingCommentEnd($stream, $bodyEnd);
         $rawText = substr($source, $memberStartOffset, $endOffset - $memberStartOffset);
 
         if (stripos($rawText, 'class') !== false && str_contains($rawText, '$')) {
@@ -672,33 +614,6 @@ final class ClassPropertySorter
         return null;
     }
 
-    private static function consumeSameLineTrailingCommentEnd(TokenStream $stream, int $memberEnd): int
-    {
-        $cp = $stream->checkpoint();
-        $tok = $stream->current();
-
-        if ($tok !== null && $tok->id === \T_WHITESPACE) {
-            if (str_contains($tok->text, "\n") || str_contains($tok->text, "\r")) {
-                return $memberEnd;
-            }
-            $stream->advance();
-            $tok = $stream->current();
-        }
-
-        if ($tok !== null && $tok->id === \T_COMMENT) {
-            $trimmed = rtrim($tok->text, "\r\n");
-            if (! str_contains($trimmed, "\n") && ! str_contains($trimmed, "\r")) {
-                $stream->advance();
-
-                return $tok->pos + \strlen($trimmed);
-            }
-        }
-
-        $stream->rollback($cp);
-
-        return $memberEnd;
-    }
-
     /**
      * @param list<PropertySortBucket> $order
      */
@@ -748,7 +663,7 @@ final class ClassPropertySorter
             static fn (array $a, array $b): int => ($a['rank'] <=> $b['rank']) ?: ($a['index'] <=> $b['index']),
         );
 
-        $indent = self::extractLineIndent($source, $startOffset);
+        $indent = TphpSyntax::extractLineIndent($source, $startOffset);
         $out = '';
 
         foreach ($sorted as $idx => $entry) {
@@ -762,24 +677,5 @@ final class ClassPropertySorter
         if ($out !== $originalSlice) {
             $patches->add($startOffset, $endOffset, $out);
         }
-    }
-
-    private static function extractLineIndent(string $source, int $offset): string
-    {
-        if ($offset <= 0) {
-            return '';
-        }
-
-        $lineStart = $offset;
-        while ($lineStart > 0 && $source[$lineStart - 1] !== "\n") {
-            $lineStart--;
-        }
-
-        $indentEnd = $lineStart;
-        while ($indentEnd < $offset && ($source[$indentEnd] === ' ' || $source[$indentEnd] === "\t")) {
-            $indentEnd++;
-        }
-
-        return $indentEnd > $lineStart ? substr($source, $lineStart, $indentEnd - $lineStart) : '';
     }
 }

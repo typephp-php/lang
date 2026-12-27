@@ -429,7 +429,7 @@ final class Formatter
                 && $topKind !== 'import_brace'
                 && $topKind !== 'attr'
                 && ! $inTypeSlot
-                && $this->isTypedLocalAt($items, $i, $count)
+                && $this->isTypedLocalAt($items, $i)
             ) {
                 $inTypedLocal = true;
                 $inTypeSlot = true;
@@ -1670,29 +1670,17 @@ final class Formatter
     /**
      * @param list<FmtToken> $items
      */
-    private function isTypedLocalAt(array $items, int $idx, int $count): bool
+    private function isTypedLocalAt(array $items, int $idx): bool
     {
         $first = $items[$idx]['tok'];
         if ($first->id === \T_VARIABLE) {
             return false;
         }
 
-        $isHyphenated = ($idx + 2 < $count)
-            && $items[$idx + 1]['text'] === '-'
-            && TokenStream::isIdentifierLike($items[$idx + 2]['tok']);
-
-        if (
-            isset(TphpSyntax::DISALLOWED_LOCAL_TYPE_STARTERS[$first->id])
-            && ! (isset(TphpSyntax::HYPHENATED_KEYWORD_TYPE_STARTERS[$first->id]) && $isHyphenated)
-        ) {
-            return false;
-        }
-
-        if ($first->id === \T_STRING && ($idx + 1 < $count) && $items[$idx + 1]['text'] === '(' && strtolower($first->text) !== 'closure') {
-            return false;
-        }
-
         $this->lookaheadStream->seek($items[$idx]['rawIdx']);
+        if (! TphpSyntax::canStartTypedLocal($this->lookaheadStream)) {
+            return false;
+        }
 
         try {
             $parsed = TypeParser::parse($this->lookaheadStream, [], [], false, false, true);

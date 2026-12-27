@@ -439,11 +439,7 @@ final class HierarchySymbolScanner
                 continue;
             }
 
-            if (
-                isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id])
-                && ! TphpSyntax::startsHyphenatedType($stream)
-                && TphpSyntax::previousSignificantToken($stream, $stream->index())?->id !== \T_DOUBLE_COLON
-            ) {
+            if (TphpSyntax::isClassLikeDeclaration($stream, $tok)) {
                 $isClassKeyword = $tok->id === \T_CLASS;
                 $stream->advance();
                 $stream->skipTrivia();
@@ -724,26 +720,7 @@ final class HierarchySymbolScanner
                 continue;
             }
 
-            if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
-                $prevIdx = $stream->index() - 1;
-                $isClassConst = false;
-                while ($prevIdx >= 0) {
-                    $pt = $stream->tokenAt($prevIdx);
-                    if ($pt === null || TokenStream::isTrivia($pt)) {
-                        $prevIdx--;
-
-                        continue;
-                    }
-                    $isClassConst = $pt->id === \T_DOUBLE_COLON;
-
-                    break;
-                }
-                if ($isClassConst) {
-                    $stream->advance();
-
-                    continue;
-                }
-
+            if (TphpSyntax::isClassLikeDeclaration($stream, $tok)) {
                 $stream->advance();
                 $stream->skipTrivia();
                 $nameTok = $stream->current();
@@ -926,10 +903,7 @@ final class HierarchySymbolScanner
                     }
                     $stream->advance();
                     $stream->skipTrivia();
-                    if ($stream->currentText() === '(') {
-                        $stream->skipBalanced('(', ')');
-                        $stream->skipTrivia();
-                    }
+                    TphpSyntax::skipAsymmetricVisibilityParens($stream);
                 }
 
                 $afterMods = $stream->current();
@@ -1185,10 +1159,7 @@ final class HierarchySymbolScanner
                 if ($curr !== null && TphpSyntax::isModifierToken($curr) && $stream->rawPeek(1)?->text !== '-') {
                     $stream->advance();
                     $stream->skipTrivia();
-                    if ($stream->currentText() === '(') {
-                        $stream->skipBalanced('(', ')');
-                        $stream->skipTrivia();
-                    }
+                    TphpSyntax::skipAsymmetricVisibilityParens($stream);
 
                     continue;
                 }

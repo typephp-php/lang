@@ -1990,13 +1990,7 @@ final class HoverEnricher
                 break;
             }
 
-            if (isset(self::CLASSLIKE_KIND_MAP[$curr->id]) && $stream->rawPeek(1)?->text !== '-') {
-                if (TphpSyntax::previousSignificantToken($stream, $modIdx)?->id === \T_DOUBLE_COLON) {
-                    $stream->advance();
-
-                    continue;
-                }
-
+            if (isset(self::CLASSLIKE_KIND_MAP[$curr->id]) && TphpSyntax::isClassLikeDeclaration($stream, $curr)) {
                 $kind = self::CLASSLIKE_KIND_MAP[$curr->id];
                 $doc = $stream->findPrecedingDocblock($modIdx);
                 $stream->advance();
@@ -2011,14 +2005,7 @@ final class HoverEnricher
                 $stream->advance();
 
                 if (strtolower($fqcn) !== $targetLower) {
-                    while (! $stream->eof()) {
-                        $c = $stream->current();
-                        if ($c === null || TokenStream::isOpenBrace($c)) {
-                            break;
-                        }
-                        $stream->advance();
-                    }
-                    if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
+                    if (TphpSyntax::advanceToClassBodyOpenBrace($stream)) {
                         $stream->skipBalanced('{', '}');
                     }
 
@@ -2845,15 +2832,9 @@ final class HoverEnricher
                 }
             }
 
-            if (isset(self::CLASSLIKE_KIND_MAP[$tok->id])) {
-                while (! $stream->eof()) {
-                    $c = $stream->current();
-                    if ($c === null || TokenStream::isOpenBrace($c)) {
-                        break;
-                    }
-                    $stream->advance();
-                }
-                if ($stream->current() !== null && TokenStream::isOpenBrace($stream->current())) {
+            if (isset(self::CLASSLIKE_KIND_MAP[$tok->id]) && TphpSyntax::isClassLikeDeclaration($stream, $tok)) {
+                $stream->advance();
+                if (TphpSyntax::advanceToClassBodyOpenBrace($stream)) {
                     $stream->skipBalanced('{', '}');
                 }
 

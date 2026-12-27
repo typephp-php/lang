@@ -224,4 +224,130 @@ DOC;
             ['tag' => '@return', 'body' => 'U'],
         ])->and(TphpSyntax::extractNormalizedDocTags('/** Just prose. */'))->toBe([]);
     });
+
+    test('isClassLikeDeclaration, skipAsymmetricVisibilityParens, canStartTypedLocal, advanceToClassBodyOpenBrace, extractLineIndent, and consumeSameLineTrailingCommentEnd work consistently', function () {
+        $declCases = [
+            ['class Foo {}', 'class', true],
+            ['new class($a) {}', 'class', true],
+            ['enum Status: string {}', 'enum', true],
+            ['Foo::class;', 'class', false],
+            ['$obj->class();', 'class', false],
+            ['$obj?->class();', 'class', false],
+            ['function class(): void {}', 'class', false],
+            ['const class = 1;', 'class', false],
+            ['class-string $s = Foo::class;', 'class', false],
+            ['make(class: $v);', 'class', false],
+        ];
+
+        foreach ($declCases as [$code, $needle, $expected]) {
+            $s = TokenStream::fromSource('<?php ' . $code);
+            while (! $s->eof() && $s->currentText() !== $needle) {
+                $s->advance();
+            }
+            expect(TphpSyntax::isClassLikeDeclaration($s))->toBe($expected, "Case: {$code}");
+        }
+
+        $asym = TokenStream::fromSource('<?php public private ( set ) int $x;');
+        while (! $asym->eof() && $asym->currentText() !== '(') {
+            $asym->advance();
+        }
+        expect(TphpSyntax::skipAsymmetricVisibilityParens($asym))->toBeTrue()
+            ->and($asym->currentText())->toBe('int')
+        ;
+
+        $notAsym = TokenStream::fromSource('<?php (int) $x;');
+        $notAsym->advance();
+        $notAsym->skipTrivia();
+        expect(TphpSyntax::skipAsymmetricVisibilityParens($notAsym))->toBeFalse();
+
+        $typedLocalCheck = static function (string $code): bool {
+            $s = TokenStream::fromSource('<?php ' . $code);
+            $s->advance();
+            $s->skipTrivia();
+
+            return TphpSyntax::canStartTypedLocal($s);
+        };
+
+        expect($typedLocalCheck('positive-int $x = 1;'))->toBeTrue()
+            ->and($typedLocalCheck('class-string $c = Foo::class;'))->toBeTrue()
+            ->and($typedLocalCheck('Closure(int): void $fn = fn () => null;'))->toBeTrue()
+            ->and($typedLocalCheck('$x = 1;'))->toBeFalse()
+            ->and($typedLocalCheck('return 1;'))->toBeFalse()
+            ->and($typedLocalCheck('foo($x);'))->toBeFalse()
+        ;
+
+        $header = TokenStream::fromSource('<?php new class($a, $b) extends Box<array{id: int}> implements Countable { public int $v = 1; }');
+        while (! $header->eof() && $header->currentId() !== \T_CLASS) {
+            $header->advance();
+        }
+        $header->advance();
+        expect(TphpSyntax::advanceToClassBodyOpenBrace($header))->toBeTrue()
+            ->and($header->peekSignificant(1)?->id)->toBe(\T_PUBLIC)
+        ;
+
+        $src = "<?php\n    \$x = 1; // keep note\n    \$y = 2;\n";
+        $yPos = (int) strpos($src, '$y');
+        expect(TphpSyntax::extractLineIndent($src, $yPos))->toBe('    ');
+
+        $trailStream = TokenStream::fromSource($src);
+        while (! $trailStream->eof() && $trailStream->currentText() !== ';') {
+            $trailStream->advance();
+        }
+        $semiEnd = $trailStream->currentOffset() + 1;
+        $trailStream->advance();
+        $endWithComment = TphpSyntax::consumeSameLineTrailingCommentEnd($trailStream, $semiEnd);
+        expect(substr($src, (int) strpos($src, '$x'), $endWithComment - (int) strpos($src, '$x')))
+            ->toBe('$x = 1; // keep note')
+        ;
+    });
+
+    test('CompletionEnricher resolves exported aliases past ::class references and generic shape extends headers', function () {
+        $src = <<<'TPHP'
+<?php
+
+namespace SyntaxReg;
+
+class Holder extends BaseBox<array{id: int}>
+{
+    type HolderId = positive-int;
+}
+
+$cls = Holder::class;
+
+function helper(): void
+{
+    type HelperTag = non-empty-string;
+}
+TPHP;
+
+        $classExport = TypePHP\Lang\Internal\Lsp\CompletionEnricher::inspectExportedAliases(
+            'class',
+            'Holder',
+            null,
+            'SyntaxReg',
+            [],
+            [],
+            $src,
+            'src/SyntaxReg.tphp',
+            null,
+            [],
+        );
+
+        $fnExport = TypePHP\Lang\Internal\Lsp\CompletionEnricher::inspectExportedAliases(
+            'function',
+            'helper',
+            null,
+            'SyntaxReg',
+            [],
+            [],
+            $src,
+            'src/SyntaxReg.tphp',
+            null,
+            [],
+        );
+
+        expect($classExport)->toBe(['found' => true, 'aliases' => ['HolderId']])
+            ->and($fnExport)->toBe(['found' => true, 'aliases' => ['HelperTag']])
+        ;
+    });
 });

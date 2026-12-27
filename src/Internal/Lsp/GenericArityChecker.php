@@ -1774,13 +1774,7 @@ final class GenericArityChecker extends TphpWalker
                     continue;
                 }
 
-                if (isset(self::CLASSLIKE_KIND_MAP[$tok->id]) && $stream->rawPeek(1)?->text !== '-') {
-                    if (TphpSyntax::previousSignificantToken($stream, $stream->index())?->id === \T_DOUBLE_COLON) {
-                        $stream->advance();
-
-                        continue;
-                    }
-
+                if (isset(self::CLASSLIKE_KIND_MAP[$tok->id]) && TphpSyntax::isClassLikeDeclaration($stream, $tok)) {
                     $kind = self::CLASSLIKE_KIND_MAP[$tok->id];
                     $doc = TphpSyntax::findDeclarationDocblock($stream, $stream->index());
                     $stream->advance();
@@ -2051,10 +2045,7 @@ final class GenericArityChecker extends TphpWalker
                     }
                     $stream->advance();
                     $stream->skipTrivia();
-                    if ($stream->currentText() === '(') {
-                        $stream->skipBalanced('(', ')');
-                        $stream->skipTrivia();
-                    }
+                    TphpSyntax::skipAsymmetricVisibilityParens($stream);
                 }
 
                 $afterMods = $stream->current();
@@ -2408,10 +2399,7 @@ final class GenericArityChecker extends TphpWalker
                 $isPromoted = true;
                 $stream->advance();
                 $stream->skipTrivia();
-                if ($stream->currentText() === '(') {
-                    $stream->skipBalanced('(', ')');
-                    $stream->skipTrivia();
-                }
+                TphpSyntax::skipAsymmetricVisibilityParens($stream);
             }
 
             $paramClass = null;
