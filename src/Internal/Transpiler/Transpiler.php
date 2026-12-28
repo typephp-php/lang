@@ -22,7 +22,7 @@ use TypePHP\Lang\TranspileResult;
  */
 final class Transpiler
 {
-    public const CACHE_VERSION = '2';
+    public const CACHE_VERSION = '3';
 
     private const CONTROL_PAREN_TOKENS = [
         \T_IF => true,
@@ -1157,6 +1157,8 @@ final class Transpiler
             $primaryCtorHasSpaceBefore = false;
             /** @var list<DocblockTag> $primaryCtorTags */
             $primaryCtorTags = [];
+            /** @var list<array{name: string, line: int, startOffset: int, endOffset: int}> $unpromotedPrimaryParams */
+            $unpromotedPrimaryParams = [];
             /** @var array{code: string, relocations: list<array{srcStart: int, srcEnd: int, relGenStart: int, relGenEnd: int}>}|null $relocatedParams */
             $relocatedParams = null;
             /** @var array{code: string, relocations: list<array{srcStart: int, srcEnd: int, relGenStart: int, relGenEnd: int}>}|null $relocatedParentArgs */
@@ -1224,6 +1226,7 @@ final class Transpiler
                             $ctorParamNames,
                             isPrimaryConstructor: true,
                             allowUnpromotedPrimaryParams: $prescan['hasParentCtorArgs'],
+                            unpromotedPrimaryParams: $unpromotedPrimaryParams,
                         );
                     } finally {
                         $this->patches = $outerPatches;
@@ -1240,6 +1243,7 @@ final class Transpiler
                         $ctorParamNames,
                         isPrimaryConstructor: true,
                         allowUnpromotedPrimaryParams: false,
+                        unpromotedPrimaryParams: $unpromotedPrimaryParams,
                     );
                     $primaryCtorEnd = $stream->currentOffset();
                     $primaryCtorClosePos = $primaryCtorEnd - 1;
@@ -1311,6 +1315,10 @@ final class Transpiler
                                     $argOpenTok->pos,
                                     $argOpenTok->pos + 1,
                                 );
+                            }
+
+                            if ($unpromotedPrimaryParams !== []) {
+                                $this->assertUnpromotedPrimaryParamsReferenced($unpromotedPrimaryParams, $parentName);
                             }
 
                             $parentArgsStart = $argOpenTok->pos;
@@ -2707,6 +2715,7 @@ final class Transpiler
      * @param array<int, true> $erasedParamIndices
      * @param list<bool> $paramMixedFlags
      * @param list<string> $paramNames
+     * @param list<array{name: string, line: int, startOffset: int, endOffset: int}> $unpromotedPrimaryParams
      *
      * @return list<DocblockTag>
      *
@@ -2719,6 +2728,7 @@ final class Transpiler
         array &$paramNames = [],
         bool $isPrimaryConstructor = false,
         bool $allowUnpromotedPrimaryParams = false,
+        array &$unpromotedPrimaryParams = [],
     ): array {
         $stream = $this->stream;
         $openLine = $stream->currentLine();
@@ -2869,15 +2879,24 @@ final class Transpiler
                 );
             }
 
-            if ($isPrimaryConstructor && ! $isPromoted && ! $allowUnpromotedPrimaryParams && $varTok !== null) {
-                throw new TranspileError(
-                    "Primary constructor parameter '{$varTok->text}' must declare a visibility modifier (e.g. `public`), or be forwarded via `extends Parent(...)`",
-                    $stream->sourceFile(),
-                    $varTok->line,
-                    'unpromoted_primary_constructor_param',
-                    $varTok->pos,
-                    $varTok->pos + \strlen($varTok->text),
-                );
+            if ($isPrimaryConstructor && ! $isPromoted && $varTok !== null) {
+                if (! $allowUnpromotedPrimaryParams) {
+                    throw new TranspileError(
+                        "Primary constructor parameter '{$varTok->text}' must declare a visibility modifier (e.g. `public`), or be forwarded via `extends Parent(...)`",
+                        $stream->sourceFile(),
+                        $varTok->line,
+                        'unpromoted_primary_constructor_param',
+                        $varTok->pos,
+                        $varTok->pos + \strlen($varTok->text),
+                    );
+                }
+
+                $unpromotedPrimaryParams[] = [
+                    'name' => $varTok->text,
+                    'line' => $varTok->line,
+                    'startOffset' => $varTok->pos,
+                    'endOffset' => $varTok->pos + \strlen($varTok->text),
+                ];
             }
 
             $promotedPropName = ($isPromoted && $varName !== null) ? ltrim($varName, '$') : null;
@@ -7571,6 +7590,46 @@ final class Transpiler
         }
 
         return $out;
+    }
+
+    /**
+     * Rejects non-promoted primary constructor parameters that are never referenced inside
+     * `extends Parent(...)` (skipping dynamically accessed calls like `func_get_args()` or `compact()`).
+     *
+     * @param list<array{name: string, line: int, startOffset: int, endOffset: int}> $unpromotedPrimaryParams
+     *
+     * @throws TranspileError
+     */
+    private function assertUnpromotedPrimaryParamsReferenced(
+        array $unpromotedPrimaryParams,
+        string $parentName,
+    ): void {
+        if (ClosureCaptureScanner::hasDynamicVarAccessInParenArgs($this->stream)) {
+            return;
+        }
+
+        /** @var array<string, true> $available */
+        $available = [];
+        foreach ($unpromotedPrimaryParams as $param) {
+            $available[$param['name']] = true;
+        }
+
+        $referenced = ClosureCaptureScanner::findReferencedVarsInParenArgs($this->stream, $available);
+
+        foreach ($unpromotedPrimaryParams as $param) {
+            if (isset($referenced[$param['name']])) {
+                continue;
+            }
+
+            $this->reportOrThrow(new TranspileError(
+                "Primary constructor parameter '{$param['name']}' is not promoted and is not forwarded to `extends {$parentName}(...)`; add a visibility modifier (e.g. `public`) or pass it to `{$parentName}(...)`",
+                $this->stream->sourceFile(),
+                $param['line'],
+                'unused_primary_constructor_param',
+                $param['startOffset'],
+                $param['endOffset'],
+            ));
+        }
     }
 
     /**

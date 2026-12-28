@@ -575,4 +575,75 @@ TPHP);
             primaryCtorRemoveDir($tmpDir);
         }
     });
+
+    test('rejects unpromoted primary constructor parameters not referenced in extends Parent(...) while allowing valid captures and dynamic access', function () {
+        $forbidden = [
+            "<?php\nclass Child(int \$id, int \$unused) extends Base(\$id) {}\n",
+            "<?php\nclass Child(int \$unused) extends Base() {}\n",
+            "<?php\nclass Child(int \$id) extends Base(Foo::\$id) {}\n",
+            "<?php\nclass Child(int \$id) extends Base('\$id') {}\n",
+            "<?php\nclass Child(int \$id) extends Base(fn (int \$id): int => \$id) {}\n",
+            "<?php\nclass Child(int \$id) extends Base(function (): int { return \$id; }) {}\n",
+            "<?php\nclass Child(int \$id) extends Base(new class { public function f(int \$x): int { return \$id; } }) {}\n",
+            "<?php\nclass Child(int \$id) extends Base(\$id = 5) {}\n",
+            "<?php\nclass Child(int \$id) extends Base(fn () => func_get_args()) {}\n",
+            "<?php\nclass Child(int \$id) extends Base(function () { return compact('id'); }) {}\n",
+            "<?php\nclass Child(int \$id) extends Base(\$obj->compact('id')) {}\n",
+        ];
+
+        foreach ($forbidden as $code) {
+            try {
+                Transpiler::transpile($code, 'src/UnusedPrimary.tphp');
+                expect(false)->toBeTrue("Expected unused_primary_constructor_param for: {$code}");
+            } catch (TranspileError $e) {
+                expect($e->errorCode)->toBe('unused_primary_constructor_param', "Wrong code for: {$code}")
+                    ->and($e->getMessage())->toContain('is not promoted and is not forwarded to')
+                    ->and($e->startOffset)->toBeGreaterThanOrEqual(0)
+                    ->and($e->endOffset)->toBeGreaterThan($e->startOffset)
+                ;
+            }
+        }
+
+        // Tolerant LSP mode reports ALL unused unpromoted params with exact UTF-16 ranges
+        $multiUnused = "<?php\n\nclass Admin(int \$a, public int \$keep, int \$b) extends Base() {}\n";
+        $res = Lang::transpileWithMap($multiUnused, 'src/MultiUnused.tphp', tolerant: true, lspMode: true);
+        $diags = DiagnosticFilter::fromTranspileErrors($res->diagnostics, $multiUnused);
+
+        expect($diags)->toHaveCount(2)
+            ->and($diags[0]['code'])->toBe('unused_primary_constructor_param')
+            ->and($diags[0]['message'])->toContain("'\$a'")
+            ->and($diags[0]['range'])->toBe([
+                'start' => ['line' => 2, 'character' => 16],
+                'end' => ['line' => 2, 'character' => 18],
+            ])
+            ->and($diags[1]['code'])->toBe('unused_primary_constructor_param')
+            ->and($diags[1]['message'])->toContain("'\$b'")
+            ->and($diags[1]['range'])->toBe([
+                'start' => ['line' => 2, 'character' => 42],
+                'end' => ['line' => 2, 'character' => 44],
+            ])
+        ;
+
+        // Valid references, nested captures, interpolation, anon class ctor args, and dynamic calls stay allowed
+        $valid = <<<'TPHP'
+<?php
+
+class ByNamedArg(int $id, string $name) extends Base(id: $id, name: $name) {}
+class ByInterpolation(int $id) extends \RuntimeException("Missing #{$id}") {}
+class ByLegacyInterpolation(int $id) extends \RuntimeException("Missing ${id}") {}
+class ByShortArrow(int $id) extends Base(fn (): int => $id) {}
+class ByMultiFn(int $id) extends Base(fn (): int { return $id; }) {}
+class ByLongClosureUse(int $id) extends Base(function () use ($id): int { return $id; }) {}
+class ByAnonCtor(int $id) extends Base(new class($id) { public function __construct(public int $v) {} }) {}
+class ByDynamicCompact(int $id) extends Base(compact('id')) {}
+class ByDynamicFuncArgs(int $id) extends Base(func_get_args()) {}
+class ByDynamicAfterArrow(int $id) extends Base(fn () => 1, func_get_args()) {}
+class ByDynamicVarVar(int $id, string $name) extends Base($$name) {}
+TPHP;
+
+        $php = Transpiler::transpile($valid, 'src/ValidPrimaryForward.tphp');
+        expect(substr_count($php, "\n"))->toBe(substr_count($valid, "\n"))
+            ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
+        ;
+    });
 });
