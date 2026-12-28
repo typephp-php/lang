@@ -892,7 +892,8 @@ abstract class TphpWalker
     private function processClassLike(?PhpToken $existingDoc): void
     {
         $stream = $this->stream;
-        $stream->advance();
+        $kindTok = $stream->advance();
+        $isClass = $kindTok !== null && $kindTok->id === \T_CLASS;
         $stream->skipTrivia();
 
         $nameTok = $stream->current();
@@ -925,6 +926,22 @@ abstract class TphpWalker
                 }
             }
 
+            $hasPrimaryCtorParams = false;
+            $prescannedBody = false;
+
+            $stream->skipTrivia();
+            if ($isClass && $stream->currentText() === '(') {
+                $ctorCp = $stream->checkpoint();
+                if (TphpSyntax::advanceToClassBodyOpenBrace($stream)) {
+                    $this->onBeforeClassLikeBody();
+                    $prescannedBody = true;
+                }
+                $stream->rollback($ctorCp);
+
+                $hasPrimaryCtorParams = $stream->peekSignificant(1)?->text !== ')';
+                $this->processParameterList();
+            }
+
             while (! $stream->eof()) {
                 $stream->skipTrivia();
                 $curr = $stream->current();
@@ -951,6 +968,11 @@ abstract class TphpWalker
                         }
 
                         $stream->skipTrivia();
+                        if ($isExtends && $stream->currentText() === '(') {
+                            $this->scanParenExpressionArgs();
+                            $stream->skipTrivia();
+                        }
+
                         if ($stream->currentText() === ',') {
                             $stream->advance();
 
@@ -969,10 +991,12 @@ abstract class TphpWalker
             $stream->skipTrivia();
             $openBrace = $stream->current();
             if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
-                $this->onBeforeClassLikeBody();
+                if (! $prescannedBody) {
+                    $this->onBeforeClassLikeBody();
+                }
                 $stream->advance();
                 $stream->skipTrivia();
-                $isNonEmpty = $stream->current() !== null && ! TokenStream::isCloseBrace($stream->current());
+                $isNonEmpty = $hasPrimaryCtorParams || ($stream->current() !== null && ! TokenStream::isCloseBrace($stream->current()));
                 $this->onClassLikeBodyOpened($isNonEmpty);
                 $this->scanBlock(stopAtCloseBrace: true);
             }

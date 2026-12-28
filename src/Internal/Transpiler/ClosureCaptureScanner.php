@@ -31,6 +31,16 @@ final class ClosureCaptureScanner
         '$_ENV' => true,
     ];
 
+    private const DYNAMIC_VAR_FUNCTIONS = [
+        'compact' => true,
+    ];
+
+    private const DYNAMIC_ARG_FUNCTIONS = [
+        'func_get_args' => true,
+        'func_get_arg' => true,
+        'get_defined_vars' => true,
+    ];
+
     /**
      * Resolves the exclusive upper token index for outer-variable scanning before a multi-line
      * `fn (...) { ... }` closure at `$fnIdx`. Steps backward past optional `static` and `#[...]`
@@ -351,6 +361,296 @@ final class ClosureCaptureScanner
         } finally {
             $stream->rollback($cp);
         }
+    }
+
+    /**
+     * Scans a parenthesized call argument list starting at `(` (such as `extends Parent(...)`)
+     * and returns the subset of `$availableOuterVars` referenced inside it.
+     *
+     * @param array<string, true> $availableOuterVars Variable names including `$`
+     *
+     * @return array<string, true>
+     */
+    public static function findReferencedVarsInParenArgs(
+        TokenStream $stream,
+        array $availableOuterVars,
+    ): array {
+        if ($stream->currentText() !== '(' || $availableOuterVars === []) {
+            return [];
+        }
+
+        $cp = $stream->checkpoint();
+
+        try {
+            $stream->advance();
+            /** @var array<string, true> $locals */
+            $locals = [];
+            /** @var array<string, true> $captures */
+            $captures = [];
+            self::scanExprUntil($stream, [')'], $locals, $captures, consumeStop: false);
+
+            /** @var array<string, true> $referenced */
+            $referenced = [];
+            foreach (array_keys($captures) as $varName) {
+                if (isset($availableOuterVars[$varName])) {
+                    $referenced[$varName] = true;
+                }
+            }
+
+            return $referenced;
+        } finally {
+            $stream->rollback($cp);
+        }
+    }
+
+    /**
+     * Returns true when a parenthesized argument list starting at `(` may read parameters
+     * dynamically (`func_get_args()`, `func_get_arg()`, `get_defined_vars()`, `compact()`,
+     * `$$var`, or `${$var}`), ignoring calls inside nested long `function` or class bodies.
+     */
+    public static function hasDynamicVarAccessInParenArgs(TokenStream $stream): bool
+    {
+        if ($stream->currentText() !== '(') {
+            return false;
+        }
+
+        $cp = $stream->checkpoint();
+
+        try {
+            return self::scanDynamicAccess($stream, 'paren', allowArgFns: true);
+        } finally {
+            $stream->rollback($cp);
+        }
+    }
+
+    /**
+     * @param 'paren'|'brace'|'arrow' $mode
+     */
+    private static function scanDynamicAccess(
+        TokenStream $stream,
+        string $mode,
+        bool $allowArgFns,
+    ): bool {
+        $paren = 0;
+        $bracket = 0;
+        $brace = 0;
+        $ternary = 0;
+
+        if ($mode === 'paren') {
+            if ($stream->currentText() !== '(') {
+                return false;
+            }
+            $stream->advance();
+            $paren = 1;
+        } elseif ($mode === 'brace') {
+            $open = $stream->current();
+            if ($open === null || ! TokenStream::isOpenBrace($open)) {
+                return false;
+            }
+            $stream->advance();
+            $brace = 1;
+        }
+
+        while (! $stream->eof()) {
+            $stream->skipTrivia();
+            $tok = $stream->current();
+            if ($tok === null) {
+                return false;
+            }
+
+            if (
+                $mode === 'arrow'
+                && $paren === 0
+                && $bracket === 0
+                && $brace === 0
+                && (
+                    $tok->text === ';'
+                    || $tok->text === ','
+                    || $tok->text === ')'
+                    || $tok->text === ']'
+                    || ($tok->text === ':' && $ternary === 0)
+                    || TokenStream::isCloseBrace($tok)
+                )
+            ) {
+                return false;
+            }
+
+            if ($tok->id === \T_ATTRIBUTE) {
+                $stream->skipAttributeGroups();
+
+                continue;
+            }
+
+            if (TphpSyntax::isClassLikeDeclaration($stream, $tok)) {
+                $isClass = $tok->id === \T_CLASS;
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($isClass && $stream->currentText() === '(') {
+                    if (self::scanDynamicAccess($stream, 'paren', $allowArgFns)) {
+                        return true;
+                    }
+                    $stream->skipTrivia();
+                }
+                if (TphpSyntax::advanceToClassBodyOpenBrace($stream)) {
+                    $stream->skipBalanced('{', '}');
+                }
+
+                continue;
+            }
+
+            if ($tok->id === \T_FUNCTION) {
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($stream->currentText() === '&') {
+                    $stream->advance();
+                    $stream->skipTrivia();
+                }
+                if (TokenStream::isIdentifierLike($stream->current())) {
+                    $stream->advance();
+                    $stream->skipTrivia();
+                }
+                if (TphpSyntax::isGenericOpenToken($stream->current())) {
+                    TphpSyntax::skipAngles($stream);
+                    $stream->skipTrivia();
+                }
+                if ($stream->currentText() === '(') {
+                    $stream->skipBalanced('(', ')');
+                    $stream->skipTrivia();
+                }
+                if ($stream->currentId() === \T_USE) {
+                    $stream->advance();
+                    $stream->skipTrivia();
+                    if ($stream->currentText() === '(') {
+                        $stream->skipBalanced('(', ')');
+                        $stream->skipTrivia();
+                    }
+                }
+                if ($stream->currentText() === ':') {
+                    $stream->advance();
+                    self::skipReturnTypeHeader($stream);
+                    $stream->skipTrivia();
+                }
+                $bodyTok = $stream->current();
+                if ($bodyTok !== null && TokenStream::isOpenBrace($bodyTok)) {
+                    $stream->skipBalanced('{', '}');
+                }
+
+                continue;
+            }
+
+            if ($tok->id === \T_FN) {
+                if (self::hasDynamicVarAccessInFn($stream)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($tok->text === '$') {
+                $nextSig = $stream->peekSignificant(1);
+                if (
+                    $nextSig !== null
+                    && ($nextSig->id === \T_VARIABLE || TokenStream::isOpenBrace($nextSig) || $nextSig->text === '$')
+                ) {
+                    return true;
+                }
+            } elseif ($tok->id === \T_DOLLAR_OPEN_CURLY_BRACES) {
+                $nextSig = $stream->peekSignificant(1);
+                if ($nextSig !== null && $nextSig->id === \T_VARIABLE) {
+                    return true;
+                }
+            } elseif (TokenStream::isNameToken($tok) && $stream->peekSignificant(1)?->text === '(') {
+                $prev = TphpSyntax::previousSignificantToken($stream, $stream->index());
+                $isStandaloneCall = $prev === null || (
+                    $prev->id !== \T_OBJECT_OPERATOR
+                    && $prev->id !== \T_NULLSAFE_OBJECT_OPERATOR
+                    && $prev->id !== \T_DOUBLE_COLON
+                );
+                if ($isStandaloneCall) {
+                    $lowerFn = strtolower(ltrim($tok->text, '\\'));
+                    if (isset(self::DYNAMIC_VAR_FUNCTIONS[$lowerFn])) {
+                        return true;
+                    }
+                    if ($allowArgFns && isset(self::DYNAMIC_ARG_FUNCTIONS[$lowerFn])) {
+                        return true;
+                    }
+                }
+            }
+
+            if ($tok->text === '(') {
+                $paren++;
+            } elseif ($tok->text === ')') {
+                $paren--;
+                if ($mode === 'paren' && $paren === 0) {
+                    $stream->advance();
+
+                    return false;
+                }
+            } elseif ($tok->text === '[') {
+                $bracket++;
+            } elseif ($tok->text === ']' && $bracket > 0) {
+                $bracket--;
+            } elseif (TokenStream::isOpenBrace($tok)) {
+                $brace++;
+            } elseif (TokenStream::isCloseBrace($tok)) {
+                $brace--;
+                if ($mode === 'brace' && $brace === 0) {
+                    $stream->advance();
+
+                    return false;
+                }
+            } elseif ($mode === 'arrow' && $paren === 0 && $bracket === 0 && $brace === 0) {
+                if ($tok->text === '?') {
+                    $ternary++;
+                } elseif ($tok->text === ':' && $ternary > 0) {
+                    $ternary--;
+                }
+            }
+
+            $stream->advance();
+        }
+
+        return false;
+    }
+
+    private static function hasDynamicVarAccessInFn(TokenStream $stream): bool
+    {
+        $stream->advance();
+        $stream->skipTrivia();
+
+        if ($stream->currentText() === '&') {
+            $stream->advance();
+            $stream->skipTrivia();
+        }
+
+        if (TphpSyntax::isGenericOpenToken($stream->current())) {
+            TphpSyntax::skipAngles($stream);
+            $stream->skipTrivia();
+        }
+
+        if ($stream->currentText() === '(' && self::scanDynamicAccess($stream, 'paren', allowArgFns: false)) {
+            return true;
+        }
+
+        $stream->skipTrivia();
+        if ($stream->currentText() === ':') {
+            $stream->advance();
+            self::skipReturnTypeHeader($stream);
+            $stream->skipTrivia();
+        }
+
+        $bodyTok = $stream->current();
+        if ($bodyTok !== null && TokenStream::isOpenBrace($bodyTok)) {
+            return self::scanDynamicAccess($stream, 'brace', allowArgFns: false);
+        }
+
+        if ($stream->currentId() === \T_DOUBLE_ARROW) {
+            $stream->advance();
+
+            return self::scanDynamicAccess($stream, 'arrow', allowArgFns: false);
+        }
+
+        return false;
     }
 
     /**
@@ -1300,6 +1600,11 @@ final class ClosureCaptureScanner
                 }
                 if ($brace > 0) {
                     $brace--;
+                }
+            } elseif ($tok->id === \T_STRING_VARNAME) {
+                $varName = '$' . $tok->text;
+                if (self::isCapturableVarName($varName) && ! isset($locals[$varName])) {
+                    $captures[$varName] = true;
                 }
             } elseif ($tok->id === \T_VARIABLE && ! self::isPureWriteTarget($stream, $stream->index())) {
                 self::recordVariableRead($stream, $tok, $locals, $captures);

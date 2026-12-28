@@ -29,6 +29,12 @@ final class TphpSyntax
         \T_CONST => true,
     ];
 
+    public const VISIBILITY_TOKENS = [
+        \T_PUBLIC => true,
+        \T_PROTECTED => true,
+        \T_PRIVATE => true,
+    ];
+
     public const MODIFIER_TOKENS = [
         \T_PUBLIC => true,
         \T_PROTECTED => true,
@@ -143,6 +149,17 @@ final class TphpSyntax
     public static function isModifierToken(PhpToken $tok): bool
     {
         if (isset(self::MODIFIER_TOKENS[$tok->id])) {
+            return true;
+        }
+
+        return (\defined('T_PUBLIC_SET') && $tok->id === \constant('T_PUBLIC_SET'))
+            || (\defined('T_PROTECTED_SET') && $tok->id === \constant('T_PROTECTED_SET'))
+            || (\defined('T_PRIVATE_SET') && $tok->id === \constant('T_PRIVATE_SET'));
+    }
+
+    public static function isVisibilityToken(PhpToken $tok): bool
+    {
+        if (isset(self::VISIBILITY_TOKENS[$tok->id])) {
             return true;
         }
 

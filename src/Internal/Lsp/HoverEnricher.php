@@ -2029,6 +2029,13 @@ final class HoverEnricher
                         $backedType = $bt->text;
                         $stream->advance();
                     }
+                    $stream->skipTrivia();
+                }
+
+                /** @var list<ParamDecl>|null $primaryCtorParams */
+                $primaryCtorParams = null;
+                if ($kind === 'class' && $stream->currentText() === '(') {
+                    $primaryCtorParams = self::parseParamDecls($stream);
                 }
 
                 /** @var list<array{raw: string, fqcn: string, generic: ?string}> $extends */
@@ -2072,6 +2079,11 @@ final class HoverEnricher
                             }
 
                             $stream->skipTrivia();
+                            if ($stream->currentText() === '(') {
+                                $stream->skipBalanced('(', ')');
+                                $stream->skipTrivia();
+                            }
+
                             if ($stream->currentText() === ',') {
                                 $stream->advance();
 
@@ -2089,13 +2101,11 @@ final class HoverEnricher
 
                 /** @var list<string> $docParents */
                 $docParents = [];
-                if ($doc !== null) {
-                    $parsedHeaderDoc = self::parseDocblock($doc->text);
-                    foreach ($parsedHeaderDoc['docParents'] as $rawDocParent) {
-                        $resolvedDocParent = HierarchySymbolScanner::resolveName($rawDocParent, $namespace, $classImports);
-                        if (! \in_array($resolvedDocParent, $docParents, true)) {
-                            $docParents[] = $resolvedDocParent;
-                        }
+                $parsedHeaderDoc = $doc !== null ? self::parseDocblock($doc->text) : self::emptyDocblock();
+                foreach ($parsedHeaderDoc['docParents'] as $rawDocParent) {
+                    $resolvedDocParent = HierarchySymbolScanner::resolveName($rawDocParent, $namespace, $classImports);
+                    if (! \in_array($resolvedDocParent, $docParents, true)) {
+                        $docParents[] = $resolvedDocParent;
                     }
                 }
 
@@ -2107,6 +2117,34 @@ final class HoverEnricher
                 $properties = [];
                 /** @var array<string, ConstDecl> $constants */
                 $constants = [];
+
+                if ($primaryCtorParams !== null) {
+                    $methods['__construct'] = [
+                        'docText' => null,
+                        'modifiers' => 'public',
+                        'byRef' => false,
+                        'name' => '__construct',
+                        'tphpTemplates' => null,
+                        'params' => $primaryCtorParams,
+                        'returnType' => null,
+                        'mutates' => null,
+                    ];
+
+                    foreach ($primaryCtorParams as $p) {
+                        if ($p['modifiers'] !== '' && ! isset($properties[$p['name']])) {
+                            $varKey = '$' . $p['name'];
+                            $paramType = self::chooseRichType($p['type'], $parsedHeaderDoc['params'][$varKey]['type'] ?? null);
+                            $paramDesc = $parsedHeaderDoc['params'][$varKey]['description'] ?? '';
+                            $properties[$p['name']] = [
+                                'docText' => $paramDesc !== '' ? ("/** {$paramDesc} */") : null,
+                                'modifiers' => $p['modifiers'],
+                                'type' => $paramType,
+                                'name' => $p['name'],
+                                'default' => $p['default'],
+                            ];
+                        }
+                    }
+                }
 
                 $openBrace = $stream->current();
                 if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
