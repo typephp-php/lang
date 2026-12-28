@@ -22,7 +22,7 @@ use TypePHP\Lang\TranspileResult;
  */
 final class Transpiler
 {
-    public const CACHE_VERSION = '1';
+    public const CACHE_VERSION = '2';
 
     private const CONTROL_PAREN_TOKENS = [
         \T_IF => true,
@@ -217,7 +217,7 @@ final class Transpiler
 
     private function __construct(
         private readonly TokenStream $stream,
-        private readonly PatchSet $patches,
+        private PatchSet $patches,
         private readonly bool $tolerant,
         private readonly bool $lspMode,
     ) {
@@ -1061,6 +1061,7 @@ final class Transpiler
     {
         $stream = $this->stream;
         $kindTok = $stream->advance();
+        $isClass = $kindTok !== null && $kindTok->id === \T_CLASS;
         $isEnum = $kindTok !== null && $kindTok->id === \T_ENUM;
         $stream->skipTrivia();
 
@@ -1128,6 +1129,124 @@ final class Transpiler
                 if ($stream->current() !== null) {
                     $stream->advance();
                 }
+                $stream->skipTrivia();
+            }
+
+            $maybeVis = $stream->current();
+            if (
+                $maybeVis !== null
+                && TphpSyntax::isVisibilityToken($maybeVis)
+                && $stream->peekSignificant(1)?->text === '('
+            ) {
+                throw new TranspileError(
+                    "Primary constructors are always public; remove `{$maybeVis->text}` before `(` or declare `{$maybeVis->text} function __construct(...)` inside the class body",
+                    $stream->sourceFile(),
+                    $maybeVis->line,
+                    'invalid_primary_constructor_visibility',
+                    $maybeVis->pos,
+                    $maybeVis->pos + \strlen($maybeVis->text),
+                );
+            }
+
+            $hasPrimaryCtor = false;
+            $primaryCtorRelocated = false;
+            $primaryCtorOpenIdx = 0;
+            $primaryCtorOpenPos = 0;
+            $primaryCtorClosePos = 0;
+            $primaryCtorEnd = 0;
+            $primaryCtorHasSpaceBefore = false;
+            /** @var list<DocblockTag> $primaryCtorTags */
+            $primaryCtorTags = [];
+            /** @var array{code: string, relocations: list<array{srcStart: int, srcEnd: int, relGenStart: int, relGenEnd: int}>}|null $relocatedParams */
+            $relocatedParams = null;
+            /** @var array{code: string, relocations: list<array{srcStart: int, srcEnd: int, relGenStart: int, relGenEnd: int}>}|null $relocatedParentArgs */
+            $relocatedParentArgs = null;
+            $parentArgsStart = null;
+            $parentArgsEnd = null;
+            $prescannedBodyAliases = false;
+
+            if ($stream->currentText() === '(') {
+                /** @var PhpToken $ctorOpenTok */
+                $ctorOpenTok = $stream->current();
+                if (! $isClass) {
+                    $kindLabel = $kindTok !== null ? ucfirst(strtolower($kindTok->text)) : 'Declaration';
+
+                    throw new TranspileError(
+                        "{$kindLabel} '{$nameTok->text}' cannot declare a primary constructor; primary constructors are only supported on classes",
+                        $stream->sourceFile(),
+                        $ctorOpenTok->line,
+                        'invalid_primary_constructor',
+                        $ctorOpenTok->pos,
+                        $ctorOpenTok->pos + 1,
+                    );
+                }
+
+                $hasPrimaryCtor = true;
+                $primaryCtorOpenIdx = $stream->index();
+                $primaryCtorOpenPos = $ctorOpenTok->pos;
+                $prevRaw = $stream->tokenAt($primaryCtorOpenIdx - 1);
+                $primaryCtorHasSpaceBefore = $prevRaw !== null && $prevRaw->id === \T_WHITESPACE;
+
+                $prescan = $this->prescanPrimaryConstructorContext($nameTok->text, $ctorOpenTok, $prevAliases);
+                $primaryCtorRelocated = $prescan['hasExtendsOrImplements'];
+                $this->classParents = $prescan['parents'];
+                $this->aliasNativeTypes = $prescan['aliases'];
+                $this->localDeclaredAliases = [...$prevLocalDeclared, ...$prescan['declaredAliases']];
+                $prescannedBodyAliases = true;
+
+                if ($prescan['duplicateCtorTok'] !== null) {
+                    $dupTok = $prescan['duplicateCtorTok'];
+                    $this->reportOrThrow(new TranspileError(
+                        "Class '{$nameTok->text}' cannot declare `__construct()` alongside a primary constructor",
+                        $stream->sourceFile(),
+                        $dupTok->line,
+                        'duplicate_constructor',
+                        $dupTok->pos,
+                        $dupTok->pos + \strlen($dupTok->text),
+                    ));
+                }
+
+                /** @var list<bool> $ctorMixedFlags */
+                $ctorMixedFlags = [];
+                /** @var list<string> $ctorParamNames */
+                $ctorParamNames = [];
+
+                if ($primaryCtorRelocated) {
+                    $outerPatches = $this->patches;
+                    $ctorPatches = new PatchSet();
+                    $this->patches = $ctorPatches;
+
+                    try {
+                        $primaryCtorTags = $this->processParameterList(
+                            [],
+                            $ctorMixedFlags,
+                            null,
+                            $ctorParamNames,
+                            isPrimaryConstructor: true,
+                            allowUnpromotedPrimaryParams: $prescan['hasParentCtorArgs'],
+                        );
+                    } finally {
+                        $this->patches = $outerPatches;
+                    }
+
+                    $primaryCtorEnd = $stream->currentOffset();
+                    $primaryCtorClosePos = $primaryCtorEnd - 1;
+                    $relocatedParams = $this->applySubPatchesToSlice($ctorPatches, $primaryCtorOpenPos, $primaryCtorEnd);
+                } else {
+                    $primaryCtorTags = $this->processParameterList(
+                        [],
+                        $ctorMixedFlags,
+                        null,
+                        $ctorParamNames,
+                        isPrimaryConstructor: true,
+                        allowUnpromotedPrimaryParams: false,
+                    );
+                    $primaryCtorEnd = $stream->currentOffset();
+                    $primaryCtorClosePos = $primaryCtorEnd - 1;
+                }
+
+                $this->classParents = [];
+                $this->typedVars = [];
             }
 
             while (! $stream->eof()) {
@@ -1138,7 +1257,8 @@ final class Transpiler
                 }
 
                 if ($curr->id === \T_EXTENDS || $curr->id === \T_IMPLEMENTS) {
-                    $tagKind = $curr->id === \T_EXTENDS ? '@extends' : '@implements';
+                    $isExtends = $curr->id === \T_EXTENDS;
+                    $tagKind = $isExtends ? '@extends' : '@implements';
                     $stream->advance();
 
                     while (! $stream->eof()) {
@@ -1169,6 +1289,52 @@ final class Transpiler
                         }
 
                         $stream->skipTrivia();
+                        if ($stream->currentText() === '(') {
+                            /** @var PhpToken $argOpenTok */
+                            $argOpenTok = $stream->current();
+                            if (! $isExtends) {
+                                throw new TranspileError(
+                                    "Interface '{$parentName}' cannot receive constructor arguments in `implements`",
+                                    $stream->sourceFile(),
+                                    $argOpenTok->line,
+                                    'invalid_implements_constructor_args',
+                                    $argOpenTok->pos,
+                                    $argOpenTok->pos + 1,
+                                );
+                            }
+                            if (! $hasPrimaryCtor) {
+                                throw new TranspileError(
+                                    "Parent constructor arguments `extends {$parentName}(...)` are only allowed on classes with a primary constructor",
+                                    $stream->sourceFile(),
+                                    $argOpenTok->line,
+                                    'invalid_parent_constructor_args',
+                                    $argOpenTok->pos,
+                                    $argOpenTok->pos + 1,
+                                );
+                            }
+
+                            $parentArgsStart = $argOpenTok->pos;
+                            $outerPatches = $this->patches;
+                            $parentArgPatches = new PatchSet();
+                            $this->patches = $parentArgPatches;
+                            $savedHasThis = $this->hasThisScope;
+                            $savedScopeStart = $this->enclosingScopeStartIdx;
+                            $this->hasThisScope = true;
+                            $this->enclosingScopeStartIdx = $primaryCtorOpenIdx;
+
+                            try {
+                                $this->scanAnonymousClassCtorArgs();
+                            } finally {
+                                $this->patches = $outerPatches;
+                                $this->hasThisScope = $savedHasThis;
+                                $this->enclosingScopeStartIdx = $savedScopeStart;
+                            }
+
+                            $parentArgsEnd = $stream->currentOffset();
+                            $relocatedParentArgs = $this->applySubPatchesToSlice($parentArgPatches, $parentArgsStart, $parentArgsEnd);
+                            $stream->skipTrivia();
+                        }
+
                         if ($stream->currentText() === ',') {
                             $stream->advance();
 
@@ -1187,12 +1353,31 @@ final class Transpiler
             $stream->skipTrivia();
             $openBrace = $stream->current();
             if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
-                $bodyCp = $stream->checkpoint();
-                /** @var array<string, true> $declaredInClass */
-                $declaredInClass = [];
-                $this->aliasNativeTypes = $this->prescanScopeAliasNatives($this->templates, $prevAliases, $declaredInClass);
-                $this->localDeclaredAliases = [...$prevLocalDeclared, ...$declaredInClass];
-                $stream->rollback($bodyCp);
+                if ($hasPrimaryCtor) {
+                    $this->emitPrimaryConstructorPatches(
+                        $declStartOffset,
+                        $primaryCtorRelocated,
+                        $primaryCtorOpenPos,
+                        $primaryCtorClosePos,
+                        $primaryCtorEnd,
+                        $primaryCtorHasSpaceBefore,
+                        $openBrace->pos,
+                        $primaryCtorTags,
+                        $relocatedParams,
+                        $relocatedParentArgs,
+                        $parentArgsStart,
+                        $parentArgsEnd,
+                    );
+                }
+
+                if (! $prescannedBodyAliases) {
+                    $bodyCp = $stream->checkpoint();
+                    /** @var array<string, true> $declaredInClass */
+                    $declaredInClass = [];
+                    $this->aliasNativeTypes = $this->prescanScopeAliasNatives($this->templates, $prevAliases, $declaredInClass);
+                    $this->localDeclaredAliases = [...$prevLocalDeclared, ...$declaredInClass];
+                    $stream->rollback($bodyCp);
+                }
 
                 $this->enclosingScopeStartIdx = $stream->index();
                 $this->inheritedOuterVars = [];
@@ -2532,6 +2717,8 @@ final class Transpiler
         array &$paramMixedFlags = [],
         ?string $propertyRichDocType = null,
         array &$paramNames = [],
+        bool $isPrimaryConstructor = false,
+        bool $allowUnpromotedPrimaryParams = false,
     ): array {
         $stream = $this->stream;
         $openLine = $stream->currentLine();
@@ -2558,9 +2745,31 @@ final class Transpiler
             }
 
             $isPromoted = false;
+            $hasVisibility = false;
+            /** @var PhpToken|null $readonlyOrFinalTok */
+            $readonlyOrFinalTok = null;
+
             while (true) {
                 $curr = $stream->current();
                 if ($curr !== null && TphpSyntax::isModifierToken($curr)) {
+                    if ($isPrimaryConstructor) {
+                        if ($curr->id === \T_STATIC || $curr->id === \T_ABSTRACT || $curr->id === \T_VAR) {
+                            throw new TranspileError(
+                                "Modifier `{$curr->text}` is not allowed on primary constructor parameters",
+                                $stream->sourceFile(),
+                                $curr->line,
+                                'invalid_primary_constructor_param',
+                                $curr->pos,
+                                $curr->pos + \strlen($curr->text),
+                            );
+                        }
+                        if (TphpSyntax::isVisibilityToken($curr)) {
+                            $hasVisibility = true;
+                        } elseif ($readonlyOrFinalTok === null && ($curr->id === \T_READONLY || $curr->id === \T_FINAL)) {
+                            $readonlyOrFinalTok = $curr;
+                        }
+                    }
+
                     $isPromoted = true;
                     $stream->advance();
                     $stream->skipTrivia();
@@ -2572,13 +2781,36 @@ final class Transpiler
                 break;
             }
 
+            if ($isPrimaryConstructor) {
+                if (! $hasVisibility && $readonlyOrFinalTok !== null) {
+                    throw new TranspileError(
+                        "Primary constructor parameter with `{$readonlyOrFinalTok->text}` must also declare a visibility modifier (e.g. `public {$readonlyOrFinalTok->text} ...`)",
+                        $stream->sourceFile(),
+                        $readonlyOrFinalTok->line,
+                        'unpromoted_primary_constructor_param',
+                        $readonlyOrFinalTok->pos,
+                        $readonlyOrFinalTok->pos + \strlen($readonlyOrFinalTok->text),
+                    );
+                }
+                $isPromoted = $hasVisibility;
+            }
+
             $isOut = false;
             $outTok = $stream->current();
             if ($outTok !== null && TokenStream::isIdentifierLike($outTok) && strtolower($outTok->text) === 'out') {
                 $afterOut = $stream->peekSignificant(1);
                 if ($afterOut !== null && $afterOut->id !== \T_VARIABLE && $afterOut->text !== '=') {
-                    if ($isPromoted) {
-                        throw new TranspileError('Promoted constructor properties cannot use `out`', $stream->sourceFile(), $outTok->line);
+                    if ($isPromoted || $isPrimaryConstructor) {
+                        throw new TranspileError(
+                            $isPrimaryConstructor
+                                ? 'Primary constructor parameters cannot use `out`'
+                                : 'Promoted constructor properties cannot use `out`',
+                            $stream->sourceFile(),
+                            $outTok->line,
+                            'invalid_primary_constructor_param',
+                            $outTok->pos,
+                            $outTok->pos + \strlen($outTok->text),
+                        );
                     }
                     $isOut = true;
                     $outStart = $outTok->pos;
@@ -2607,8 +2839,11 @@ final class Transpiler
             }
 
             $isVariadic = false;
+            /** @var PhpToken|null $ellipsisTok */
+            $ellipsisTok = null;
             if ($stream->currentId() === \T_ELLIPSIS) {
                 $isVariadic = true;
+                $ellipsisTok = $stream->current();
                 $stream->advance();
                 $stream->skipTrivia();
             }
@@ -2619,6 +2854,30 @@ final class Transpiler
                 $varName = $varTok->text;
                 $paramNames[] = $varName;
                 $stream->advance();
+            }
+
+            if ($isPrimaryConstructor && $isVariadic && $isPromoted && $ellipsisTok !== null) {
+                $label = $varName ?? '...';
+
+                throw new TranspileError(
+                    "Promoted primary constructor parameter '{$label}' cannot be variadic",
+                    $stream->sourceFile(),
+                    $ellipsisTok->line,
+                    'invalid_primary_constructor_param',
+                    $ellipsisTok->pos,
+                    $ellipsisTok->pos + 3,
+                );
+            }
+
+            if ($isPrimaryConstructor && ! $isPromoted && ! $allowUnpromotedPrimaryParams && $varTok !== null) {
+                throw new TranspileError(
+                    "Primary constructor parameter '{$varTok->text}' must declare a visibility modifier (e.g. `public`), or be forwarded via `extends Parent(...)`",
+                    $stream->sourceFile(),
+                    $varTok->line,
+                    'unpromoted_primary_constructor_param',
+                    $varTok->pos,
+                    $varTok->pos + \strlen($varTok->text),
+                );
             }
 
             $promotedPropName = ($isPromoted && $varName !== null) ? ltrim($varName, '$') : null;
@@ -6716,6 +6975,602 @@ final class Transpiler
 
             $stream->advance();
         }
+    }
+
+    /**
+     * Pre-scans `extends`/`implements` parents, `extends Parent(...)` forwarding presence,
+     * class-body `type`/`import type` aliases, and duplicate explicit `__construct()` declarations
+     * before rolling the stream back to `(` of a primary constructor.
+     *
+     * @param array<string, string> $baseAliases
+     *
+     * @return array{
+     *     hasExtendsOrImplements: bool,
+     *     hasParentCtorArgs: bool,
+     *     parents: list<string>,
+     *     aliases: array<string, string>,
+     *     declaredAliases: array<string, true>,
+     *     duplicateCtorTok: ?PhpToken
+     * }
+     *
+     * @throws TranspileError
+     */
+    private function prescanPrimaryConstructorContext(
+        string $className,
+        PhpToken $openParenTok,
+        array $baseAliases,
+    ): array {
+        $stream = $this->stream;
+        $cp = $stream->checkpoint();
+
+        try {
+            if (! $stream->skipBalanced('(', ')')) {
+                throw new TranspileError(
+                    'Unclosed `(` in primary constructor',
+                    $stream->sourceFile(),
+                    $openParenTok->line,
+                    'unclosed_primary_constructor',
+                    $openParenTok->pos,
+                    $openParenTok->pos + 1,
+                );
+            }
+
+            $stream->skipTrivia();
+            $afterParen = $stream->current();
+            if ($afterParen !== null && TphpSyntax::isGenericOpenToken($afterParen)) {
+                throw new TranspileError(
+                    "Generic type parameters `<...>` must be declared before primary constructor `(...)` (use `class {$className}<...>(...)`)",
+                    $stream->sourceFile(),
+                    $afterParen->line,
+                    'invalid_primary_constructor_order',
+                    $afterParen->pos,
+                    $afterParen->pos + \strlen($afterParen->text),
+                );
+            }
+
+            $hasExtendsOrImplements = false;
+            $hasParentCtorArgs = false;
+            /** @var list<string> $parents */
+            $parents = [];
+
+            while (! $stream->eof()) {
+                $stream->skipTrivia();
+                $curr = $stream->current();
+                if ($curr === null || TokenStream::isOpenBrace($curr) || $curr->text === ';') {
+                    break;
+                }
+
+                if ($curr->id === \T_EXTENDS || $curr->id === \T_IMPLEMENTS) {
+                    $isExtends = $curr->id === \T_EXTENDS;
+                    $hasExtendsOrImplements = true;
+                    $stream->advance();
+
+                    while (! $stream->eof()) {
+                        $stream->skipTrivia();
+                        $pTok = $stream->current();
+                        if ($pTok === null || ! TokenStream::isNameToken($pTok)) {
+                            break;
+                        }
+                        $parentName = $pTok->text;
+                        $parents[] = HierarchySymbolScanner::resolveName($parentName, $this->namespace, $this->useImports);
+                        $stream->advance();
+
+                        if (TphpSyntax::isGenericOpenToken($stream->rawPeek())) {
+                            TphpSyntax::skipAngles($stream);
+                        }
+
+                        $stream->skipTrivia();
+                        if ($stream->currentText() === '(') {
+                            /** @var PhpToken $argOpen */
+                            $argOpen = $stream->current();
+                            if (! $isExtends) {
+                                throw new TranspileError(
+                                    "Interface '{$parentName}' cannot receive constructor arguments in `implements`",
+                                    $stream->sourceFile(),
+                                    $argOpen->line,
+                                    'invalid_implements_constructor_args',
+                                    $argOpen->pos,
+                                    $argOpen->pos + 1,
+                                );
+                            }
+                            $hasParentCtorArgs = true;
+                            if (! $stream->skipBalanced('(', ')')) {
+                                throw new TranspileError(
+                                    "Unclosed `(` in parent constructor arguments for `extends {$parentName}(...)`",
+                                    $stream->sourceFile(),
+                                    $argOpen->line,
+                                    'unclosed_parent_constructor_args',
+                                    $argOpen->pos,
+                                    $argOpen->pos + 1,
+                                );
+                            }
+                            $stream->skipTrivia();
+                        }
+
+                        if ($stream->currentText() === ',') {
+                            $stream->advance();
+
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                    continue;
+                }
+
+                break;
+            }
+
+            $stream->skipTrivia();
+            $bodyTok = $stream->current();
+            if ($bodyTok !== null && $bodyTok->text === ';') {
+                throw new TranspileError(
+                    'Primary constructor class declarations require a `{}` body (use `{}`, not `;`)',
+                    $stream->sourceFile(),
+                    $bodyTok->line,
+                    'missing_class_body',
+                    $bodyTok->pos,
+                    $bodyTok->pos + 1,
+                );
+            }
+            if ($bodyTok === null || ! TokenStream::isOpenBrace($bodyTok)) {
+                $errTok = $bodyTok ?? $openParenTok;
+
+                throw new TranspileError(
+                    "Expected `{` to open body of class '{$className}'",
+                    $stream->sourceFile(),
+                    $errTok->line,
+                    'missing_class_body',
+                    $errTok->pos,
+                    $errTok->pos + \strlen($errTok->text),
+                );
+            }
+
+            $bodyCp = $stream->checkpoint();
+            /** @var array<string, true> $declaredAliases */
+            $declaredAliases = [];
+            $aliases = $this->prescanScopeAliasNatives($this->templates, $baseAliases, $declaredAliases);
+            $stream->rollback($bodyCp);
+            $duplicateCtorTok = self::findDirectConstructorToken($stream);
+
+            return [
+                'hasExtendsOrImplements' => $hasExtendsOrImplements,
+                'hasParentCtorArgs' => $hasParentCtorArgs,
+                'parents' => $parents,
+                'aliases' => $aliases,
+                'declaredAliases' => $declaredAliases,
+                'duplicateCtorTok' => $duplicateCtorTok,
+            ];
+        } finally {
+            $stream->rollback($cp);
+        }
+    }
+
+    /**
+     * Scans depth-1 declarations of a class body starting at `{` for an explicit `function __construct`.
+     */
+    private static function findDirectConstructorToken(TokenStream $stream): ?PhpToken
+    {
+        if ($stream->current() === null || ! TokenStream::isOpenBrace($stream->current())) {
+            return null;
+        }
+
+        $stream->advance();
+        $depth = 1;
+
+        while (! $stream->eof() && $depth > 0) {
+            $stream->skipTrivia();
+            $tok = $stream->current();
+            if ($tok === null) {
+                break;
+            }
+
+            if ($tok->id === \T_ATTRIBUTE) {
+                $stream->skipAttributeGroups();
+
+                continue;
+            }
+
+            if (TokenStream::isOpenBrace($tok)) {
+                $depth++;
+                $stream->advance();
+
+                continue;
+            }
+
+            if (TokenStream::isCloseBrace($tok)) {
+                $depth--;
+                $stream->advance();
+
+                continue;
+            }
+
+            if ($depth === 1 && $tok->id === \T_FUNCTION) {
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($stream->currentText() === '&') {
+                    $stream->advance();
+                    $stream->skipTrivia();
+                }
+                $nameTok = $stream->current();
+                if ($nameTok !== null && TokenStream::isIdentifierLike($nameTok) && strtolower($nameTok->text) === '__construct') {
+                    return $nameTok;
+                }
+
+                continue;
+            }
+
+            $stream->advance();
+        }
+
+        return null;
+    }
+
+    /**
+     * Emits primary constructor patches either in-place (Case A: exact 1:1 line numbers)
+     * or relocated immediately after `{` (Case B: with `extends`/`implements` & optional `parent::__construct(...)`).
+     *
+     * @param list<DocblockTag> $ctorTags
+     * @param array{code: string, relocations: list<array{srcStart: int, srcEnd: int, relGenStart: int, relGenEnd: int}>}|null $relocatedParams
+     * @param array{code: string, relocations: list<array{srcStart: int, srcEnd: int, relGenStart: int, relGenEnd: int}>}|null $relocatedParentArgs
+     */
+    private function emitPrimaryConstructorPatches(
+        int $declStartOffset,
+        bool $relocated,
+        int $ctorOpenPos,
+        int $ctorClosePos,
+        int $ctorEnd,
+        bool $hasSpaceBeforeParen,
+        int $bodyOpenPos,
+        array $ctorTags,
+        ?array $relocatedParams,
+        ?array $relocatedParentArgs,
+        ?int $parentArgsStart,
+        ?int $parentArgsEnd,
+    ): void {
+        $classIndent = $this->lspMode ? TphpSyntax::extractLineIndent($this->source, $declStartOffset) : '';
+        $memberIndent = $this->lspMode ? ($classIndent . '    ') : '';
+        $doc = $this->buildSynthesizedDocblock($ctorTags, $memberIndent);
+
+        if (! $relocated) {
+            if ($this->lspMode) {
+                $prefix = $this->nl . $classIndent . '{' . $this->nl . $memberIndent;
+                $docOffset = \strlen($prefix);
+                $replacement = $prefix . $doc['text'] . 'public function __construct(';
+            } else {
+                $prefix = ($hasSpaceBeforeParen ? '{ ' : ' { ');
+                $docOffset = \strlen($prefix);
+                $replacement = $prefix . $doc['text'] . 'public function __construct(';
+            }
+
+            /** @var list<array{srcStart: int, srcEnd: int, relGenStart: int, relGenEnd: int}> $openRels */
+            $openRels = [];
+            foreach ($doc['relocations'] as $rel) {
+                $openRels[] = [
+                    'srcStart' => $rel['srcStart'],
+                    'srcEnd' => $rel['srcEnd'],
+                    'relGenStart' => $docOffset + $rel['relGenStart'],
+                    'relGenEnd' => $docOffset + $rel['relGenEnd'],
+                ];
+            }
+
+            $this->patches->add($ctorOpenPos, $ctorOpenPos + 1, $replacement, $openRels);
+            $this->patches->add($ctorClosePos, $ctorClosePos + 1, ') {}');
+            $nextAfterBrace = $this->source[$bodyOpenPos + 1] ?? '';
+            $braceReplacement = ($ctorClosePos + 1 === $bodyOpenPos && $nextAfterBrace === '}') ? ' ' : '';
+            $this->patches->add($bodyOpenPos, $bodyOpenPos + 1, $braceReplacement);
+
+            return;
+        }
+
+        $paramsCode = $relocatedParams !== null ? $relocatedParams['code'] : '()';
+        $parentArgsCode = $relocatedParentArgs !== null ? $relocatedParentArgs['code'] : null;
+
+        if (! $this->lspMode) {
+            $squishedParams = self::collapsePhpSliceToSingleLine($paramsCode);
+            $squishedParentArgs = $parentArgsCode !== null
+                ? self::collapsePhpSliceToSingleLine($parentArgsCode)
+                : null;
+
+            $ctorBody = $squishedParentArgs !== null
+                ? (' { parent::__construct' . $squishedParentArgs . '; }')
+                : ' {}';
+            $nextAfterBrace = $this->source[$bodyOpenPos + 1] ?? '';
+            $trailingSpace = ($nextAfterBrace !== '' && $nextAfterBrace !== ' ' && $nextAfterBrace !== "\t" && $nextAfterBrace !== "\n" && $nextAfterBrace !== "\r")
+                ? ' '
+                : '';
+            $insertion = ' ' . $doc['text'] . 'public function __construct' . $squishedParams . $ctorBody . $trailingSpace;
+
+            $ctorOrigNewlines = substr_count($this->stream->slice($ctorOpenPos, $ctorEnd), "\n");
+            $parentOrigNewlines = ($parentArgsStart !== null && $parentArgsEnd !== null)
+                ? substr_count($this->stream->slice($parentArgsStart, $parentArgsEnd), "\n")
+                : 0;
+            $remainingBudget = substr_count($insertion, "\n");
+
+            $ctorKeepNewlines = max(0, $ctorOrigNewlines - $remainingBudget);
+            $remainingBudget = max(0, $remainingBudget - ($ctorOrigNewlines - $ctorKeepNewlines));
+            $parentKeepNewlines = max(0, $parentOrigNewlines - $remainingBudget);
+
+            $this->patches->add(
+                $ctorOpenPos,
+                $ctorEnd,
+                $ctorKeepNewlines > 0 ? str_repeat($this->nl, $ctorKeepNewlines) : '',
+            );
+
+            if ($parentArgsStart !== null && $parentArgsEnd !== null) {
+                $this->patches->add(
+                    $parentArgsStart,
+                    $parentArgsEnd,
+                    $parentKeepNewlines > 0 ? str_repeat($this->nl, $parentKeepNewlines) : '',
+                );
+            }
+
+            $this->patches->add($bodyOpenPos + 1, $bodyOpenPos + 1, $insertion);
+
+            return;
+        }
+
+        $this->replacePreservingLines($ctorOpenPos, $ctorEnd, '');
+        if ($parentArgsStart !== null && $parentArgsEnd !== null) {
+            $this->replacePreservingLines($parentArgsStart, $parentArgsEnd, '');
+        }
+
+        /** @var list<array{srcStart: int, srcEnd: int, relGenStart: int, relGenEnd: int}> $relocations */
+        $relocations = [];
+        $buf = $this->nl . $memberIndent;
+
+        $docOffset = \strlen($buf);
+        $buf .= $doc['text'];
+        foreach ($doc['relocations'] as $rel) {
+            $relocations[] = [
+                'srcStart' => $rel['srcStart'],
+                'srcEnd' => $rel['srcEnd'],
+                'relGenStart' => $docOffset + $rel['relGenStart'],
+                'relGenEnd' => $docOffset + $rel['relGenEnd'],
+            ];
+        }
+
+        $buf .= 'public function __construct';
+        $paramsOffset = \strlen($buf);
+        $buf .= $paramsCode;
+        if ($relocatedParams !== null) {
+            foreach ($relocatedParams['relocations'] as $rel) {
+                $relocations[] = [
+                    'srcStart' => $rel['srcStart'],
+                    'srcEnd' => $rel['srcEnd'],
+                    'relGenStart' => $paramsOffset + $rel['relGenStart'],
+                    'relGenEnd' => $paramsOffset + $rel['relGenEnd'],
+                ];
+            }
+        }
+
+        if ($relocatedParentArgs !== null) {
+            $buf .= ' { parent::__construct';
+            $argsOffset = \strlen($buf);
+            $buf .= $relocatedParentArgs['code'];
+            foreach ($relocatedParentArgs['relocations'] as $rel) {
+                $relocations[] = [
+                    'srcStart' => $rel['srcStart'],
+                    'srcEnd' => $rel['srcEnd'],
+                    'relGenStart' => $argsOffset + $rel['relGenStart'],
+                    'relGenEnd' => $argsOffset + $rel['relGenEnd'],
+                ];
+            }
+            $buf .= '; }';
+        } else {
+            $buf .= ' {}';
+        }
+
+        $this->patches->add($bodyOpenPos + 1, $bodyOpenPos + 1, $buf, $relocations);
+    }
+
+    /**
+     * @param list<DocblockTag> $tags
+     *
+     * @return array{
+     *     text: string,
+     *     relocations: list<array{srcStart: int, srcEnd: int, relGenStart: int, relGenEnd: int}>
+     * }
+     */
+    private function buildSynthesizedDocblock(array $tags, string $memberIndent): array
+    {
+        if ($tags === []) {
+            return ['text' => '', 'relocations' => []];
+        }
+
+        $tmpPatches = new PatchSet();
+        DocblockMerger::addDocblockPatch(
+            $tmpPatches,
+            0,
+            null,
+            $tags,
+            expandMultiline: $this->lspMode,
+            lineIndent: $memberIndent,
+            nl: $this->nl,
+        );
+
+        $applied = $tmpPatches->applyWithSegments('');
+        $text = $applied['code'];
+
+        /** @var list<array{srcStart: int, srcEnd: int, relGenStart: int, relGenEnd: int}> $relocations */
+        $relocations = [];
+        foreach ($applied['relocations'] as $rel) {
+            $relocations[] = [
+                'srcStart' => $rel['srcStart'],
+                'srcEnd' => $rel['srcEnd'],
+                'relGenStart' => $rel['genStart'],
+                'relGenEnd' => $rel['genEnd'],
+            ];
+        }
+
+        if ($this->lspMode && \count($tags) === 1 && str_ends_with($text, ' */ ')) {
+            $text = substr($text, 0, -1) . $this->nl . $memberIndent;
+        }
+
+        return ['text' => $text, 'relocations' => $relocations];
+    }
+
+    /**
+     * Applies a local PatchSet (with absolute offsets inside [$sliceStart, $sliceEnd))
+     * to the slice and returns the transformed string plus exact relocation spans.
+     *
+     * @return array{
+     *     code: string,
+     *     relocations: list<array{srcStart: int, srcEnd: int, relGenStart: int, relGenEnd: int}>
+     * }
+     */
+    private function applySubPatchesToSlice(PatchSet $subPatches, int $sliceStart, int $sliceEnd): array
+    {
+        $slice = $this->stream->slice($sliceStart, $sliceEnd);
+        $shifted = new PatchSet();
+
+        foreach ($subPatches->all() as $patch) {
+            $relStart = $patch->startOffset - $sliceStart;
+            $relEnd = $patch->endOffset - $sliceStart;
+            if ($relStart < 0 || $relEnd > \strlen($slice)) {
+                continue;
+            }
+            if ($patch->priority < 0) {
+                $shifted->prepend($relStart, $relEnd, $patch->replacement, $patch->relocations);
+            } else {
+                $shifted->add($relStart, $relEnd, $patch->replacement, $patch->relocations);
+            }
+        }
+
+        $applied = $shifted->applyWithSegments($slice);
+        /** @var list<array{srcStart: int, srcEnd: int, relGenStart: int, relGenEnd: int}> $relocations */
+        $relocations = [];
+
+        $srcCursor = 0;
+        $genCursor = 0;
+        foreach ($applied['segments'] as $seg) {
+            if ($seg['srcStart'] > $srcCursor) {
+                $unchangedLen = $seg['srcStart'] - $srcCursor;
+                $relocations[] = [
+                    'srcStart' => $sliceStart + $srcCursor,
+                    'srcEnd' => $sliceStart + $seg['srcStart'],
+                    'relGenStart' => $genCursor,
+                    'relGenEnd' => $genCursor + $unchangedLen,
+                ];
+            }
+            $srcCursor = $seg['srcEnd'];
+            $genCursor = $seg['genEnd'];
+        }
+
+        $sliceLen = \strlen($slice);
+        if ($srcCursor < $sliceLen) {
+            $tailLen = $sliceLen - $srcCursor;
+            $relocations[] = [
+                'srcStart' => $sliceStart + $srcCursor,
+                'srcEnd' => $sliceStart + $sliceLen,
+                'relGenStart' => $genCursor,
+                'relGenEnd' => $genCursor + $tailLen,
+            ];
+        }
+
+        foreach ($applied['relocations'] as $subRel) {
+            $relocations[] = [
+                'srcStart' => $subRel['srcStart'],
+                'srcEnd' => $subRel['srcEnd'],
+                'relGenStart' => $subRel['genStart'],
+                'relGenEnd' => $subRel['genEnd'],
+            ];
+        }
+
+        return [
+            'code' => $applied['code'],
+            'relocations' => $relocations,
+        ];
+    }
+
+    /**
+     * Collapses newlines in a transpiled PHP slice safely using Zend tokens (100% regex-free),
+     * converting `//` and `#` comments to `/* ... * /` and preserving string literals and heredocs verbatim.
+     */
+    private static function collapsePhpSliceToSingleLine(string $phpSlice): string
+    {
+        if (! str_contains($phpSlice, "\n") && ! str_contains($phpSlice, "\r")) {
+            return $phpSlice;
+        }
+
+        /** @var list<PhpToken> $tokens */
+        $tokens = PhpToken::tokenize('<?php ' . $phpSlice);
+        $count = \count($tokens);
+        $out = '';
+        $inHeredoc = false;
+        $afterLineComment = false;
+
+        for ($i = 1; $i < $count; $i++) {
+            $tok = $tokens[$i];
+
+            if ($tok->id === \T_START_HEREDOC) {
+                $inHeredoc = true;
+                $afterLineComment = false;
+                $out .= $tok->text;
+
+                continue;
+            }
+
+            if ($tok->id === \T_END_HEREDOC) {
+                $inHeredoc = false;
+                $out .= $tok->text;
+
+                continue;
+            }
+
+            if ($inHeredoc) {
+                $out .= $tok->text;
+
+                continue;
+            }
+
+            if ($tok->id === \T_WHITESPACE) {
+                if ($afterLineComment || str_contains($tok->text, "\n") || str_contains($tok->text, "\r")) {
+                    $out .= ' ';
+                    $afterLineComment = false;
+                } else {
+                    $out .= $tok->text;
+                }
+
+                continue;
+            }
+
+            if ($afterLineComment) {
+                $out .= ' ';
+                $afterLineComment = false;
+            }
+
+            if ($tok->id === \T_COMMENT) {
+                if (str_starts_with($tok->text, '//')) {
+                    $body = trim(str_replace('*/', '* /', substr($tok->text, 2)));
+                    if ($body !== '') {
+                        $out .= '/* ' . $body . ' */';
+                    }
+                    $afterLineComment = true;
+                } elseif (str_starts_with($tok->text, '#') && ! str_starts_with($tok->text, '#[')) {
+                    $body = trim(str_replace('*/', '* /', substr($tok->text, 1)));
+                    if ($body !== '') {
+                        $out .= '/* ' . $body . ' */';
+                    }
+                    $afterLineComment = true;
+                } else {
+                    $out .= str_replace(["\r\n", "\r", "\n"], ' ', $tok->text);
+                }
+
+                continue;
+            }
+
+            if ($tok->id === \T_DOC_COMMENT) {
+                $out .= str_replace(["\r\n", "\r", "\n"], ' ', $tok->text);
+
+                continue;
+            }
+
+            $out .= $tok->text;
+        }
+
+        return $out;
     }
 
     /**
