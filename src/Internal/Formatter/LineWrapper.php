@@ -292,7 +292,11 @@ final class LineWrapper
             $beforeTargetIdx = $beforeAngleIdx !== null ? TphpSyntax::previousSignificantIndex($stream, $beforeAngleIdx) : null;
             $beforeTarget = $beforeTargetIdx !== null ? $stream->tokenAt($beforeTargetIdx) : null;
 
-            if ($beforeTarget?->id === \T_FUNCTION || ($beforeTarget?->text === '&' && $beforeTargetIdx !== null && TphpSyntax::previousSignificantToken($stream, $beforeTargetIdx)?->id === \T_FUNCTION)) {
+            if (
+                $beforeTarget?->id === \T_FUNCTION
+                || $beforeTarget?->id === \T_CLASS
+                || ($beforeTarget?->text === '&' && $beforeTargetIdx !== null && TphpSyntax::previousSignificantToken($stream, $beforeTargetIdx)?->id === \T_FUNCTION)
+            ) {
                 return 'param';
             }
 
@@ -336,7 +340,7 @@ final class LineWrapper
         $prev2Idx = TphpSyntax::previousSignificantIndex($stream, $prevIdx);
         $prev2 = $prev2Idx !== null ? $stream->tokenAt($prev2Idx) : null;
 
-        if ($prev2?->id === \T_FUNCTION) {
+        if ($prev2?->id === \T_FUNCTION || $prev2?->id === \T_CLASS) {
             return 'param';
         }
 

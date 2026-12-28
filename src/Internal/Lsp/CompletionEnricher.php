@@ -875,7 +875,7 @@ final class CompletionEnricher
             self::collectForwardClassAliases($tokens, $cursorTokenIdx, $count, \count($scopeStack) - 1, $forwardFrameIndices, $found);
         }
 
-        if ($pendingCallableHeader) {
+        if ($pendingCallableHeader || $pendingClassLike) {
             self::collectUpcomingCallableBodyAliases($tokens, $cursorTokenIdx, $count, $found);
         }
 
@@ -1243,6 +1243,7 @@ final class CompletionEnricher
         $inClassLikeHeader = false;
         $inExtendsOrImplements = false;
         $pendingClassLike = false;
+        $pendingClassTemplate = false;
         $pendingCallableHeader = false;
         $pendingTypeAliasHeader = false;
         $justClosedCallableParen = false;
@@ -1291,19 +1292,29 @@ final class CompletionEnricher
             }
 
             if ($tok->id === \T_PUBLIC || $tok->id === \T_PROTECTED || $tok->id === \T_PRIVATE) {
-                while (
-                    $delimStack !== []
-                    && \in_array(self::topDelim($delimStack)['kind'], ['callable_paren', 'shape', 'type_paren', 'paren', 'generic_args', 'generic_decl'], true)
-                ) {
-                    array_pop($delimStack);
+                $nextSigAfterVis = ($i + 1 < $sigCount) ? $sigTokens[$i + 1] : null;
+                $isInCallableParam = $delimStack !== [] && self::topDelim($delimStack)['kind'] === 'callable_paren';
+                $isMemberBoundary = $nextSigAfterVis !== null && (
+                    $nextSigAfterVis->id === \T_FUNCTION
+                    || $nextSigAfterVis->id === \T_CONST
+                    || $nextSigAfterVis->id === \T_STATIC
+                );
+
+                if (! $isInCallableParam || $isMemberBoundary) {
+                    while (
+                        $delimStack !== []
+                        && \in_array(self::topDelim($delimStack)['kind'], ['callable_paren', 'shape', 'type_paren', 'paren', 'generic_args', 'generic_decl'], true)
+                    ) {
+                        array_pop($delimStack);
+                    }
+                    $inReturnType = false;
+                    $inAliasRhs = false;
+                    $inMutates = false;
+                    $inTemplateBound = false;
+                    $justClosedCallableParen = false;
+                    $justClosedTemplateDecl = false;
+                    $atStatementStart = true;
                 }
-                $inReturnType = false;
-                $inAliasRhs = false;
-                $inMutates = false;
-                $inTemplateBound = false;
-                $justClosedCallableParen = false;
-                $justClosedTemplateDecl = false;
-                $atStatementStart = true;
             }
 
             if ($tok->text === ';' || $tok->id === \T_OPEN_TAG || $tok->id === \T_CLOSE_TAG) {
@@ -1317,6 +1328,7 @@ final class CompletionEnricher
                 $inClassLikeHeader = false;
                 $inExtendsOrImplements = false;
                 $pendingClassLike = false;
+                $pendingClassTemplate = false;
                 $pendingCallableHeader = false;
                 $pendingTypeAliasHeader = false;
                 $justClosedCallableParen = false;
@@ -1349,6 +1361,7 @@ final class CompletionEnricher
                     $blockKind = $pendingClassLike ? 'classlike' : 'block';
                     $delimStack[] = ['kind' => $blockKind, 'line' => $line, 'inType' => false, 'seenVarOrEq' => false, 'expectBound' => false];
                     $pendingClassLike = false;
+                    $pendingClassTemplate = false;
                     $inClassLikeHeader = false;
                     $inExtendsOrImplements = false;
                     $inReturnType = false;
@@ -1386,7 +1399,11 @@ final class CompletionEnricher
             }
 
             if ($tok->text === '(') {
-                $isCallableParam = $pendingCallableHeader || $justClosedTemplateDecl;
+                $isPrimaryCtorParen = $pendingClassLike
+                    && ! $inExtendsOrImplements
+                    && $prevSig !== null
+                    && $prevSig->id !== \T_CLASS;
+                $isCallableParam = $pendingCallableHeader || $justClosedTemplateDecl || $isPrimaryCtorParen;
                 if (! $isCallableParam && $prevSig !== null) {
                     $pLower = strtolower($prevSig->text);
                     if (
@@ -1410,6 +1427,7 @@ final class CompletionEnricher
                     $delimStack[] = ['kind' => 'paren', 'line' => $line, 'inType' => false, 'seenVarOrEq' => false, 'expectBound' => false];
                 }
 
+                $pendingClassTemplate = false;
                 $pendingCallableHeader = false;
                 $justClosedTemplateDecl = false;
                 $justClosedCallableParen = false;
@@ -1459,7 +1477,8 @@ final class CompletionEnricher
             }
 
             if ($tok->text === '<') {
-                $isTemplateDecl = $pendingClassLike || $pendingCallableHeader || $pendingTypeAliasHeader;
+                $isTemplateDecl = $pendingClassTemplate || $pendingCallableHeader || $pendingTypeAliasHeader;
+                $pendingClassTemplate = false;
                 if (! $isTemplateDecl && $atStatementStart && $prevSig === null) {
                     $isTemplateDecl = true;
                 } elseif (! $isTemplateDecl && $prevSig !== null && ($prevSig->text === '=' || $prevSig->text === ',' || $prevSig->text === '(' || $prevSig->id === \T_RETURN || $prevSig->id === \T_DOUBLE_ARROW)) {
@@ -1510,6 +1529,7 @@ final class CompletionEnricher
 
             if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && $prevSig?->id !== \T_DOUBLE_COLON) {
                 $pendingClassLike = true;
+                $pendingClassTemplate = true;
                 $inClassLikeHeader = true;
                 $inPropertyType = false;
                 $atStatementStart = false;
@@ -1529,6 +1549,7 @@ final class CompletionEnricher
 
             if ($tok->id === \T_EXTENDS || $tok->id === \T_IMPLEMENTS) {
                 $inExtendsOrImplements = true;
+                $pendingClassTemplate = false;
                 $inPropertyType = false;
                 $atStatementStart = false;
                 $i++;

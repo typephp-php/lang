@@ -37,6 +37,11 @@ use TypePHP\Lang\Lang;
  *     prevIndentLevel: int,
  *     prevContinuation: bool,
  *     prevOperatorContIndent: ?int,
+ *     prevPendingClassLike: bool,
+ *     prevPendingDeclBlock: bool,
+ *     prevInHeaderBeforeBrace: bool,
+ *     prevForceSameLineBrace: bool,
+ *     prevInExtendsOrImplements: bool,
  *     closingIndent: int,
  *     seenVarOrEq: bool,
  *     expectBound: bool,
@@ -444,7 +449,7 @@ final class Formatter
             $isTemplateDeclOpen = false;
             if ($text === '<' && ! $inAttr) {
                 if (
-                    $pendingClassLike
+                    ($pendingClassLike && ! $inExtendsOrImplements)
                     || $pendingNamedCallable
                     || $pendingClosureOrFn
                     || $pendingTypeAlias
@@ -464,7 +469,7 @@ final class Formatter
                 }
             }
 
-            $insideHeaderSubDelim = $topKind === 'callable_paren'
+            $insideHeaderSubDelim = ($topKind === 'callable_paren' && $topFrame !== null && ! $topFrame['seenVarOrEq'])
                 || $topKind === 'generic_args'
                 || $topKind === 'generic_decl'
                 || $topKind === 'shape'
@@ -846,6 +851,11 @@ final class Formatter
                     'prevIndentLevel' => 0,
                     'prevContinuation' => false,
                     'prevOperatorContIndent' => $operatorContIndent,
+                    'prevPendingClassLike' => false,
+                    'prevPendingDeclBlock' => false,
+                    'prevInHeaderBeforeBrace' => false,
+                    'prevForceSameLineBrace' => false,
+                    'prevInExtendsOrImplements' => false,
                     'closingIndent' => 0,
                     'seenVarOrEq' => false,
                     'expectBound' => false,
@@ -944,7 +954,13 @@ final class Formatter
                     $kind = 'shape';
                 } elseif ($pendingClassLike) {
                     $kind = 'classlike';
-                } elseif ($pendingPropertyHook && ! $pendingClosureOrFn && $inClasslike) {
+                } elseif (
+                    ! $pendingClosureOrFn
+                    && (
+                        ($pendingPropertyHook && $inClasslike)
+                        || ($topKind === 'callable_paren' && $topFrame !== null && $topFrame['seenVarOrEq'] && self::looksLikePropertyHookBraceAhead($items, $i, $count))
+                    )
+                ) {
                     $kind = 'hook';
                 }
 
@@ -980,6 +996,11 @@ final class Formatter
                     'prevIndentLevel' => $prevIndentLevel,
                     'prevContinuation' => $prevContinuation,
                     'prevOperatorContIndent' => $prevOperatorContIndent,
+                    'prevPendingClassLike' => false,
+                    'prevPendingDeclBlock' => false,
+                    'prevInHeaderBeforeBrace' => false,
+                    'prevForceSameLineBrace' => false,
+                    'prevInExtendsOrImplements' => false,
                     'closingIndent' => $closingIndent,
                     'seenVarOrEq' => false,
                     'expectBound' => false,
@@ -1049,6 +1070,7 @@ final class Formatter
                     $pendingNamedCallable
                     || $pendingClosureOrFn
                     || $justClosedTemplateDecl
+                    || ($pendingClassLike && ! $inExtendsOrImplements && $pendingDeclBlock)
                     || ($prev !== null && isset(TphpSyntax::CALLABLE_KEYWORDS[strtolower($prev['text'])]) && $inTypeSlot)
                     || ($prev !== null && strtolower($prev['text']) === 'set' && ($inClasslike || $topKind === 'hook'))
                 ) {
@@ -1076,6 +1098,11 @@ final class Formatter
                     'prevIndentLevel' => $prevIndentLevel,
                     'prevContinuation' => $prevContinuation,
                     'prevOperatorContIndent' => $prevOperatorContIndent,
+                    'prevPendingClassLike' => $pendingClassLike,
+                    'prevPendingDeclBlock' => $pendingDeclBlock,
+                    'prevInHeaderBeforeBrace' => $inHeaderBeforeBrace,
+                    'prevForceSameLineBrace' => $forceSameLineBrace,
+                    'prevInExtendsOrImplements' => $inExtendsOrImplements,
                     'closingIndent' => $closingIndent,
                     'seenVarOrEq' => false,
                     'expectBound' => false,
@@ -1085,6 +1112,11 @@ final class Formatter
                     'ternaryDepth' => 0,
                 ];
 
+                $pendingClassLike = false;
+                $pendingDeclBlock = false;
+                $inHeaderBeforeBrace = false;
+                $forceSameLineBrace = false;
+                $inExtendsOrImplements = false;
                 $pendingNamedCallable = false;
                 $pendingClosureOrFn = false;
                 $justClosedCallableParen = false;
@@ -1099,13 +1131,24 @@ final class Formatter
                         $continuationActive = $popped['prevContinuation'];
                     }
                     $operatorContIndent = $popped['prevOperatorContIndent'];
+                    $pendingClassLike = $popped['prevPendingClassLike'];
+                    $pendingDeclBlock = $popped['prevPendingDeclBlock'];
+                    $inHeaderBeforeBrace = $popped['prevInHeaderBeforeBrace'];
+                    $forceSameLineBrace = $popped['prevForceSameLineBrace'];
+                    $inExtendsOrImplements = $popped['prevInExtendsOrImplements'];
+
                     if ($popped['kind'] === 'callable_paren' || $popped['kind'] === 'type_paren' || $popped['kind'] === 'use_paren') {
-                        $justClosedCallableParen = true;
-                        $justClosedCallableOnly = $popped['kind'] === 'callable_paren' || $popped['kind'] === 'use_paren';
+                        if (! $pendingClassLike) {
+                            $justClosedCallableParen = true;
+                            $justClosedCallableOnly = $popped['kind'] === 'callable_paren' || $popped['kind'] === 'use_paren';
+                        }
                         if (($popped['kind'] === 'callable_paren' || $popped['kind'] === 'use_paren') && $popped['multiline'] && $inHeaderBeforeBrace) {
                             $inHeaderBeforeBrace = false;
                             $forceSameLineBrace = true;
                         }
+                    } elseif ($popped['kind'] === 'paren' && $popped['multiline'] && $pendingClassLike && $inExtendsOrImplements && $inHeaderBeforeBrace) {
+                        $inHeaderBeforeBrace = false;
+                        $forceSameLineBrace = true;
                     }
                 }
                 $atStatementStart = false;
@@ -1128,6 +1171,11 @@ final class Formatter
                     'prevIndentLevel' => $prevIndentLevel,
                     'prevContinuation' => $prevContinuation,
                     'prevOperatorContIndent' => $prevOperatorContIndent,
+                    'prevPendingClassLike' => false,
+                    'prevPendingDeclBlock' => false,
+                    'prevInHeaderBeforeBrace' => false,
+                    'prevForceSameLineBrace' => false,
+                    'prevInExtendsOrImplements' => false,
                     'closingIndent' => $closingIndent,
                     'seenVarOrEq' => false,
                     'expectBound' => false,
@@ -1166,6 +1214,11 @@ final class Formatter
                     'prevIndentLevel' => $prevIndentLevel,
                     'prevContinuation' => $prevContinuation,
                     'prevOperatorContIndent' => $prevOperatorContIndent,
+                    'prevPendingClassLike' => false,
+                    'prevPendingDeclBlock' => false,
+                    'prevInHeaderBeforeBrace' => false,
+                    'prevForceSameLineBrace' => false,
+                    'prevInExtendsOrImplements' => false,
                     'closingIndent' => $closingIndent,
                     'seenVarOrEq' => false,
                     'expectBound' => false,
@@ -1250,6 +1303,8 @@ final class Formatter
                 $atStatementStart = false;
             } elseif (! $isIdentName && ! $inTypeSlot && ($tok->id === \T_EXTENDS || $tok->id === \T_IMPLEMENTS)) {
                 $inExtendsOrImplements = true;
+                $justClosedCallableParen = false;
+                $justClosedCallableOnly = false;
                 $atStatementStart = false;
             } elseif (! $isIdentName && ! $inTypeSlot && ($tok->id === \T_CASE || $tok->id === \T_DEFAULT)) {
                 if ($inClasslike && $tok->id === \T_CASE && $atStatementStart) {
@@ -1945,6 +2000,67 @@ final class Formatter
     private static function isEmptyBracesAhead(array $items, int $openIdx, int $count): bool
     {
         return $openIdx + 1 < $count && $items[$openIdx + 1]['text'] === '}';
+    }
+
+    /**
+     * Checks whether a `{` inside a parameter list opens a PHP 8.4 promoted property hook
+     * block (`{ get ... }` / `{ set ... }`) rather than a closure or match default body.
+     *
+     * @param list<FmtToken> $items
+     */
+    private static function looksLikePropertyHookBraceAhead(array $items, int $openIdx, int $count): bool
+    {
+        $j = $openIdx + 1;
+
+        while ($j < $count) {
+            $tok = $items[$j]['tok'];
+            $txt = $items[$j]['text'];
+
+            if ($tok->id === \T_COMMENT || $tok->id === \T_DOC_COMMENT) {
+                $j++;
+
+                continue;
+            }
+
+            if ($tok->id === \T_ATTRIBUTE) {
+                $depth = 1;
+                $j++;
+                while ($j < $count && $depth > 0) {
+                    if ($items[$j]['text'] === '[' || $items[$j]['tok']->id === \T_ATTRIBUTE) {
+                        $depth++;
+                    } elseif ($items[$j]['text'] === ']') {
+                        $depth--;
+                    }
+                    $j++;
+                }
+
+                continue;
+            }
+
+            if ($tok->id === \T_FINAL || $txt === '&') {
+                $j++;
+
+                continue;
+            }
+
+            if (TokenStream::isIdentifierLike($tok)) {
+                $lower = strtolower($txt);
+                if ($lower === 'get' || $lower === 'set') {
+                    $next = $j + 1 < $count ? $items[$j + 1] : null;
+
+                    return $next !== null && (
+                        $next['text'] === '('
+                        || $next['text'] === '{'
+                        || $next['text'] === ';'
+                        || $next['tok']->id === \T_DOUBLE_ARROW
+                    );
+                }
+            }
+
+            return false;
+        }
+
+        return false;
     }
 
     /**
