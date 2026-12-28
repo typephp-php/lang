@@ -22,7 +22,7 @@ use TypePHP\Lang\TranspileResult;
  */
 final class Transpiler
 {
-    public const CACHE_VERSION = '3';
+    public const CACHE_VERSION = '4';
 
     private const CONTROL_PAREN_TOKENS = [
         \T_IF => true,
@@ -97,6 +97,13 @@ final class Transpiler
      * @var list<TranspileError>
      */
     private array $diagnostics = [];
+
+    /**
+     * Source byte offsets of closure/arrow assignment variables that received a synthesized `@var \Closure` tag in LSP mode.
+     *
+     * @var list<int>
+     */
+    private array $syntheticClosureVarOffsets = [];
 
     private string $namespace = '';
 
@@ -291,6 +298,7 @@ final class Transpiler
             code: $applied['code'],
             sourceMap: $sourceMap,
             diagnostics: $transpiler->diagnostics,
+            syntheticClosureVarOffsets: $transpiler->syntheticClosureVarOffsets,
         );
     }
 
@@ -680,6 +688,13 @@ final class Transpiler
                 ) {
                     $this->recordByRefAliasIfTyped($tok);
                     if ($this->tryProcessStatementVarNew()) {
+                        $pendingAttrStartIdx = null;
+                        $pendingAttrStartOffset = null;
+                        $atStatementStart = false;
+
+                        continue;
+                    }
+                    if ($this->lspMode && $this->tryProcessAssignedClosure()) {
                         $pendingAttrStartIdx = null;
                         $pendingAttrStartOffset = null;
                         $atStatementStart = false;
@@ -1974,8 +1989,13 @@ final class Transpiler
         }
     }
 
-    private function processClosure(int $declStartOffset, ?PhpToken $existingDoc, bool $isStatic): void
-    {
+    private function processClosure(
+        int $declStartOffset,
+        ?PhpToken $existingDoc,
+        bool $isStatic,
+        ?string $hoistForVar = null,
+        ?DocblockTag &$hoistedTag = null,
+    ): void {
         $stream = $this->stream;
         $stream->advance();
         $stream->skipTrivia();
@@ -2011,8 +2031,10 @@ final class Transpiler
         $this->scopeAliasUnguardedDeps = [];
 
         try {
+            /** @var list<array{name: string, nameStart: int, nameEnd: int, bound: ?string, boundStart: ?int, boundEnd: ?int, default: ?string, defaultStart: ?int, defaultEnd: ?int, line: int}> $templateParts */
+            $templateParts = [];
             if (TphpSyntax::isGenericOpenToken($stream->current())) {
-                $tpl = $this->parseTemplateDeclarationList(allowVariance: false);
+                $tpl = $this->parseTemplateDeclarationList(allowVariance: false, templateParts: $templateParts);
                 foreach ($tpl['tags'] as $tag) {
                     $this->headerTags[] = $tag;
                 }
@@ -2023,11 +2045,13 @@ final class Transpiler
             $this->aliasNativeTypes = $this->prescanCallableBodyAliases($this->templates, $prevAliases, $declaredInClosure);
             $this->localDeclaredAliases = [...$prevLocalDeclared, ...$declaredInClosure];
 
+            /** @var list<array{type: ?string, isRich: bool, isByRef: bool, isOut: bool, isVariadic: bool, hasDefault: bool, startOffset: ?int, endOffset: ?int, line: int}>|null $callableParamDocs */
+            $callableParamDocs = $hoistForVar !== null ? [] : null;
             $stream->skipTrivia();
             $this->enclosingScopeStartIdx = $stream->index();
             $this->inheritedOuterVars = [];
             if ($stream->currentText() === '(') {
-                foreach ($this->processParameterList() as $tag) {
+                foreach ($this->processParameterList(callableParamDocs: $callableParamDocs) as $tag) {
                     $this->headerTags[] = $tag;
                 }
             }
@@ -2039,12 +2063,25 @@ final class Transpiler
                 $this->consumeClosureUseAndInheritTypedVars($prevTypedVars);
             }
 
+            /** @var TypeExpression|null $parsedReturnType */
+            $parsedReturnType = null;
             $stream->skipTrivia();
             if ($stream->currentText() === ':') {
-                $retTag = $this->processReturnType();
+                $retTag = $this->processReturnType($parsedReturnType);
                 if ($retTag !== null) {
                     $this->headerTags[] = $retTag;
                 }
+            }
+
+            if ($hoistForVar !== null) {
+                $hoistedTag = $this->buildClosureVarSignature(
+                    $hoistForVar,
+                    $templateParts,
+                    $callableParamDocs ?? [],
+                    $parsedReturnType,
+                    $isTopLevelDecl,
+                    $declaredInClosure,
+                );
             }
 
             $stream->skipTrivia();
@@ -2083,8 +2120,13 @@ final class Transpiler
         }
     }
 
-    private function processArrowFunction(int $declStartOffset, ?PhpToken $existingDoc, bool $isStatic): void
-    {
+    private function processArrowFunction(
+        int $declStartOffset,
+        ?PhpToken $existingDoc,
+        bool $isStatic,
+        ?string $hoistForVar = null,
+        ?DocblockTag &$hoistedTag = null,
+    ): void {
         $stream = $this->stream;
         $fnIdx = $stream->index();
         $fnTok = $stream->advance();
@@ -2126,8 +2168,10 @@ final class Transpiler
         $this->scopeAliasUnguardedDeps = [];
 
         try {
+            /** @var list<array{name: string, nameStart: int, nameEnd: int, bound: ?string, boundStart: ?int, boundEnd: ?int, default: ?string, defaultStart: ?int, defaultEnd: ?int, line: int}> $templateParts */
+            $templateParts = [];
             if (TphpSyntax::isGenericOpenToken($stream->current())) {
-                $tpl = $this->parseTemplateDeclarationList(allowVariance: false);
+                $tpl = $this->parseTemplateDeclarationList(allowVariance: false, templateParts: $templateParts);
                 foreach ($tpl['tags'] as $tag) {
                     $this->headerTags[] = $tag;
                 }
@@ -2142,11 +2186,13 @@ final class Transpiler
             $paramMixedFlags = [];
             /** @var list<string> $paramNames */
             $paramNames = [];
+            /** @var list<array{type: ?string, isRich: bool, isByRef: bool, isOut: bool, isVariadic: bool, hasDefault: bool, startOffset: ?int, endOffset: ?int, line: int}>|null $callableParamDocs */
+            $callableParamDocs = $hoistForVar !== null ? [] : null;
             $afterCloseParenOffset = $stream->currentOffset();
 
             $stream->skipTrivia();
             if ($stream->currentText() === '(') {
-                foreach ($this->processParameterList([], $paramMixedFlags, null, $paramNames) as $tag) {
+                foreach ($this->processParameterList([], $paramMixedFlags, null, $paramNames, callableParamDocs: $callableParamDocs) as $tag) {
                     $this->headerTags[] = $tag;
                 }
                 $afterCloseParenOffset = $stream->currentOffset();
@@ -2161,12 +2207,25 @@ final class Transpiler
                 );
             }
 
+            /** @var TypeExpression|null $parsedReturnType */
+            $parsedReturnType = null;
             $stream->skipTrivia();
             if ($stream->currentText() === ':') {
-                $retTag = $this->processReturnType();
+                $retTag = $this->processReturnType($parsedReturnType);
                 if ($retTag !== null) {
                     $this->headerTags[] = $retTag;
                 }
+            }
+
+            if ($hoistForVar !== null) {
+                $hoistedTag = $this->buildClosureVarSignature(
+                    $hoistForVar,
+                    $templateParts,
+                    $callableParamDocs ?? [],
+                    $parsedReturnType,
+                    $isTopLevelDecl,
+                    $declaredInArrow,
+                );
             }
 
             $stream->skipTrivia();
@@ -2241,6 +2300,8 @@ final class Transpiler
         ?int $pendingAttrStartIdx,
         ?int $pendingAttrStartOffset,
         bool $arrowHasThisScope,
+        ?string $hoistForVar = null,
+        ?DocblockTag &$hoistedTag = null,
     ): bool {
         $stream = $this->stream;
         $cp = $stream->checkpoint();
@@ -2257,8 +2318,11 @@ final class Transpiler
         $prevTypedVars = $this->typedVars;
         $isTopLevelDecl = ($prevScopeKind === 'file');
 
+        /** @var list<array{name: string, nameStart: int, nameEnd: int, bound: ?string, boundStart: ?int, boundEnd: ?int, default: ?string, defaultStart: ?int, defaultEnd: ?int, line: int}> $templateParts */
+        $templateParts = [];
+
         try {
-            $tpl = $this->parseTemplateDeclarationList(allowVariance: false, emitPatch: false);
+            $tpl = $this->parseTemplateDeclarationList(allowVariance: false, emitPatch: false, templateParts: $templateParts);
         } catch (TranspileError) {
             $this->templates = $prevTemplates;
             $stream->rollback($cp);
@@ -2333,16 +2397,30 @@ final class Transpiler
             $paramMixedFlags = [];
             /** @var list<string> $paramNames */
             $paramNames = [];
-            foreach ($this->processParameterList([], $paramMixedFlags, null, $paramNames) as $tag) {
+            /** @var list<array{type: ?string, isRich: bool, isByRef: bool, isOut: bool, isVariadic: bool, hasDefault: bool, startOffset: ?int, endOffset: ?int, line: int}>|null $callableParamDocs */
+            $callableParamDocs = $hoistForVar !== null ? [] : null;
+            foreach ($this->processParameterList([], $paramMixedFlags, null, $paramNames, callableParamDocs: $callableParamDocs) as $tag) {
                 $arrowTags[] = $tag;
             }
 
+            /** @var TypeExpression|null $parsedReturnType */
+            $parsedReturnType = null;
             $stream->skipTrivia();
             if ($stream->currentText() === ':') {
-                $retTag = $this->processReturnType();
+                $retTag = $this->processReturnType($parsedReturnType);
                 if ($retTag !== null) {
                     $arrowTags[] = $retTag;
                 }
+            }
+
+            if ($hoistForVar !== null) {
+                $hoistedTag = $this->buildClosureVarSignature(
+                    $hoistForVar,
+                    $templateParts,
+                    $callableParamDocs ?? [],
+                    $parsedReturnType,
+                    $isTopLevelDecl,
+                );
             }
 
             $docSearchIdx = $pendingAttrStartIdx ?? ($staticIdx ?? $openIdx);
@@ -2393,12 +2471,17 @@ final class Transpiler
      * Parses `<[covariant|contravariant] T [of Bound] [= Default], ...>`, patches `<...>` away
      * (unless `$emitPatch` is false for speculative lookahead), and registers template names in `$this->templates`.
      *
+     * @param list<array{name: string, nameStart: int, nameEnd: int, bound: ?string, boundStart: ?int, boundEnd: ?int, default: ?string, defaultStart: ?int, defaultEnd: ?int, line: int}> $templateParts
+     *
      * @return array{tags: list<DocblockTag>, endOffset: int, duplicateErrors: list<TranspileError>}
      *
      * @throws TranspileError
      */
-    private function parseTemplateDeclarationList(bool $allowVariance = true, bool $emitPatch = true): array
-    {
+    private function parseTemplateDeclarationList(
+        bool $allowVariance = true,
+        bool $emitPatch = true,
+        array &$templateParts = [],
+    ): array {
         $stream = $this->stream;
         $openTok = $stream->current();
         if ($openTok !== null && $openTok->id === \T_IS_NOT_EQUAL && $openTok->text === '<>') {
@@ -2417,7 +2500,7 @@ final class Transpiler
             throw new TranspileError('Generic template declaration `<>` cannot be empty', $stream->sourceFile(), $openLine);
         }
 
-        /** @var list<array{tagName: string, name: string, nameStart: int, nameEnd: int, bound: ?string, boundStart: ?int, boundEnd: ?int, default: ?string, defaultStart: ?int, defaultEnd: ?int}> $parsedEntries */
+        /** @var list<array{tagName: string, name: string, nameStart: int, nameEnd: int, bound: ?string, boundStart: ?int, boundEnd: ?int, default: ?string, defaultStart: ?int, defaultEnd: ?int, line: int}> $parsedEntries */
         $parsedEntries = [];
         /** @var array<string, true> $seenInList */
         $seenInList = [];
@@ -2521,6 +2604,7 @@ final class Transpiler
             $tName = $tok->text;
             $tNameStart = $tok->pos;
             $tNameEnd = $tok->pos + \strlen($tName);
+            $tNameLine = $tok->line;
             $isDuplicate = isset($seenInList[$tName]);
             if ($isDuplicate) {
                 $dupError = new TranspileError(
@@ -2624,6 +2708,7 @@ final class Transpiler
                     'default' => $defaultDoc,
                     'defaultStart' => $defaultStart,
                     'defaultEnd' => $defaultEnd,
+                    'line' => $tNameLine,
                 ];
             }
 
@@ -2699,6 +2784,18 @@ final class Transpiler
             }
 
             $tags[] = new DocblockTag($tag, $rels);
+            $templateParts[] = [
+                'name' => $entry['name'],
+                'nameStart' => $entry['nameStart'],
+                'nameEnd' => $entry['nameEnd'],
+                'bound' => $entry['bound'],
+                'boundStart' => $entry['boundStart'],
+                'boundEnd' => $entry['boundEnd'],
+                'default' => $entry['default'],
+                'defaultStart' => $entry['defaultStart'],
+                'defaultEnd' => $entry['defaultEnd'],
+                'line' => $entry['line'],
+            ];
         }
 
         return [
@@ -2716,6 +2813,7 @@ final class Transpiler
      * @param list<bool> $paramMixedFlags
      * @param list<string> $paramNames
      * @param list<array{name: string, line: int, startOffset: int, endOffset: int}> $unpromotedPrimaryParams
+     * @param list<array{type: ?string, isRich: bool, isByRef: bool, isOut: bool, isVariadic: bool, hasDefault: bool, startOffset: ?int, endOffset: ?int, line: int}>|null $callableParamDocs
      *
      * @return list<DocblockTag>
      *
@@ -2729,6 +2827,7 @@ final class Transpiler
         bool $isPrimaryConstructor = false,
         bool $allowUnpromotedPrimaryParams = false,
         array &$unpromotedPrimaryParams = [],
+        ?array &$callableParamDocs = null,
     ): array {
         $stream = $this->stream;
         $openLine = $stream->currentLine();
@@ -2966,6 +3065,22 @@ final class Transpiler
             }
             $paramIndex++;
 
+            $stream->skipTrivia();
+            $paramHasDefault = $stream->currentText() === '=';
+            if ($callableParamDocs !== null) {
+                $callableParamDocs[] = [
+                    'type' => $paramType?->phpDocType,
+                    'isRich' => $paramType !== null && $paramType->isRich,
+                    'isByRef' => $isByRef,
+                    'isOut' => $isOut,
+                    'isVariadic' => $isVariadic,
+                    'hasDefault' => $paramHasDefault,
+                    'startOffset' => $paramType?->startOffset,
+                    'endOffset' => $paramType?->endOffset,
+                    'line' => $paramType !== null ? $paramType->startLine : ($varTok !== null ? $varTok->line : $openLine),
+                ];
+            }
+
             $promotedRichDocType = ($isPromoted && $paramType !== null && $paramType->isRich) ? $paramType->phpDocType : null;
             $hasPromotedHooks = false;
             $hasPromotedSetHook = false;
@@ -3008,8 +3123,10 @@ final class Transpiler
 
     /**
      * Parses `: ReturnType` after a parameter list, lowering rich types to native PHP.
+     *
+     * @param-out TypeExpression $parsedReturnType
      */
-    private function processReturnType(): ?DocblockTag
+    private function processReturnType(?TypeExpression &$parsedReturnType = null): ?DocblockTag
     {
         $stream = $this->stream;
         $stream->advance();
@@ -3020,6 +3137,7 @@ final class Transpiler
             throw new TranspileError('Expected return type after `:`', $stream->sourceFile(), $stream->currentLine());
         }
 
+        $parsedReturnType = $retType;
         $this->recordUsedFileAliases($retType->phpDocType);
 
         if (! $retType->isRich) {
@@ -5060,10 +5178,11 @@ final class Transpiler
      * Expands non-recursive, non-generic local file-level aliases inline for bare top-level script statements.
      *
      * @param array<string, true> $expandingStack
+     * @param array<string, true> $excluded
      *
      * @throws TranspileError
      */
-    private function expandFileAliasesForTopLevel(string $phpDoc, int $line, array $expandingStack): string
+    private function expandFileAliasesForTopLevel(string $phpDoc, int $line, array $expandingStack, array $excluded = []): string
     {
         $len = \strlen($phpDoc);
         $out = '';
@@ -5157,6 +5276,7 @@ final class Transpiler
                     && $nextChar !== '\\'
                     && $prevTwo !== '::'
                     && ! $isShapeKey
+                    && ! isset($excluded[$ident])
                     && isset($this->fileAliases[$ident])
                 ) {
                     $entry = $this->fileAliases[$ident];
@@ -5184,7 +5304,7 @@ final class Transpiler
 
                     $nextStack = $expandingStack;
                     $nextStack[$ident] = true;
-                    $expanded = $this->expandFileAliasesForTopLevel((string) $entry['phpDocRhs'], $line, $nextStack);
+                    $expanded = $this->expandFileAliasesForTopLevel((string) $entry['phpDocRhs'], $line, $nextStack, $excluded);
 
                     $needsParens = self::hasTopLevelUnionOrIntersection($expanded)
                         && ($prevChar === '?' || $prevChar === '&' || $nextChar === '&' || $nextChar === '[');
@@ -7630,6 +7750,279 @@ final class Transpiler
                 $param['endOffset'],
             ));
         }
+    }
+
+    /**
+     * In `lspMode`, hoists `@var \Closure<...>(...): ... $var` onto statement-level closure/arrow
+     * assignments that declare templates or rich `.tphp` types and have no existing `@var` tag.
+     */
+    private function tryProcessAssignedClosure(): bool
+    {
+        $stream = $this->stream;
+        $varTok = $stream->current();
+        if ($varTok === null || $varTok->id !== \T_VARIABLE || $varTok->text === '$this' || isset($this->typedVars[$varTok->text])) {
+            return false;
+        }
+
+        $eqTok = $stream->peekSignificant(1);
+        $rhsTok = $stream->peekSignificant(2);
+        if ($eqTok === null || $eqTok->text !== '=' || $rhsTok === null) {
+            return false;
+        }
+
+        $isPossibleClosure = $rhsTok->id === \T_FUNCTION
+            || $rhsTok->id === \T_FN
+            || $rhsTok->id === \T_STATIC
+            || $rhsTok->text === '<';
+        if (! $isPossibleClosure) {
+            return false;
+        }
+
+        $varIdx = $stream->index();
+        $existingDoc = $stream->findPrecedingDocblock($varIdx);
+        if (
+            $existingDoc !== null
+            && (
+                str_contains($existingDoc->text, '@var')
+                || str_contains($existingDoc->text, '@phpstan-var')
+                || str_contains($existingDoc->text, '@psalm-var')
+            )
+        ) {
+            return false;
+        }
+
+        $startCp = $stream->checkpoint();
+        $stream->advance();
+        $stream->skipTrivia();
+        $stream->advance();
+        $stream->skipTrivia();
+
+        $isStatic = false;
+        $staticTok = null;
+        $staticIdx = null;
+
+        if ($stream->currentId() === \T_STATIC && ! TphpSyntax::startsHyphenatedType($stream)) {
+            $afterStatic = $stream->peekSignificant(1);
+            if (
+                $afterStatic === null
+                || (
+                    $afterStatic->id !== \T_FUNCTION
+                    && $afterStatic->id !== \T_FN
+                    && $afterStatic->text !== '<'
+                )
+            ) {
+                $stream->rollback($startCp);
+
+                return false;
+            }
+
+            $isStatic = true;
+            $staticTok = $stream->current();
+            $staticIdx = $stream->index();
+            $stream->advance();
+            $stream->skipTrivia();
+        }
+
+        $curr = $stream->current();
+        if ($curr === null) {
+            $stream->rollback($startCp);
+
+            return false;
+        }
+
+        $declIdx = $staticIdx ?? $stream->index();
+        $declOffset = $staticTok !== null ? $staticTok->pos : $curr->pos;
+        $innerDoc = $stream->findPrecedingDocblock($declIdx);
+        /** @var DocblockTag|null $hoistedTag */
+        $hoistedTag = null;
+
+        if ($curr->id === \T_FUNCTION) {
+            $this->processClosure($declOffset, $innerDoc, $isStatic, $varTok->text, $hoistedTag);
+        } elseif ($curr->id === \T_FN) {
+            $this->processArrowFunction($declOffset, $innerDoc, $isStatic, $varTok->text, $hoistedTag);
+        } elseif (
+            $curr->text === '<'
+            && $this->canStartShorthandGenericArrow($stream->index())
+        ) {
+            if (! $this->tryProcessShorthandGenericArrow($staticTok, $staticIdx, null, null, ! $isStatic && $this->hasThisScope, $varTok->text, $hoistedTag)) {
+                $stream->rollback($startCp);
+
+                return false;
+            }
+        } else {
+            $stream->rollback($startCp);
+
+            return false;
+        }
+
+        if ($hoistedTag !== null) {
+            $stream->skipTrivia();
+            if ($stream->currentText() === ';') {
+                $this->addDocblock($varTok->pos, $existingDoc, [$hoistedTag]);
+                $this->syntheticClosureVarOffsets[] = $varTok->pos;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Synthesizes `@var \Closure<...>(...): ... $var` when a closure/arrow declares templates
+     * or rich `.tphp` types; returns `null` for plain PHP signatures or unsupported forms.
+     *
+     * @param list<array{name: string, nameStart: int, nameEnd: int, bound: ?string, boundStart: ?int, boundEnd: ?int, default: ?string, defaultStart: ?int, defaultEnd: ?int, line: int}> $templateParts
+     * @param list<array{type: ?string, isRich: bool, isByRef: bool, isOut: bool, isVariadic: bool, hasDefault: bool, startOffset: ?int, endOffset: ?int, line: int}> $paramDocs
+     * @param array<string, true> $closureLocalAliases
+     */
+    private function buildClosureVarSignature(
+        string $varName,
+        array $templateParts,
+        array $paramDocs,
+        ?TypeExpression $parsedReturnType,
+        bool $isOuterFileScope,
+        array $closureLocalAliases = [],
+    ): ?DocblockTag {
+        $hasTemplates = $templateParts !== [];
+        $hasRich = $parsedReturnType !== null && $parsedReturnType->isRich;
+
+        foreach ($paramDocs as $param) {
+            if ($param['isOut'] || $param['isByRef']) {
+                return null;
+            }
+            if ($param['isRich']) {
+                $hasRich = true;
+            }
+        }
+
+        if (! $hasTemplates && ! $hasRich) {
+            return null;
+        }
+
+        $excluded = $this->templates + $this->localDeclaredAliases;
+        $resolveType = function (string $phpDoc, int $line) use ($excluded, $isOuterFileScope, $closureLocalAliases): ?string {
+            if ($closureLocalAliases !== []) {
+                foreach (TphpSyntax::extractPhpDocTypeIdentifiers($phpDoc, $this->templates) as $ident) {
+                    if (isset($closureLocalAliases[$ident])) {
+                        return null;
+                    }
+                }
+            }
+
+            if (! $isOuterFileScope || $this->fileAliases === []) {
+                return $phpDoc;
+            }
+
+            try {
+                return $this->expandFileAliasesForTopLevel($phpDoc, $line, [], $excluded);
+            } catch (TranspileError) {
+                return null;
+            }
+        };
+
+        $buf = '@var \Closure';
+        /** @var list<array{srcStart: int, srcEnd: int, tagRelStart: int, tagRelEnd: int}> $rels */
+        $rels = [];
+
+        if ($templateParts !== []) {
+            $buf .= '<';
+            foreach ($templateParts as $idx => $tpl) {
+                if ($idx > 0) {
+                    $buf .= ', ';
+                }
+                $nameStart = \strlen($buf);
+                $buf .= $tpl['name'];
+                $rels[] = [
+                    'srcStart' => $tpl['nameStart'],
+                    'srcEnd' => $tpl['nameEnd'],
+                    'tagRelStart' => $nameStart,
+                    'tagRelEnd' => $nameStart + \strlen($tpl['name']),
+                ];
+
+                if ($tpl['bound'] !== null && $tpl['boundStart'] !== null && $tpl['boundEnd'] !== null) {
+                    $resolvedBound = $resolveType($tpl['bound'], $tpl['line']);
+                    if ($resolvedBound === null) {
+                        return null;
+                    }
+                    $buf .= ' of ';
+                    $boundStart = \strlen($buf);
+                    $buf .= $resolvedBound;
+                    $rels[] = [
+                        'srcStart' => $tpl['boundStart'],
+                        'srcEnd' => $tpl['boundEnd'],
+                        'tagRelStart' => $boundStart,
+                        'tagRelEnd' => $boundStart + \strlen($resolvedBound),
+                    ];
+                }
+
+                if ($tpl['default'] !== null && $tpl['defaultStart'] !== null && $tpl['defaultEnd'] !== null) {
+                    $resolvedDefault = $resolveType($tpl['default'], $tpl['line']);
+                    if ($resolvedDefault === null) {
+                        return null;
+                    }
+                    $buf .= ' = ';
+                    $defaultStart = \strlen($buf);
+                    $buf .= $resolvedDefault;
+                    $rels[] = [
+                        'srcStart' => $tpl['defaultStart'],
+                        'srcEnd' => $tpl['defaultEnd'],
+                        'tagRelStart' => $defaultStart,
+                        'tagRelEnd' => $defaultStart + \strlen($resolvedDefault),
+                    ];
+                }
+            }
+            $buf .= '>';
+        }
+
+        $buf .= '(';
+        foreach ($paramDocs as $idx => $param) {
+            if ($idx > 0) {
+                $buf .= ', ';
+            }
+            if ($param['type'] !== null && $param['startOffset'] !== null && $param['endOffset'] !== null) {
+                $resolvedParam = $resolveType($param['type'], $param['line']);
+                if ($resolvedParam === null) {
+                    return null;
+                }
+                $paramStart = \strlen($buf);
+                $buf .= $resolvedParam;
+                $rels[] = [
+                    'srcStart' => $param['startOffset'],
+                    'srcEnd' => $param['endOffset'],
+                    'tagRelStart' => $paramStart,
+                    'tagRelEnd' => $paramStart + \strlen($resolvedParam),
+                ];
+            } else {
+                $buf .= 'mixed';
+            }
+
+            if ($param['isVariadic']) {
+                $buf .= '...';
+            } elseif ($param['hasDefault']) {
+                $buf .= '=';
+            }
+        }
+
+        $buf .= '): ';
+        if ($parsedReturnType !== null) {
+            $resolvedRet = $resolveType($parsedReturnType->phpDocType, $parsedReturnType->startLine);
+            if ($resolvedRet === null) {
+                return null;
+            }
+            $retStart = \strlen($buf);
+            $buf .= $resolvedRet;
+            $rels[] = [
+                'srcStart' => $parsedReturnType->startOffset,
+                'srcEnd' => $parsedReturnType->endOffset,
+                'tagRelStart' => $retStart,
+                'tagRelEnd' => $retStart + \strlen($resolvedRet),
+            ];
+        } else {
+            $buf .= 'mixed';
+        }
+
+        $buf .= ' ' . $varName;
+
+        return new DocblockTag($buf, $rels);
     }
 
     /**

@@ -380,7 +380,7 @@ final class ShadowChecker
         $realShadow = realpath($shadowRoot);
         $normShadow = UriMapper::normalizePath($realShadow !== false ? $realShadow : $shadowRoot);
 
-        /** @var array<string, array{source: string, code: string, map: SourceMap, genLineStarts: list<int>}|null> $mapCache */
+        /** @var array<string, array{source: string, code: string, map: SourceMap, genLineStarts: list<int>, syntheticVarLines: array<int, true>}|null> $mapCache */
         $mapCache = [];
         /** @var list<CheckDiagnostic> $remapped */
         $remapped = [];
@@ -429,11 +429,19 @@ final class ShadowChecker
                             $src = @file_get_contents($tphpAbs);
                             if (\is_string($src)) {
                                 $res = Lang::transpileWithMap($src, $tphpAbs, tolerant: true, lspMode: true);
+                                /** @var array<int, true> $syntheticVarLines */
+                                $syntheticVarLines = [];
+                                foreach ($res->syntheticClosureVarOffsets as $srcOffset) {
+                                    $genOffset = $res->sourceMap->toGeneratedOffset($srcOffset);
+                                    $genLine1 = substr_count(substr($res->code, 0, $genOffset), "\n") + 1;
+                                    $syntheticVarLines[$genLine1] = true;
+                                }
                                 $mapCache[$tphpAbs] = [
                                     'source' => $src,
                                     'code' => $res->code,
                                     'map' => $res->sourceMap,
                                     'genLineStarts' => self::computeLineStarts($res->code),
+                                    'syntheticVarLines' => $syntheticVarLines,
                                 ];
                             } else {
                                 $mapCache[$tphpAbs] = null;
@@ -442,6 +450,15 @@ final class ShadowChecker
 
                         $entry = $mapCache[$tphpAbs];
                         $diag['file'] = $tphpRel;
+
+                        if (
+                            $entry !== null
+                            && $diag['source'] === 'phpstan'
+                            && $diag['code'] === 'varTag.nativeType'
+                            && isset($entry['syntheticVarLines'][$diag['line']])
+                        ) {
+                            continue;
+                        }
 
                         if ($entry !== null && $diag['line'] > 0) {
                             $mappedPos = self::remapSinglePosition(

@@ -13,11 +13,13 @@ final class TranspileResult
 {
     /**
      * @param list<TranspileError> $diagnostics
+     * @param list<int> $syntheticClosureVarOffsets Source byte offsets of assignments receiving synthesized `@var \Closure` tags in LSP mode
      */
     public function __construct(
         public readonly string $code,
         public readonly SourceMap $sourceMap,
         public readonly array $diagnostics = [],
+        public readonly array $syntheticClosureVarOffsets = [],
     ) {
     }
 
