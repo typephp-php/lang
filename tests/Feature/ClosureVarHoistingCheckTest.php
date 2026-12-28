@@ -31,6 +31,7 @@ $nested = fn (positive-int $x): (non-empty-string) => positive-int => fn (string
 $long = function (non-empty-string $s, int $n = 0): non-empty-string {
     return $s;
 };
+$retOnly = fn (): list<int> => [1, 2, 3, '4'];
 $plain = fn (int $n): int => $n * 2;
 
 /** @var callable(): list<int> */
@@ -48,8 +49,9 @@ TPHP;
             ->and($lsp->code)->toContain('@var \Closure<T>(T): T $shorthand')
             ->and($lsp->code)->toContain('@var \Closure(positive-int): (\Closure(non-empty-string): positive-int) $nested')
             ->and($lsp->code)->toContain('@var \Closure(non-empty-string, int=): non-empty-string $long')
+            ->and($lsp->code)->toContain('@var \Closure(): list<int> $retOnly')
             ->and($lsp->code)->not()->toContain('@var \Closure(int): int $plain')
-            ->and($lsp->code)->not()->toContain('@var \Closure()')
+            ->and($lsp->code)->not()->toContain('$manual */')
             ->and($lsp->syntheticClosureVarOffsets)->toHaveCount(5)
         ;
     });
@@ -97,11 +99,12 @@ $okNested = $makeAdder(10)(5);
 $badPick = $pick(true);
 $badDouble = $double(-5);
 $badNested = $makeAdder(10)(-5);
+$badReturnClosure = fn (): list<int> => [1, 2, 3, '4'];
 
 /** @var callable(): list<int> */
 $userBadVar = fn () => [1, 2, 3, '4'];
 
-var_dump($okPick, $okDouble, $okShort, $okNested, $badPick, $badDouble, $badNested, $userBadVar);
+var_dump($okPick, $okDouble, $okShort, $okNested, $badPick, $badDouble, $badNested, $badReturnClosure, $userBadVar);
 TPHP);
 
             $out = fopen('php://memory', 'r+');
@@ -137,7 +140,8 @@ TPHP);
                 ->and($byLine[15] ?? [])->toContain('argument.type')
                 ->and($byLine[16] ?? [])->toContain('argument.type')
                 ->and($byLine[17] ?? [])->toContain('argument.type')
-                ->and($byLine[20] ?? [])->toContain('varTag.nativeType')
+                ->and($byLine[18] ?? [])->toContain('varTag.nativeType')
+                ->and($byLine[21] ?? [])->toContain('varTag.nativeType')
             ;
         } finally {
             $vendorLink = $tmpDir . '/vendor';

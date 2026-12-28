@@ -22,7 +22,7 @@ use TypePHP\Lang\TranspileResult;
  */
 final class Transpiler
 {
-    public const CACHE_VERSION = '4';
+    public const CACHE_VERSION = '5';
 
     private const CONTROL_PAREN_TOKENS = [
         \T_IF => true,
@@ -1995,6 +1995,7 @@ final class Transpiler
         bool $isStatic,
         ?string $hoistForVar = null,
         ?DocblockTag &$hoistedTag = null,
+        bool &$hoistedTrackVarLine = false,
     ): void {
         $stream = $this->stream;
         $stream->advance();
@@ -2081,6 +2082,7 @@ final class Transpiler
                     $parsedReturnType,
                     $isTopLevelDecl,
                     $declaredInClosure,
+                    $hoistedTrackVarLine,
                 );
             }
 
@@ -2126,6 +2128,7 @@ final class Transpiler
         bool $isStatic,
         ?string $hoistForVar = null,
         ?DocblockTag &$hoistedTag = null,
+        bool &$hoistedTrackVarLine = false,
     ): void {
         $stream = $this->stream;
         $fnIdx = $stream->index();
@@ -2225,6 +2228,7 @@ final class Transpiler
                     $parsedReturnType,
                     $isTopLevelDecl,
                     $declaredInArrow,
+                    $hoistedTrackVarLine,
                 );
             }
 
@@ -2302,6 +2306,7 @@ final class Transpiler
         bool $arrowHasThisScope,
         ?string $hoistForVar = null,
         ?DocblockTag &$hoistedTag = null,
+        bool &$hoistedTrackVarLine = false,
     ): bool {
         $stream = $this->stream;
         $cp = $stream->checkpoint();
@@ -2420,6 +2425,8 @@ final class Transpiler
                     $callableParamDocs ?? [],
                     $parsedReturnType,
                     $isTopLevelDecl,
+                    [],
+                    $hoistedTrackVarLine,
                 );
             }
 
@@ -7835,16 +7842,17 @@ final class Transpiler
         $innerDoc = $stream->findPrecedingDocblock($declIdx);
         /** @var DocblockTag|null $hoistedTag */
         $hoistedTag = null;
+        $hoistedTrackVarLine = false;
 
         if ($curr->id === \T_FUNCTION) {
-            $this->processClosure($declOffset, $innerDoc, $isStatic, $varTok->text, $hoistedTag);
+            $this->processClosure($declOffset, $innerDoc, $isStatic, $varTok->text, $hoistedTag, $hoistedTrackVarLine);
         } elseif ($curr->id === \T_FN) {
-            $this->processArrowFunction($declOffset, $innerDoc, $isStatic, $varTok->text, $hoistedTag);
+            $this->processArrowFunction($declOffset, $innerDoc, $isStatic, $varTok->text, $hoistedTag, $hoistedTrackVarLine);
         } elseif (
             $curr->text === '<'
             && $this->canStartShorthandGenericArrow($stream->index())
         ) {
-            if (! $this->tryProcessShorthandGenericArrow($staticTok, $staticIdx, null, null, ! $isStatic && $this->hasThisScope, $varTok->text, $hoistedTag)) {
+            if (! $this->tryProcessShorthandGenericArrow($staticTok, $staticIdx, null, null, ! $isStatic && $this->hasThisScope, $varTok->text, $hoistedTag, $hoistedTrackVarLine)) {
                 $stream->rollback($startCp);
 
                 return false;
@@ -7859,7 +7867,9 @@ final class Transpiler
             $stream->skipTrivia();
             if ($stream->currentText() === ';') {
                 $this->addDocblock($varTok->pos, $existingDoc, [$hoistedTag]);
-                $this->syntheticClosureVarOffsets[] = $varTok->pos;
+                if ($hoistedTrackVarLine) {
+                    $this->syntheticClosureVarOffsets[] = $varTok->pos;
+                }
             }
         }
 
@@ -7881,7 +7891,10 @@ final class Transpiler
         ?TypeExpression $parsedReturnType,
         bool $isOuterFileScope,
         array $closureLocalAliases = [],
+        bool &$trackVarLine = false,
     ): ?DocblockTag {
+        $trackVarLine = false;
+        $hasNarrowedParam = false;
         $hasTemplates = $templateParts !== [];
         $hasRich = $parsedReturnType !== null && $parsedReturnType->isRich;
 
@@ -7890,6 +7903,7 @@ final class Transpiler
                 return null;
             }
             if ($param['isRich']) {
+                $hasNarrowedParam = true;
                 $hasRich = true;
             }
         }
@@ -8028,6 +8042,7 @@ final class Transpiler
         }
 
         $buf .= ' ' . $varName;
+        $trackVarLine = $hasNarrowedParam;
 
         return new DocblockTag($buf, $rels);
     }
