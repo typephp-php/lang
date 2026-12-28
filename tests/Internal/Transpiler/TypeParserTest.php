@@ -129,9 +129,9 @@ describe('TypeParser & NativeTypeLowerer', function () {
 
         expect($arrow->phpDocType)->toBe('\Closure(positive-int, non-empty-string): bool')
             ->and($arrow->nativePhpType)->toBe('\Closure')
-            ->and($nestedArrow->phpDocType)->toBe('\Closure(int): \Closure(string): \Closure(bool): positive-int')
+            ->and($nestedArrow->phpDocType)->toBe('\Closure(int): (\Closure(string): (\Closure(bool): positive-int))')
             ->and($nestedArrow->nativePhpType)->toBe('\Closure')
-            ->and($spacedCastArrow->phpDocType)->toBe('\Closure(int): \Closure(array): void')
+            ->and($spacedCastArrow->phpDocType)->toBe('\Closure(int): (\Closure(array): void)')
             ->and($spacedCastArrow->nativePhpType)->toBe('\Closure')
             ->and($variadicRefCallable->phpDocType)->toBe('Closure(int $a, string &$b, bool ...$rest): void')
             ->and($variadicRefCallable->nativePhpType)->toBe('\Closure')

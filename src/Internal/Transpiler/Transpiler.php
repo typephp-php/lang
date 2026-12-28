@@ -8008,6 +8008,10 @@ final class Transpiler
             if ($resolvedRet === null) {
                 return null;
             }
+            $wrapRet = TphpSyntax::shouldWrapCallableReturnType($resolvedRet);
+            if ($wrapRet) {
+                $buf .= '(';
+            }
             $retStart = \strlen($buf);
             $buf .= $resolvedRet;
             $rels[] = [
@@ -8016,6 +8020,9 @@ final class Transpiler
                 'tagRelStart' => $retStart,
                 'tagRelEnd' => $retStart + \strlen($resolvedRet),
             ];
+            if ($wrapRet) {
+                $buf .= ')';
+            }
         } else {
             $buf .= 'mixed';
         }

@@ -27,6 +27,7 @@ type PosId = positive-int;
 $double = static fn (PosId $num): PosId => $num * 2;
 $pick = fn<T of int|string>(T $x): T => $x;
 $shorthand = <T>(T $x): T => $x;
+$nested = fn (positive-int $x): (non-empty-string) => positive-int => fn (string $s): int => $x;
 $long = function (non-empty-string $s, int $n = 0): non-empty-string {
     return $s;
 };
@@ -36,21 +37,20 @@ $plain = fn (int $n): int => $n * 2;
 $manual = fn () => [1, 2, 3, '4'];
 TPHP;
 
-        // Runtime mode stays completely untouched
         $runtime = Transpiler::transpile($tphp, 'src/Closures.tphp');
         expect($runtime)->not()->toContain('@var \Closure');
 
-        // LSP mode hoists rich & generic closures only
         $lsp = Lang::transpileWithMap($tphp, 'src/Closures.tphp', tolerant: true, lspMode: true);
         expect($lsp->hasErrors())->toBeFalse()
             ->and(StreamWrapper::getParser()->parse($lsp->code))->not()->toBeNull()
             ->and($lsp->code)->toContain('@var \Closure(positive-int): positive-int $double')
             ->and($lsp->code)->toContain('@var \Closure<T of int|string>(T): T $pick')
             ->and($lsp->code)->toContain('@var \Closure<T>(T): T $shorthand')
+            ->and($lsp->code)->toContain('@var \Closure(positive-int): (\Closure(non-empty-string): positive-int) $nested')
             ->and($lsp->code)->toContain('@var \Closure(non-empty-string, int=): non-empty-string $long')
             ->and($lsp->code)->not()->toContain('@var \Closure(int): int $plain')
             ->and($lsp->code)->not()->toContain('@var \Closure()')
-            ->and($lsp->syntheticClosureVarOffsets)->toHaveCount(4)
+            ->and($lsp->syntheticClosureVarOffsets)->toHaveCount(5)
         ;
     });
 
@@ -87,24 +87,25 @@ namespace ClosureHoistDemo;
 $pick = fn<T of int|string>(T $x): T => $x;
 $double = static fn (positive-int $n): positive-int => $n * 2;
 $shorthand = <T of int>(T $x): T => $x;
+$makeAdder = fn (positive-int $base): (positive-int) => positive-int => fn (int $delta): int => $base + $delta;
 
 $okPick = $pick('hello');
 $okDouble = $double(21);
 $okShort = $shorthand(5);
+$okNested = $makeAdder(10)(5);
 
 $badPick = $pick(true);
 $badDouble = $double(-5);
+$badNested = $makeAdder(10)(-5);
 
 /** @var callable(): list<int> */
 $userBadVar = fn () => [1, 2, 3, '4'];
 
-var_dump($okPick, $okDouble, $okShort, $badPick, $badDouble, $userBadVar);
+var_dump($okPick, $okDouble, $okShort, $okNested, $badPick, $badDouble, $badNested, $userBadVar);
 TPHP);
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
 
             $exitCode = (new CheckCommand($tmpDir))->execute([
                 'check',
@@ -132,9 +133,11 @@ TPHP);
             expect(isset($byLine[5]))->toBeFalse()
                 ->and(isset($byLine[6]))->toBeFalse()
                 ->and(isset($byLine[7]))->toBeFalse()
-                ->and($byLine[13] ?? [])->toContain('argument.type')
-                ->and($byLine[14] ?? [])->toContain('argument.type')
-                ->and($byLine[17] ?? [])->toContain('varTag.nativeType')
+                ->and(isset($byLine[8]))->toBeFalse()
+                ->and($byLine[15] ?? [])->toContain('argument.type')
+                ->and($byLine[16] ?? [])->toContain('argument.type')
+                ->and($byLine[17] ?? [])->toContain('argument.type')
+                ->and($byLine[20] ?? [])->toContain('varTag.nativeType')
             ;
         } finally {
             $vendorLink = $tmpDir . '/vendor';
