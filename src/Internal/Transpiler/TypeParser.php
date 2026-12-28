@@ -1777,52 +1777,8 @@ final class TypeParser
 
     private static function formatArrowReturnPhpDoc(string $returnPhpDoc): string
     {
-        $len = \strlen($returnPhpDoc);
-        $paren = 0;
-        $brace = 0;
-        $bracket = 0;
-        $angle = 0;
-        $inQuote = null;
-
-        for ($i = 0; $i < $len; $i++) {
-            $ch = $returnPhpDoc[$i];
-
-            if ($inQuote !== null) {
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $i++;
-
-                    continue;
-                }
-                if ($ch === $inQuote) {
-                    $inQuote = null;
-                }
-
-                continue;
-            }
-
-            if ($ch === '\'' || $ch === '"') {
-                $inQuote = $ch;
-            } elseif ($ch === '(') {
-                $paren++;
-            } elseif ($ch === ')' && $paren > 0) {
-                $paren--;
-            } elseif ($ch === '{') {
-                $brace++;
-            } elseif ($ch === '}' && $brace > 0) {
-                $brace--;
-            } elseif ($ch === '[') {
-                $bracket++;
-            } elseif ($ch === ']' && $bracket > 0) {
-                $bracket--;
-            } elseif ($ch === '<') {
-                $angle++;
-            } elseif ($ch === '>' && $angle > 0) {
-                $angle--;
-            } elseif (($ch === '|' || $ch === '&') && $paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
-                return '(' . $returnPhpDoc . ')';
-            }
-        }
-
-        return $returnPhpDoc;
+        return TphpSyntax::shouldWrapCallableReturnType($returnPhpDoc)
+            ? ('(' . $returnPhpDoc . ')')
+            : $returnPhpDoc;
     }
 }

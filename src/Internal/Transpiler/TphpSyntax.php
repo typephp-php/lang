@@ -666,6 +666,89 @@ final class TphpSyntax
         return $tags;
     }
 
+    /**
+     * Returns true when `$phpDoc` must be wrapped in `(...)` if placed after `:` as the
+     * return type of a `Closure(...): ...` or `callable(...): ...` PHPDoc annotation
+     * (top-level `|`, `&`, or unparenthesized nested callable signatures).
+     */
+    public static function shouldWrapCallableReturnType(string $phpDoc): bool
+    {
+        $trimmed = trim($phpDoc);
+        if ($trimmed === '' || self::unwrapOuterParens($trimmed) !== $trimmed) {
+            return false;
+        }
+
+        $len = \strlen($trimmed);
+        $paren = 0;
+        $brace = 0;
+        $bracket = 0;
+        $angle = 0;
+        $inQuote = null;
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $trimmed[$i];
+            if ($inQuote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i++;
+
+                    continue;
+                }
+                if ($ch === $inQuote) {
+                    $inQuote = null;
+                }
+
+                continue;
+            }
+
+            if ($ch === '\'' || $ch === '"') {
+                $inQuote = $ch;
+            } elseif ($ch === '(') {
+                $paren++;
+            } elseif ($ch === ')' && $paren > 0) {
+                $paren--;
+            } elseif ($ch === '{') {
+                $brace++;
+            } elseif ($ch === '}' && $brace > 0) {
+                $brace--;
+            } elseif ($ch === '[') {
+                $bracket++;
+            } elseif ($ch === ']' && $bracket > 0) {
+                $bracket--;
+            } elseif ($ch === '<') {
+                $angle++;
+            } elseif ($ch === '>' && $angle > 0) {
+                $angle--;
+            } elseif (($ch === '|' || $ch === '&') && $paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                return true;
+            }
+        }
+
+        $check = ltrim($trimmed, "? \t");
+        $nameEnd = 0;
+        $checkLen = \strlen($check);
+        while ($nameEnd < $checkLen) {
+            $c = $check[$nameEnd];
+            if (ctype_alnum($c) || $c === '_' || $c === '\\' || $c === '-') {
+                $nameEnd++;
+            } else {
+                break;
+            }
+        }
+
+        if ($nameEnd === 0) {
+            return false;
+        }
+
+        $lowerName = strtolower(substr($check, 0, $nameEnd));
+        if (! isset(self::CALLABLE_KEYWORDS[$lowerName]) && $lowerName !== 'pure-closure' && $lowerName !== '\pure-closure') {
+            return false;
+        }
+
+        $rest = ltrim(substr($check, $nameEnd), " \t");
+
+        return str_starts_with($rest, '(') || str_starts_with($rest, '<');
+    }
+
     public static function unwrapOuterParens(string $text): string
     {
         while (\strlen($text) >= 2 && $text[0] === '(' && $text[\strlen($text) - 1] === ')') {

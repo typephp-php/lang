@@ -177,7 +177,7 @@ TPHP;
             ->and($unionRet->nativePhpType)->toBe('\Closure')
             ->and($intersectRet->phpDocType)->toBe('\Closure(int): (Countable&ArrayAccess)')
             ->and($intersectRet->nativePhpType)->toBe('\Closure')
-            ->and($curriedUnionRet->phpDocType)->toBe('\Closure(int): \Closure(string): (positive-int|false)')
+            ->and($curriedUnionRet->phpDocType)->toBe('\Closure(int): (\Closure(string): (positive-int|false))')
             ->and($curriedUnionRet->nativePhpType)->toBe('\Closure')
             ->and($outerUnion->phpDocType)->toBe('(\Closure(int): string)|null')
             ->and($outerUnion->nativePhpType)->toBe('\Closure|null')
