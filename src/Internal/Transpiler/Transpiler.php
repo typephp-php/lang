@@ -208,6 +208,13 @@ final class Transpiler
      */
     private array $inheritedOuterVars = [];
 
+    /**
+     * Explicitly typed parameter and local variable names (`$var`) in the active scope.
+     *
+     * @var array<string, true>
+     */
+    private array $typedVars = [];
+
     private function __construct(
         private readonly TokenStream $stream,
         private readonly PatchSet $patches,
@@ -340,6 +347,8 @@ final class Transpiler
                     $this->emittedFileAliasRelocations = [];
                     $this->declaredScopeAliases = [];
                     $this->scopeAliasUnguardedDeps = [];
+                    $prevTypedVars = $this->typedVars;
+                    $this->typedVars = [];
                     $atStatementStart = true;
 
                     $stream->skipTrivia();
@@ -354,6 +363,7 @@ final class Transpiler
                         $this->emittedFileAliasRelocations = [];
                         $this->declaredScopeAliases = [];
                         $this->scopeAliasUnguardedDeps = [];
+                        $this->typedVars = $prevTypedVars;
                     } else {
                         $this->prescanFileNamespaceAliases(stopAtCloseBrace: false);
                     }
@@ -667,13 +677,15 @@ final class Transpiler
                     $atStatementStart
                     && $this->scopeKind !== 'classlike'
                     && $tok->id === \T_VARIABLE
-                    && $this->tryProcessStatementVarNew()
                 ) {
-                    $pendingAttrStartIdx = null;
-                    $pendingAttrStartOffset = null;
-                    $atStatementStart = false;
+                    $this->recordByRefAliasIfTyped($tok);
+                    if ($this->tryProcessStatementVarNew()) {
+                        $pendingAttrStartIdx = null;
+                        $pendingAttrStartOffset = null;
+                        $atStatementStart = false;
 
-                    continue;
+                        continue;
+                    }
                 }
 
                 if (
@@ -1072,6 +1084,7 @@ final class Transpiler
         $prevLocalDeclared = $this->localDeclaredAliases;
         $prevScopeStartIdx = $this->enclosingScopeStartIdx;
         $prevInheritedOuterVars = $this->inheritedOuterVars;
+        $prevTypedVars = $this->typedVars;
         $isTopLevelDecl = ($prevScopeKind === 'file');
         if ($isTopLevelDecl) {
             $this->referencedFileAliases = [];
@@ -1084,6 +1097,7 @@ final class Transpiler
         $this->classMethodMap = [];
         $this->classPropMap = [];
         $this->hasThisScope = false;
+        $this->typedVars = [];
 
         $prevDeclaredScopeAliases = $this->declaredScopeAliases;
         $prevScopeAliasUnguardedDeps = $this->scopeAliasUnguardedDeps;
@@ -1219,6 +1233,7 @@ final class Transpiler
             $this->localDeclaredAliases = $prevLocalDeclared;
             $this->enclosingScopeStartIdx = $prevScopeStartIdx;
             $this->inheritedOuterVars = $prevInheritedOuterVars;
+            $this->typedVars = $prevTypedVars;
             if ($isTopLevelDecl) {
                 $this->referencedFileAliases = $prevReferenced;
             }
@@ -1274,6 +1289,7 @@ final class Transpiler
         $prevLocalDeclared = $this->localDeclaredAliases;
         $prevScopeStartIdx = $this->enclosingScopeStartIdx;
         $prevInheritedOuterVars = $this->inheritedOuterVars;
+        $prevTypedVars = $this->typedVars;
         $isTopLevelDecl = ($prevScopeKind === 'file');
         if ($isTopLevelDecl) {
             $this->referencedFileAliases = [];
@@ -1286,6 +1302,7 @@ final class Transpiler
         $this->classMethodMap = [];
         $this->classPropMap = [];
         $this->hasThisScope = false;
+        $this->typedVars = [];
 
         $prevDeclaredScopeAliases = $this->declaredScopeAliases;
         $prevScopeAliasUnguardedDeps = $this->scopeAliasUnguardedDeps;
@@ -1381,6 +1398,7 @@ final class Transpiler
             $this->localDeclaredAliases = $prevLocalDeclared;
             $this->enclosingScopeStartIdx = $prevScopeStartIdx;
             $this->inheritedOuterVars = $prevInheritedOuterVars;
+            $this->typedVars = $prevTypedVars;
             if ($isTopLevelDecl) {
                 $this->referencedFileAliases = $prevReferenced;
             }
@@ -1613,6 +1631,7 @@ final class Transpiler
         $prevLocalDeclared = $this->localDeclaredAliases;
         $prevScopeStartIdx = $this->enclosingScopeStartIdx;
         $prevInheritedOuterVars = $this->inheritedOuterVars;
+        $prevTypedVars = $this->typedVars;
         $isTopLevelDecl = ($prevScopeKind === 'file');
         if ($isTopLevelDecl) {
             $this->referencedFileAliases = [];
@@ -1621,6 +1640,7 @@ final class Transpiler
         $this->scopeKind = 'callable';
         $this->headerTags = [];
         $this->hasThisScope = $isMethod && ! $isStatic;
+        $this->typedVars = [];
 
         $prevDeclaredScopeAliases = $this->declaredScopeAliases;
         $prevScopeAliasUnguardedDeps = $this->scopeAliasUnguardedDeps;
@@ -1725,6 +1745,7 @@ final class Transpiler
             $this->localDeclaredAliases = $prevLocalDeclared;
             $this->enclosingScopeStartIdx = $prevScopeStartIdx;
             $this->inheritedOuterVars = $prevInheritedOuterVars;
+            $this->typedVars = $prevTypedVars;
             if ($isTopLevelDecl) {
                 $this->referencedFileAliases = $prevReferenced;
             }
@@ -1780,6 +1801,7 @@ final class Transpiler
         $prevLocalDeclared = $this->localDeclaredAliases;
         $prevScopeStartIdx = $this->enclosingScopeStartIdx;
         $prevInheritedOuterVars = $this->inheritedOuterVars;
+        $prevTypedVars = $this->typedVars;
         $isTopLevelDecl = ($prevScopeKind === 'file');
         if ($isTopLevelDecl) {
             $this->referencedFileAliases = [];
@@ -1788,6 +1810,7 @@ final class Transpiler
         $this->scopeKind = 'callable';
         $this->headerTags = [];
         $this->hasThisScope = $isStatic ? false : $prevHasThis;
+        $this->typedVars = [];
 
         $prevDeclaredScopeAliases = $this->declaredScopeAliases;
         $prevScopeAliasUnguardedDeps = $this->scopeAliasUnguardedDeps;
@@ -1820,7 +1843,7 @@ final class Transpiler
             if ($stream->currentId() === \T_USE) {
                 $stream->advance();
                 $stream->skipTrivia();
-                $stream->skipBalanced('(', ')');
+                $this->consumeClosureUseAndInheritTypedVars($prevTypedVars);
             }
 
             $stream->skipTrivia();
@@ -1860,6 +1883,7 @@ final class Transpiler
             $this->localDeclaredAliases = $prevLocalDeclared;
             $this->enclosingScopeStartIdx = $prevScopeStartIdx;
             $this->inheritedOuterVars = $prevInheritedOuterVars;
+            $this->typedVars = $prevTypedVars;
             if ($isTopLevelDecl) {
                 $this->referencedFileAliases = $prevReferenced;
             }
@@ -1890,12 +1914,14 @@ final class Transpiler
         $prevLocalDeclared = $this->localDeclaredAliases;
         $prevScopeStartIdx = $this->enclosingScopeStartIdx;
         $prevInheritedOuterVars = $this->inheritedOuterVars;
+        $prevTypedVars = $this->typedVars;
         $isTopLevelDecl = ($prevScopeKind === 'file');
         if ($isTopLevelDecl) {
             $this->referencedFileAliases = [];
         }
         $this->scopeKind = 'callable';
         $this->headerTags = [];
+        $this->typedVars = [];
 
         if ($isStatic) {
             $this->hasThisScope = false;
@@ -2005,6 +2031,7 @@ final class Transpiler
             $this->localDeclaredAliases = $prevLocalDeclared;
             $this->enclosingScopeStartIdx = $prevScopeStartIdx;
             $this->inheritedOuterVars = $prevInheritedOuterVars;
+            $this->typedVars = $prevTypedVars;
             if ($isTopLevelDecl) {
                 $this->referencedFileAliases = $prevReferenced;
             }
@@ -2034,6 +2061,7 @@ final class Transpiler
         $prevHasThis = $this->hasThisScope;
         $prevScopeKind = $this->scopeKind;
         $prevReferenced = $this->referencedFileAliases;
+        $prevTypedVars = $this->typedVars;
         $isTopLevelDecl = ($prevScopeKind === 'file');
 
         try {
@@ -2096,6 +2124,7 @@ final class Transpiler
 
         $this->hasThisScope = $arrowHasThisScope;
         $this->scopeKind = 'callable';
+        $this->typedVars = [];
         if ($isTopLevelDecl) {
             $this->referencedFileAliases = [];
         }
@@ -2160,6 +2189,7 @@ final class Transpiler
             $this->scopeKind = $prevScopeKind;
             $this->enclosingScopeStartIdx = $prevScopeStartIdx;
             $this->inheritedOuterVars = $prevInheritedOuterVars;
+            $this->typedVars = $prevTypedVars;
             if ($isTopLevelDecl) {
                 $this->referencedFileAliases = $prevReferenced;
             }
@@ -2600,6 +2630,9 @@ final class Transpiler
             $emittedNative = '';
 
             if ($paramType !== null) {
+                if ($varName !== null) {
+                    $this->typedVars[$varName] = true;
+                }
                 $this->recordUsedFileAliases($paramType->phpDocType);
                 $emittedNative = $paramType->nativePhpType;
                 if ($promotedInvariance === 'untyped' && $varTok !== null) {
@@ -3180,12 +3213,14 @@ final class Transpiler
         $prevHasThis = $this->hasThisScope;
         $prevScopeStartIdx = $this->enclosingScopeStartIdx;
         $prevInheritedOuterVars = $this->inheritedOuterVars;
+        $prevTypedVars = $this->typedVars;
 
         $this->scopeKind = 'hook';
         $this->headerTags = [];
         $this->hasThisScope = true;
         $this->enclosingScopeStartIdx = $stream->index();
         $this->inheritedOuterVars = [];
+        $this->typedVars = [];
 
         $hookStartIdx = null;
         $hookStartOffset = null;
@@ -3230,6 +3265,7 @@ final class Transpiler
                     $docOffset = $hookStartOffset ?? $tok->pos;
                     $hookStartIdx = null;
                     $hookStartOffset = null;
+                    $this->typedVars = [];
 
                     $stream->advance();
                     $stream->skipTrivia();
@@ -3285,6 +3321,7 @@ final class Transpiler
             $this->hasThisScope = $prevHasThis;
             $this->enclosingScopeStartIdx = $prevScopeStartIdx;
             $this->inheritedOuterVars = $prevInheritedOuterVars;
+            $this->typedVars = $prevTypedVars;
         }
     }
 
@@ -3364,7 +3401,7 @@ final class Transpiler
     {
         $stream = $this->stream;
         $varTok = $stream->current();
-        if ($varTok === null || $varTok->id !== \T_VARIABLE || $varTok->text === '$this') {
+        if ($varTok === null || $varTok->id !== \T_VARIABLE || $varTok->text === '$this' || isset($this->typedVars[$varTok->text])) {
             return false;
         }
 
@@ -3530,6 +3567,7 @@ final class Transpiler
                     'tagRelStart' => 5,
                     'tagRelEnd' => 5 + \strlen($resolvedLocalDoc),
                 ]]);
+                $this->typedVars[$vName] = true;
             }
 
             $this->addDocblock($startOffset, $existingDoc, $tags);
@@ -3547,6 +3585,7 @@ final class Transpiler
         if ($unknownTypeError !== null) {
             throw $unknownTypeError;
         }
+        $this->typedVars[$varTok->text] = true;
 
         $stream->advance();
         $stream->skipTrivia();
@@ -6599,6 +6638,80 @@ final class Transpiler
                 $stream->advance();
 
                 return;
+            }
+
+            $stream->advance();
+        }
+    }
+
+    private function recordByRefAliasIfTyped(PhpToken $varTok): void
+    {
+        if ($varTok->text === '$this' || $this->typedVars === []) {
+            return;
+        }
+
+        $stream = $this->stream;
+        if ($stream->peekSignificant(1)?->text !== '=' || $stream->peekSignificant(2)?->text !== '&') {
+            return;
+        }
+
+        $rhsVar = $stream->peekSignificant(3);
+        if (
+            $rhsVar !== null
+            && $rhsVar->id === \T_VARIABLE
+            && isset($this->typedVars[$rhsVar->text])
+            && $stream->peekSignificant(4)?->text === ';'
+        ) {
+            $this->typedVars[$varTok->text] = true;
+        }
+    }
+
+    /**
+     * @param array<string, true> $outerTypedVars
+     */
+    private function consumeClosureUseAndInheritTypedVars(array $outerTypedVars): void
+    {
+        $stream = $this->stream;
+        if ($stream->currentText() !== '(') {
+            return;
+        }
+
+        if ($outerTypedVars === []) {
+            $stream->skipBalanced('(', ')');
+
+            return;
+        }
+
+        $stream->advance();
+        $depth = 1;
+        $sawAmp = false;
+
+        while (! $stream->eof()) {
+            $t = $stream->current();
+            if ($t === null) {
+                break;
+            }
+
+            if ($t->text === '(') {
+                $depth++;
+            } elseif ($t->text === ')') {
+                $depth--;
+                if ($depth === 0) {
+                    $stream->advance();
+
+                    break;
+                }
+            } elseif ($depth === 1 && ! TokenStream::isTrivia($t)) {
+                if ($t->text === ',') {
+                    $sawAmp = false;
+                } elseif ($t->text === '&') {
+                    $sawAmp = true;
+                } elseif ($t->id === \T_VARIABLE) {
+                    if ($sawAmp && isset($outerTypedVars[$t->text])) {
+                        $this->typedVars[$t->text] = true;
+                    }
+                    $sawAmp = false;
+                }
             }
 
             $stream->advance();
