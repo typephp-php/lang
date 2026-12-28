@@ -553,4 +553,151 @@ TPHP;
 
         assertPerCsFormatted($dirty, $expected, 'src/PerCsSuperset.tphp');
     });
+
+    test('Section 5.1 & 6.4 (Multiline Ternaries, Elvis, Coalesce & Binary Operators): indents operator continuation lines and keeps callable return colons tight', function () {
+        $dirty = <<<'TPHP'
+<?php
+
+$useDouble = true;
+$handler = $useDouble
+? fn<T of int>(T $x) : T => $x * 2
+: fn<T of int>(T $x): T => $x + 1;
+
+$shorthand = $useDouble
+? <T of int>(T $x): T => $x * 2
+: <T of int>(T $x): T => $x + 1;
+
+$closures = $useDouble
+? function (int $x) use ($useDouble): positive-int|null {
+return $x * 2;
+}
+: function (int $x) use ($useDouble): int {
+return $x + 1;
+};
+
+$elvis = $a
+?: 'fallback';
+
+$coalesce = $a
+?? $b
+?? 'default';
+
+$concat = 'hello'
+. ' '
+. 'world';
+
+$math = $a
++$b
+-$c;
+
+$nested = $a
+? ($b
+? 'b'
+: 'c')
+: 'd';
+
+$chainedBranch = $useDouble
+? $obj
+->foo()
+->bar()
+: $other
+->baz();
+
+$inArray = [
+'k' => $useDouble
+? 'yes'
+: 'no',
+'neg' => [
+-1,
+-2,
+],
+];
+
+if (
+$a
+&& $b
+|| $c
+) {
+$ok = $a
+&& (
+$b
+|| $c
+);
+}
+TPHP;
+
+        $expected = <<<'TPHP'
+<?php
+
+$useDouble = true;
+$handler = $useDouble
+    ? fn<T of int>(T $x): T => $x * 2
+    : fn<T of int>(T $x): T => $x + 1;
+
+$shorthand = $useDouble
+    ? <T of int>(T $x): T => $x * 2
+    : <T of int>(T $x): T => $x + 1;
+
+$closures = $useDouble
+    ? function (int $x) use ($useDouble): positive-int|null {
+        return $x * 2;
+    }
+    : function (int $x) use ($useDouble): int {
+        return $x + 1;
+    };
+
+$elvis = $a
+    ?: 'fallback';
+
+$coalesce = $a
+    ?? $b
+    ?? 'default';
+
+$concat = 'hello'
+    . ' '
+    . 'world';
+
+$math = $a
+    + $b
+    - $c;
+
+$nested = $a
+    ? ($b
+        ? 'b'
+        : 'c')
+    : 'd';
+
+$chainedBranch = $useDouble
+    ? $obj
+        ->foo()
+        ->bar()
+    : $other
+        ->baz();
+
+$inArray = [
+    'k' => $useDouble
+        ? 'yes'
+        : 'no',
+    'neg' => [
+        -1,
+        -2,
+    ],
+];
+
+if (
+    $a
+    && $b
+    || $c
+) {
+    $ok = $a
+        && (
+            $b
+            || $c
+        );
+}
+
+TPHP;
+
+        assertPerCsFormatted($dirty, $expected, 'src/PerCsSection6Operators.tphp');
+    });
 });

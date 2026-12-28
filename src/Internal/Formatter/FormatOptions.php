@@ -34,7 +34,7 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  */
 final class FormatOptions
 {
-    public const FORMATTER_VERSION = '1';
+    public const FORMATTER_VERSION = '2';
 
     private const VALID_METHOD_SORT_BUCKETS = [
         'construct' => true,
