@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use TypePHP\Internal\Io\StreamWrapper;
 use TypePHP\Lang\Exception\TranspileError;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 
@@ -426,6 +427,65 @@ TPHP;
         expect($php)->toContain('$a = $box instanceof Box;')
             ->and($php)->toContain('$b = $box instanceof $cls;')
             ->and($php)->toContain('$c = $box instanceof Box < $limit;')
+        ;
+    });
+
+    test('does not clobber explicit typed variable or parameter contracts on `$var = new Box<Other>()` reassignments while preserving untyped inference', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function firstUntyped(): void
+{
+    $inferred = new Box<int>(1);
+    $inferred = new Box<string>('ok');
+}
+
+function explicitLocalAndRef(): void
+{
+    Box<Dog> $dogBox = new Box<Dog>(new Dog('Rex'));
+    $dogBox = new Box<Cat>(new Cat('Whiskers'));
+
+    Box<Dog> $uninit;
+    $uninit = new Box<Cat>(new Cat('Luna'));
+
+    $ref =& $dogBox;
+    $ref = new Box<Cat>(new Cat('Mittens'));
+
+    Box<Cat> $explicitRedecl = new Box<Cat>(new Cat('Shadow'));
+}
+
+function explicitParam(Box<Dog> $param): void
+{
+    $param = new Box<Cat>(new Cat('Nori'));
+}
+
+function closureScopes(): void
+{
+    Box<Dog> $outer = new Box<Dog>(new Dog('Bolt'));
+
+    $byVal = function () use ($outer): void {
+        $outer = new Box<Cat>(new Cat('Copy'));
+    };
+
+    $byRef = function () use (&$outer): void {
+        $outer = new Box<Cat>(new Cat('Ref'));
+    };
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/TypedVarReassign.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
+            ->and($php)->toContain('/** @var Box<int> $inferred */ $inferred = new Box(1);')
+            ->and($php)->toContain('/** @var Box<string> $inferred */ $inferred = new Box(\'ok\');')
+            ->and($php)->toContain('$dogBox = /** @var Box<Cat> */ new Box(new Cat(\'Whiskers\'));')
+            ->and($php)->toContain('$uninit = /** @var Box<Cat> */ new Box(new Cat(\'Luna\'));')
+            ->and($php)->toContain('$ref = /** @var Box<Cat> */ new Box(new Cat(\'Mittens\'));')
+            ->and($php)->toContain('$param = /** @var Box<Cat> */ new Box(new Cat(\'Nori\'));')
+            ->and($php)->toContain('/** @var Box<Cat> $explicitRedecl */ $explicitRedecl = /** @var Box<Cat> */ new Box(new Cat(\'Shadow\'));')
+            ->and($php)->toContain('/** @var Box<Cat> $outer */ $outer = new Box(new Cat(\'Copy\'));')
+            ->and($php)->toContain('$outer = /** @var Box<Cat> */ new Box(new Cat(\'Ref\'));')
         ;
     });
 });

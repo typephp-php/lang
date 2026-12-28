@@ -209,4 +209,92 @@ describe('TypePHP Runtime Integration (.tphp <-> .php)', function () use ($fixtu
             ->toThrow(TypePHPTypeError::class)
         ;
     });
+
+    test('enforces existing Box<Dog> typed local, parameter, and reference contracts on `$var = new Box<Cat>()` reassignments at runtime', function () use ($fixturesDir) {
+        $tmpDir = sys_get_temp_dir() . '/tphp-reassign-rt-' . bin2hex(random_bytes(4));
+        mkdir($tmpDir, 0777, true);
+        $realDir = str_replace('\\', '/', (string) realpath($tmpDir));
+        $script = $realDir . '/ReassignGuard.tphp';
+
+        try {
+            file_put_contents($script, <<<'TPHP'
+<?php
+
+namespace TypePHP\Lang\Tests\ReassignGuard;
+
+use TypePHP\Lang\Tests\Fixtures\Generics\Box;
+use TypePHP\Lang\Tests\Fixtures\Generics\Cat;
+use TypePHP\Lang\Tests\Fixtures\Generics\Dog;
+
+function checkTypedLocal(): void
+{
+    Box<Dog> $dogBox = new Box<Dog>(new Dog('Rex'));
+    $dogBox = new Box<Cat>(new Cat('Whiskers'));
+}
+
+function acceptDogBox(Box<Dog> $box): Dog
+{
+    return $box->get();
+}
+
+function checkTypedParam(Box<Dog> $param): void
+{
+    $param = new Box<Cat>(new Cat('Luna'));
+    acceptDogBox($param);
+}
+
+function checkTypedParamStaysUnbound(Box<Dog> $param): string
+{
+    $param = new Box<Cat>(new Cat('Luna'));
+    $first = (string) \TypePHP\TypePHP::getGenericType($param);
+    $param = new Box<Dog>(new Dog('Rex'));
+    $second = (string) \TypePHP\TypePHP::getGenericType($param);
+
+    return $first . '|' . $second;
+}
+
+function checkRefAlias(): void
+{
+    Box<Dog> $fresh = new Box<Dog>(new Dog('Bolt'));
+    $ref =& $fresh;
+    $ref = new Box<Cat>(new Cat('Mittens'));
+}
+
+function makeDogBox(): Box<Dog>
+{
+    return new Box<Dog>(new Dog('Rex'));
+}
+TPHP);
+
+            TypePHP::setConfig([
+                'include' => [$fixturesDir . '/**', $realDir . '/**'],
+                'cache' => false,
+            ]);
+            Lang::boot();
+
+            require_once $script;
+
+            $expectedDogBox = Box::class . '<covariant ' . Dog::class . '>';
+            $expectedCatBox = Box::class . '<' . Cat::class . '>';
+
+            expect(static fn () => \TypePHP\Lang\Tests\ReassignGuard\checkTypedLocal())
+                ->toThrow(TypePHPTypeError::class, "Variable \$dogBox expects {$expectedDogBox}, but {$expectedCatBox} was given")
+            ;
+
+            expect(\TypePHP\Lang\Tests\ReassignGuard\checkTypedParamStaysUnbound(\TypePHP\Lang\Tests\ReassignGuard\makeDogBox()))
+                ->toBe(Cat::class . '|' . Dog::class)
+            ;
+
+            expect(static fn () => \TypePHP\Lang\Tests\ReassignGuard\checkTypedParam(\TypePHP\Lang\Tests\ReassignGuard\makeDogBox()))
+                ->toThrow(TypePHPTypeError::class, "acceptDogBox(): Argument \$box expects {$expectedDogBox}, but {$expectedCatBox} was given")
+            ;
+
+            expect(static fn () => \TypePHP\Lang\Tests\ReassignGuard\checkRefAlias())
+                ->toThrow(TypePHPTypeError::class, "Variable \$ref expects {$expectedDogBox}, but {$expectedCatBox} was given")
+            ;
+        } finally {
+            @unlink($script);
+            @rmdir($realDir);
+        }
+    });
 });
