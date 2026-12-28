@@ -348,6 +348,11 @@ final class GenericArityChecker extends TphpWalker
         $this->stream->rollback($bodyCp);
     }
 
+    protected function onClassLikeBodyOpened(bool $isNonEmpty): void
+    {
+        $this->localVarTypes = [];
+    }
+
     protected function onExitClassLike(): void
     {
         $saved = array_pop($this->classStateStack);
@@ -1801,6 +1806,13 @@ final class GenericArityChecker extends TphpWalker
                     }
                     $counts = self::countTemplatesMap($tplMap);
 
+                    $primaryCtorCp = null;
+                    $stream->skipTrivia();
+                    if ($kind === 'class' && $stream->currentText() === '(') {
+                        $primaryCtorCp = $stream->checkpoint();
+                        $stream->skipBalanced('(', ')');
+                    }
+
                     $extendsParent = null;
                     /** @var list<string> $parents */
                     $parents = [];
@@ -1833,6 +1845,10 @@ final class GenericArityChecker extends TphpWalker
                                 }
 
                                 $stream->skipTrivia();
+                                if ($stream->currentText() === '(') {
+                                    $stream->skipBalanced('(', ')');
+                                    $stream->skipTrivia();
+                                }
                                 if ($stream->currentText() === ',') {
                                     $stream->advance();
 
@@ -1852,6 +1868,22 @@ final class GenericArityChecker extends TphpWalker
                     $methods = [];
                     /** @var array<string, string> $properties */
                     $properties = [];
+
+                    if ($primaryCtorCp !== null) {
+                        $bodyAnchorCp = $stream->checkpoint();
+                        $stream->rollback($primaryCtorCp);
+                        self::parsePromotedPropertiesFromParams(
+                            $stream,
+                            array_fill_keys(array_keys($tplMap), true),
+                            $fqcn,
+                            $extendsParent,
+                            $namespace,
+                            $classImports,
+                            $properties,
+                        );
+                        $stream->rollback($bodyAnchorCp);
+                    }
+
                     $hasMagicCall = false;
                     $hasMagicCallStatic = false;
                     $openBrace = $stream->current();
