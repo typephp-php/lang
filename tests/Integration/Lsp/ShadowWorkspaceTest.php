@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
+use TypePHP\Lang\Internal\Lsp\UriMapper;
 use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('ShadowWorkspace', function () {
@@ -49,6 +50,44 @@ describe('ShadowWorkspace', function () {
         } finally {
             $shadow->cleanup();
             $project->cleanup();
+        }
+    });
+
+    test('UriMapper and ShadowWorkspace never overwrite real .tphp files on Windows drive-case mismatches or out-of-root opens', function () {
+        $winMapper = new UriMapper('C:/PHP/test-project', 'C:/Users/dev/AppData/Local/Temp/tphp-lsp-win');
+        $lowerUri = 'file:///c%3A/PHP/test-project/src/Collection/GenericCollection.tphp';
+        $lowerPath = (string) UriMapper::uriToPath($lowerUri);
+
+        expect($winMapper->toShadowPath($lowerPath))
+            ->toBe('C:/Users/dev/AppData/Local/Temp/tphp-lsp-win/src/Collection/GenericCollection.php')
+            ->and($winMapper->toShadowPath('c:/php/test-project/src/Box.tphp'))
+            ->toBe('C:/Users/dev/AppData/Local/Temp/tphp-lsp-win/src/Box.php')
+            ->and($winMapper->toShadowPath('D:/outside/Standalone.tphp'))
+            ->toStartWith('C:/Users/dev/AppData/Local/Temp/tphp-lsp-win/_external/')
+            ->and($winMapper->toShadowPath('D:/outside/Standalone.tphp'))
+            ->toEndWith('.php')
+        ;
+
+        $projectDir = TempWorkspace::create('tphp-save-proj')->root;
+        $outsideDir = TempWorkspace::create('tphp-save-outside')->root;
+        $shadowDir = TempWorkspace::create('tphp-save-shadow')->root;
+
+        try {
+            $outsideTphp = $outsideDir . '/Outside.tphp';
+            $originalSource = "<?php\n\nclass Outside<T> {}\n";
+            file_put_contents($outsideTphp, $originalSource);
+
+            $workspace = new ShadowWorkspace($projectDir, $shadowDir);
+            $writtenShadow = $workspace->writeShadowFile($outsideTphp, "<?php\n/** @template T */\nclass Outside {}\n");
+
+            expect($writtenShadow)->toStartWith($shadowDir . '/_external/')
+                ->and($writtenShadow)->toEndWith('.php')
+                ->and((string) file_get_contents($outsideTphp))->toBe($originalSource)
+            ;
+        } finally {
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
+            ShadowWorkspace::deleteDirectorySafe($outsideDir);
         }
     });
 });
