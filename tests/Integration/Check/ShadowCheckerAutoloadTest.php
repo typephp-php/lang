@@ -5,20 +5,12 @@ declare(strict_types=1);
 use TypePHP\Lang\Internal\Check\AnalyzerAdapter;
 use TypePHP\Lang\Internal\Check\ShadowChecker;
 use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
-
-function shadowAutoloadTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('TDD: ShadowChecker Bootstrap Autoloading for Larastan / PHPStan Subprocesses', function () {
     test('1. writes .tphp-check-autoload.php across cold and warm manifest runs, passes TPHP_CHECK_AUTOLOAD to analyzer, and cleans up when no .tphp files remain', function () {
-        $projectDir = shadowAutoloadTempDir('tphp-chk-auto-proj');
-        $shadowDir = shadowAutoloadTempDir('tphp-chk-auto-shadow');
+        $projectDir = TempWorkspace::create('tphp-chk-auto-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-chk-auto-shadow')->root;
 
         try {
             mkdir($projectDir . '/app/Providers', 0777, true);
@@ -222,9 +214,9 @@ TPHP);
     });
 
     test('2. bootstrap.php loads TPHP_CHECK_AUTOLOAD in phpstan skip mode ahead of stale Composer classmap without enabling TphpAutoloader', function () {
-        $projectDir = shadowAutoloadTempDir('tphp-boot-skip-proj');
-        $shadowDir = shadowAutoloadTempDir('tphp-boot-skip-shadow');
-        $autoloadFile = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../vendor/autoload.php'));
+        $projectDir = TempWorkspace::create('tphp-boot-skip-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-boot-skip-shadow')->root;
+        $autoloadFile = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../../vendor/autoload.php'));
         $ns = 'SkipBoot_' . bin2hex(random_bytes(3));
 
         try {
@@ -248,7 +240,7 @@ PHP);
             file_put_contents($shadowAutoload, '<?php declare(strict_types=1); spl_autoload_register(static function (string $c): void { if (strtolower($c) === ' . var_export(strtolower($fqcn), true) . ') { require_once ' . var_export($shadowProvider, true) . '; } }, prepend: true);');
 
             $stalePhp = $projectDir . '/vendor/composer/../../app/Providers/AppServiceProvider.php';
-            $bootstrapFile = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../src/bootstrap.php'));
+            $bootstrapFile = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../../src/bootstrap.php'));
 
             $vendorVar = var_export($projectDir . '/vendor', true);
             $fqcnVar = var_export($fqcn, true);
@@ -311,13 +303,13 @@ PHP;
     });
 
     test('3. live `tphp check` boots a renamed .tphp provider inside PHPStan bootstrapFiles without crashing', function () {
-        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../..'));
+        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../..'));
         if (! is_file($repoRoot . '/vendor/phpstan/phpstan/phpstan')) {
             $this->markTestSkipped('phpstan not installed in vendor/');
         }
 
-        $tmpDir = shadowAutoloadTempDir('tphp-chk-live-boot');
-        $shadowDir = shadowAutoloadTempDir('tphp-chk-live-boot-shadow');
+        $tmpDir = TempWorkspace::create('tphp-chk-live-boot')->root;
+        $shadowDir = TempWorkspace::create('tphp-chk-live-boot-shadow')->root;
 
         try {
             mkdir($tmpDir . '/app/Providers', 0777, true);

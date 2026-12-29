@@ -6,43 +6,11 @@ use Composer\Autoload\ClassLoader;
 use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function incBuildTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function incBuildRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
 
 describe('TDD: Manifest-Backed Incremental AOT Build', function () {
     afterEach(function () {
@@ -52,7 +20,7 @@ describe('TDD: Manifest-Backed Incremental AOT Build', function () {
     });
 
     test('1. emits .tphp-build-manifest.json in out_dir, excludes it from emitted_files/autoload/pruning, and removes it on clean without changing removed count', function () {
-        $tmpDir = incBuildTempDir('tphp-inc-manifest');
+        $tmpDir = TempWorkspace::create('tphp-inc-manifest')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -92,12 +60,12 @@ describe('TDD: Manifest-Backed Incremental AOT Build', function () {
                 ->and(is_dir($tmpDir . '/dist'))->toBeFalse()
             ;
         } finally {
-            incBuildRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('2. invalidates all compiled outputs on transpiler_version bump and recovers gracefully from corrupt manifests', function () {
-        $tmpDir = incBuildTempDir('tphp-inc-version');
+        $tmpDir = TempWorkspace::create('tphp-inc-version')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -133,12 +101,12 @@ describe('TDD: Manifest-Backed Incremental AOT Build', function () {
                 ->and($afterCorrupt['skipped'])->toBe(0)
             ;
         } finally {
-            incBuildRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('3. uses content hashing to catch older-mtime git checkouts and same-second same-length edits while avoiding spurious subclass cascades on touch', function () {
-        $tmpDir = incBuildTempDir('tphp-inc-hash');
+        $tmpDir = TempWorkspace::create('tphp-inc-hash')->root;
         $ns = 'IncThree_' . bin2hex(random_bytes(3));
 
         try {
@@ -196,12 +164,12 @@ describe('TDD: Manifest-Backed Incremental AOT Build', function () {
                 ->and($afterTouch['skipped'])->toBe(2)
             ;
         } finally {
-            incBuildRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('4. detects tampered output artifacts and rewrite_requires option toggles', function () {
-        $tmpDir = incBuildTempDir('tphp-inc-tamper');
+        $tmpDir = TempWorkspace::create('tphp-inc-tamper')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -245,12 +213,12 @@ describe('TDD: Manifest-Backed Incremental AOT Build', function () {
                 ->and((string) file_get_contents($distEntry))->toContain("'/helpers.tphp'")
             ;
         } finally {
-            incBuildRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('5. invalidates subclasses when a plain .php ancestor changes even if its mtime moves backward', function () {
-        $tmpDir = incBuildTempDir('tphp-inc-ext-parent');
+        $tmpDir = TempWorkspace::create('tphp-inc-ext-parent')->root;
         $ns = 'IncFive_' . bin2hex(random_bytes(3));
         $loader = new ClassLoader();
 
@@ -291,12 +259,12 @@ describe('TDD: Manifest-Backed Incremental AOT Build', function () {
             ;
         } finally {
             $loader->unregister();
-            incBuildRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('6. stores side-by-side manifest in temp dir without repo pollution, supports --no-incremental, and catches older-mtime copy_php changes', function () {
-        $tmpDir = incBuildTempDir('tphp-inc-side');
+        $tmpDir = TempWorkspace::create('tphp-inc-side')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -362,7 +330,7 @@ describe('TDD: Manifest-Backed Incremental AOT Build', function () {
                 ->and(is_file($sideManifest))->toBeFalse()
             ;
         } finally {
-            incBuildRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

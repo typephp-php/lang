@@ -8,15 +8,7 @@ use TypePHP\Lang\Internal\Check\PsalmAdapter;
 use TypePHP\Lang\Internal\Check\ShadowChecker;
 use TypePHP\Lang\Internal\Cli\CheckCommand;
 use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
-
-function psalmTestCreateDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('First-Class Psalm Static Analysis (`tphp check --tool=psalm`)', function () {
     test('1. PsalmAdapter parses JSON issues, info warnings, noisy prefixes, coverage errors, timeouts, and crashes', function () {
@@ -157,7 +149,7 @@ XML;
     });
 
     test('3. PsalmAdapter resolves psalm.xml/psalm.xml.dist/psalm.dist.xml, configuredPaths, extraShadowFiles, and binaries', function () {
-        $tmpDir = psalmTestCreateDir('tphp-psalm-meta');
+        $tmpDir = TempWorkspace::create('tphp-psalm-meta')->root;
 
         try {
             mkdir($tmpDir . '/ci', 0777, true);
@@ -214,8 +206,8 @@ XML);
     });
 
     test('4. ShadowChecker auto-detects Psalm, mirrors custom baselines & .phpstub files, remaps exact .tphp line+column, and exits 0 on info-only runs', function () {
-        $projectDir = psalmTestCreateDir('tphp-psalm-shadow-proj');
-        $shadowDir = psalmTestCreateDir('tphp-psalm-shadow-out');
+        $projectDir = TempWorkspace::create('tphp-psalm-shadow-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-psalm-shadow-out')->root;
 
         try {
             mkdir($projectDir . '/src', 0777, true);
@@ -399,15 +391,15 @@ PHP;
     });
 
     test('5. runs live Psalm via `tphp check --tool=psalm` when Psalm is installed locally or on PATH', function () {
-        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../..'));
+        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../..'));
         $psalmAdapter = new PsalmAdapter();
         $psalmBin = $psalmAdapter->detectBinary($repoRoot);
         if ($psalmBin === null) {
             $this->markTestSkipped('Psalm binary not installed in vendor/ or PATH');
         }
 
-        $tmpDir = psalmTestCreateDir('tphp-psalm-live');
-        $shadowDir = psalmTestCreateDir('tphp-psalm-live-shadow');
+        $tmpDir = TempWorkspace::create('tphp-psalm-live')->root;
+        $shadowDir = TempWorkspace::create('tphp-psalm-live-shadow')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -530,8 +522,8 @@ TPHP);
     });
 
     test('6. defaults to phpstan when both are installed, falls back to psalm when only psalm is installed, and honors lang.check.tool with CLI override', function () {
-        $tmpDir = psalmTestCreateDir('tphp-check-tool-cfg');
-        $shadowDir = psalmTestCreateDir('tphp-check-tool-cfg-shadow');
+        $tmpDir = TempWorkspace::create('tphp-check-tool-cfg')->root;
+        $shadowDir = TempWorkspace::create('tphp-check-tool-cfg-shadow')->root;
 
         $makeStub = static function (string $name, bool $installed, bool $hasCfg): AnalyzerAdapter {
             return new class ($name, $installed, $hasCfg) implements AnalyzerAdapter {
@@ -688,8 +680,8 @@ PHP);
     });
 
     test('7. preserves relative psalm cacheDirectory and phpstan tmpDir across shadow pruning while still pruning stale files', function () {
-        $projectDir = psalmTestCreateDir('tphp-preserve-cache-proj');
-        $shadowDir = psalmTestCreateDir('tphp-preserve-cache-shadow');
+        $projectDir = TempWorkspace::create('tphp-preserve-cache-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-preserve-cache-shadow')->root;
 
         try {
             mkdir($projectDir . '/src', 0777, true);
@@ -815,8 +807,8 @@ NEON);
     });
 
     test('8. caches whole-workspace results soundly across unchanged runs and invalidates on file/config/composer edits, --no-cache, and mutating flags', function () {
-        $projectDir = psalmTestCreateDir('tphp-result-cache-proj');
-        $shadowDir = psalmTestCreateDir('tphp-result-cache-shadow');
+        $projectDir = TempWorkspace::create('tphp-result-cache-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-result-cache-shadow')->root;
 
         try {
             mkdir($projectDir . '/src', 0777, true);
@@ -992,8 +984,8 @@ NEON);
     });
 
     test('9. mirrors explicitly configured paths under var/ (including plain .php and empty dirs) without syncing sibling var/cache/', function () {
-        $projectDir = psalmTestCreateDir('tphp-psalm-var-proj');
-        $shadowDir = psalmTestCreateDir('tphp-psalm-var-shadow');
+        $projectDir = TempWorkspace::create('tphp-psalm-var-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-psalm-var-shadow')->root;
 
         try {
             mkdir($projectDir . '/var/psalm/src', 0777, true);

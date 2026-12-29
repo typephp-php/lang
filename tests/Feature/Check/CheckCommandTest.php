@@ -9,45 +9,8 @@ use TypePHP\Lang\Internal\Check\PhpStanAdapter;
 use TypePHP\Lang\Internal\Check\ShadowChecker;
 use TypePHP\Lang\Internal\Cli\CheckCommand;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
-
-function checkTestCreateDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function checkTestRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        $path = $item->getPathname();
-        $useRmdir = \DIRECTORY_SEPARATOR === '\\'
-            ? ($item->isDir() || ($item->isLink() && ! is_file($path)))
-            : (! $item->isLink() && $item->isDir());
-
-        if ($useRmdir) {
-            @rmdir($path);
-        } else {
-            @unlink($path);
-        }
-    }
-
-    @rmdir($dir);
-}
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)', function () {
     test('PhpStanAdapter parses file errors, global errors, clean output, and non-JSON failures accurately', function () {
@@ -171,8 +134,8 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
     });
 
     test('ShadowChecker stays analyzer-agnostic with custom adapters, mirrors configs, isolates TranspileErrors, and validates CLI flags', function () {
-        $tmpDir = checkTestCreateDir('tphp-check-custom');
-        $shadowDir = checkTestCreateDir('tphp-check-custom-shadow');
+        $tmpDir = TempWorkspace::create('tphp-check-custom')->root;
+        $shadowDir = TempWorkspace::create('tphp-check-custom-shadow')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -394,20 +357,20 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
             fclose($err);
             fclose($helpOut);
         } finally {
-            checkTestRemoveDir($tmpDir);
-            checkTestRemoveDir($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
         }
     });
 
     test('runs real PHPStan live via `tphp check --tool=phpstan` and reports exact .tphp lines across multi-tag PHPDocs and plain .php', function () {
-        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../..'));
+        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../..'));
         $phpstanBin = $repoRoot . '/vendor/phpstan/phpstan/phpstan';
         if (! is_file($phpstanBin)) {
             $this->markTestSkipped('phpstan not installed in vendor/');
         }
 
-        $tmpDir = checkTestCreateDir('tphp-check-live');
-        $shadowDir = checkTestCreateDir('tphp-check-live-shadow');
+        $tmpDir = TempWorkspace::create('tphp-check-live')->root;
+        $shadowDir = TempWorkspace::create('tphp-check-live-shadow')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -566,14 +529,14 @@ PHP;
             } elseif (\DIRECTORY_SEPARATOR === '\\' && is_dir($vendorLink)) {
                 @rmdir($vendorLink);
             }
-            checkTestRemoveDir($tmpDir);
-            checkTestRemoveDir($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
         }
     });
 
     test('ShadowChecker remaps Windows backslash and verbatim paths back to real .tphp files and line numbers', function () {
-        $tmpDir = checkTestCreateDir('tphp-check-win-remap');
-        $shadowDir = checkTestCreateDir('tphp-check-win-shadow');
+        $tmpDir = TempWorkspace::create('tphp-check-win-remap')->root;
+        $shadowDir = TempWorkspace::create('tphp-check-win-shadow')->root;
 
         try {
             mkdir($tmpDir . '/app/Collection', 0777, true);
@@ -622,8 +585,8 @@ PHP;
                 ->and($remapped[1]['line'])->toBe(9)
             ;
         } finally {
-            checkTestRemoveDir($tmpDir);
-            checkTestRemoveDir($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
         }
     });
 
@@ -648,8 +611,8 @@ PHP;
             ->and($raw)->toEndWith("\r\033[2K")
         ;
 
-        $tmpDir = checkTestCreateDir('tphp-check-progress');
-        $shadowDir = checkTestCreateDir('tphp-check-progress-shadow');
+        $tmpDir = TempWorkspace::create('tphp-check-progress')->root;
+        $shadowDir = TempWorkspace::create('tphp-check-progress-shadow')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -750,8 +713,8 @@ PHP;
             fclose($out);
             fclose($err);
         } finally {
-            checkTestRemoveDir($tmpDir);
-            checkTestRemoveDir($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
         }
     });
 
@@ -803,13 +766,13 @@ NEON;
     });
 
     test('live `tphp check` honors phpstan.neon.dist and phpstan-baseline.neon entries using native .tphp paths', function () {
-        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../..'));
+        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../..'));
         if (! is_file($repoRoot . '/vendor/phpstan/phpstan/phpstan')) {
             $this->markTestSkipped('phpstan not installed in vendor/');
         }
 
-        $tmpDir = checkTestCreateDir('tphp-check-baseline');
-        $shadowDir = checkTestCreateDir('tphp-check-baseline-shadow');
+        $tmpDir = TempWorkspace::create('tphp-check-baseline')->root;
+        $shadowDir = TempWorkspace::create('tphp-check-baseline-shadow')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -880,13 +843,13 @@ NEON;
             } elseif (is_link($vendorLink)) {
                 @unlink($vendorLink);
             }
-            checkTestRemoveDir($tmpDir);
-            checkTestRemoveDir($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
         }
     });
 
     test('PhpStanAdapter resolves configured parameters.paths from phpstan.neon, includes, paths! overrides, and --configuration flags', function () {
-        $tmpDir = checkTestCreateDir('tphp-check-paths');
+        $tmpDir = TempWorkspace::create('tphp-check-paths')->root;
 
         try {
             mkdir($tmpDir . '/vendor/pkg', 0777, true);
@@ -905,18 +868,18 @@ NEON;
             file_put_contents($tmpDir . '/phpstan.neon', "includes:\n    - phpstan.neon.dist\nparameters:\n    paths!:\n        - app/Http\n");
             expect($adapter->configuredPaths($tmpDir))->toBe(['app/Http']);
         } finally {
-            checkTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('live `tphp check` enforces mutates typestates via @phpstan-self-out', function () {
-        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../..'));
+        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../..'));
         if (! is_file($repoRoot . '/vendor/phpstan/phpstan/phpstan')) {
             $this->markTestSkipped('phpstan not installed in vendor/');
         }
 
-        $tmpDir = checkTestCreateDir('tphp-check-mutates');
-        $shadowDir = checkTestCreateDir('tphp-check-mutates-shadow');
+        $tmpDir = TempWorkspace::create('tphp-check-mutates')->root;
+        $shadowDir = TempWorkspace::create('tphp-check-mutates-shadow')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -989,15 +952,15 @@ TPHP);
             } elseif (is_link($vendorLink)) {
                 @unlink($vendorLink);
             }
-            checkTestRemoveDir($tmpDir);
-            checkTestRemoveDir($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
         }
     });
 
     test('tphp check fails fast with clear install guidance when no static analyzer is installed', function () {
-        $tmpDir = checkTestCreateDir('tphp-check-no-analyzer');
-        $shadowDir = checkTestCreateDir('tphp-check-no-analyzer-shadow');
-        checkTestRemoveDir($shadowDir);
+        $tmpDir = TempWorkspace::create('tphp-check-no-analyzer')->root;
+        $shadowDir = TempWorkspace::create('tphp-check-no-analyzer-shadow')->root;
+        ShadowWorkspace::deleteDirectorySafe($shadowDir);
         $prevPath = getenv('PATH');
 
         try {
@@ -1058,20 +1021,20 @@ TPHP);
             } else {
                 putenv('PATH=' . $prevPath);
             }
-            checkTestRemoveDir($tmpDir);
-            checkTestRemoveDir($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
         }
     });
 
     test('tphp check fails fast with a helpful hint when no analyzer config and no paths exist, and runs cleanly when explicit paths are given', function () {
-        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../..'));
+        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../..'));
         if (! is_file($repoRoot . '/vendor/phpstan/phpstan/phpstan')) {
             $this->markTestSkipped('phpstan not installed in vendor/');
         }
 
-        $tmpDir = checkTestCreateDir('tphp-check-noconfig');
-        $shadowDir = checkTestCreateDir('tphp-check-noconfig-shadow');
-        checkTestRemoveDir($shadowDir);
+        $tmpDir = TempWorkspace::create('tphp-check-noconfig')->root;
+        $shadowDir = TempWorkspace::create('tphp-check-noconfig-shadow')->root;
+        ShadowWorkspace::deleteDirectorySafe($shadowDir);
 
         try {
             mkdir($tmpDir . '/app', 0777, true);
@@ -1154,8 +1117,8 @@ TPHP);
             } elseif (is_link($vendorLink)) {
                 @unlink($vendorLink);
             }
-            checkTestRemoveDir($tmpDir);
-            checkTestRemoveDir($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
         }
     });
 });

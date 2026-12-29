@@ -4,45 +4,13 @@ declare(strict_types=1);
 
 use TypePHP\Exception\TypeError as TypePHPTypeError;
 use TypePHP\Internal\Io\CacheManager;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
 use TypePHP\Lang\Tests\Fixtures\Php84\WidenedSetHook;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
 
-function edgeTddCreateTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function edgeTddRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
-
-$fixturesDir = str_replace('\\', '/', (string) realpath(__DIR__ . '/../Fixtures'));
+$fixturesDir = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../Fixtures'));
 
 describe('TDD: Transform Cache Preprocessor Versioning & PHP 8.4 Widened Set Hooks', function () use ($fixturesDir) {
     afterEach(function () {
@@ -52,7 +20,7 @@ describe('TDD: Transform Cache Preprocessor Versioning & PHP 8.4 Widened Set Hoo
     });
 
     test('invalidates disk transform cache when the registered preprocessor version changes without source mtime change', function () {
-        $tmpDir = edgeTddCreateTempDir('tphp-cache-ver');
+        $tmpDir = TempWorkspace::create('tphp-cache-ver')->root;
         $cacheDir = $tmpDir . '/cache';
         $scriptFile = $tmpDir . '/probe.tphp';
 
@@ -83,7 +51,7 @@ describe('TDD: Transform Cache Preprocessor Versioning & PHP 8.4 Widened Set Hoo
                 ->and($secondResult)->toBe('v2')
             ;
         } finally {
-            edgeTddRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
@@ -128,7 +96,7 @@ describe('TDD: Transform Cache Preprocessor Versioning & PHP 8.4 Widened Set Hoo
     });
 
     test('compiles and executes native PHP 8.3+ typed class constants with runtime enforcement', function () {
-        $tmpDir = edgeTddCreateTempDir('tphp-typed-const');
+        $tmpDir = TempWorkspace::create('tphp-typed-const')->root;
         $constFile = $tmpDir . '/ConfigHolder.tphp';
         $ns = 'EdgeTypedConst_' . bin2hex(random_bytes(3));
 
@@ -163,7 +131,7 @@ TPHP);
                 ->and((string) $constRef->getType())->toBe('int')
             ;
         } finally {
-            edgeTddRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

@@ -8,42 +8,10 @@ use TypePHP\Lang\Internal\Build\BuildProgressRenderer;
 use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
 use TypePHP\Lang\Internal\Cli\TerminalProgress;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function buildProgressTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function buildProgressRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
 
 describe('TDD: Build Progress Indicator & --no-progress', function () {
     afterEach(function () {
@@ -118,7 +86,7 @@ describe('TDD: Build Progress Indicator & --no-progress', function () {
     });
 
     test('3. Builder::build() emits expected progress phases, skips disabled phases, and always emits done on TranspileError', function () {
-        $tmpDir = buildProgressTempDir('tphp-build-progress');
+        $tmpDir = TempWorkspace::create('tphp-build-progress')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -185,12 +153,12 @@ describe('TDD: Build Progress Indicator & --no-progress', function () {
 
             expect(end($errorPhases))->toBe('done');
         } finally {
-            buildProgressRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('4. BuildCommand supports --no-progress, TerminalProgress respects CI/TERM/non-TTY, and help lists --no-progress', function () {
-        $tmpDir = buildProgressTempDir('tphp-build-progress-cli');
+        $tmpDir = TempWorkspace::create('tphp-build-progress-cli')->root;
         $prevCi = getenv('CI');
         $prevTerm = getenv('TERM');
 
@@ -237,7 +205,7 @@ describe('TDD: Build Progress Indicator & --no-progress', function () {
             fclose($out);
             fclose($err);
             fclose($helpOut);
-            buildProgressRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

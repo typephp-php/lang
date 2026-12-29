@@ -8,42 +8,10 @@ use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
 use TypePHP\Lang\Internal\Build\AutoloadGenerator;
 use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function staleClassmapCreateDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function staleClassmapRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
 
 /**
  * @param array<string, string> $extraEnv
@@ -95,7 +63,7 @@ describe('TDD: Stale Composer Optimized Classmap After .php -> .tphp Rename', fu
     });
 
     test('1. autoloads renamed .php -> .tphp via JIT before stale Composer optimized classmap fails, canonicalizing vendor/composer/../../ so Phase 2 enforcement stays active', function () {
-        $tmpDir = staleClassmapCreateDir('tphp-stale-opt');
+        $tmpDir = TempWorkspace::create('tphp-stale-opt')->root;
         $autoloadPath = realpath(__DIR__ . '/../../../vendor/autoload.php');
         expect($autoloadPath)->not()->toBeFalse();
 
@@ -189,12 +157,12 @@ PHP;
                 'file' => $tphpFile,
             ]);
         } finally {
-            staleClassmapRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('2. works with classmap-authoritative for both renamed .php -> .tphp and brand-new .tphp files, plus classes moved to a new PSR-4 .tphp path', function () {
-        $tmpDir = staleClassmapCreateDir('tphp-stale-auth');
+        $tmpDir = TempWorkspace::create('tphp-stale-auth')->root;
         $autoloadPath = realpath(__DIR__ . '/../../../vendor/autoload.php');
         expect($autoloadPath)->not()->toBeFalse();
 
@@ -279,12 +247,12 @@ PHP;
                 'moved' => 'open',
             ]);
         } finally {
-            staleClassmapRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('3. preserves side-by-side .php precedence, TPHP_USE_DIST=1 dist/ autoloading, and normal errors for genuinely missing .php files', function () {
-        $tmpDir = staleClassmapCreateDir('tphp-stale-precedence');
+        $tmpDir = TempWorkspace::create('tphp-stale-precedence')->root;
         $autoloadPath = realpath(__DIR__ . '/../../../vendor/autoload.php');
         expect($autoloadPath)->not()->toBeFalse();
 
@@ -392,12 +360,12 @@ PHP;
                 ->and($distProc['stdout'])->toBe($tmpDir . '/dist/app/Enums/DistStatus.php')
             ;
         } finally {
-            staleClassmapRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('4. stays compatible with Symfony DebugClassLoader wrapping and cleanly unregisters both callbacks', function () {
-        $tmpDir = staleClassmapCreateDir('tphp-stale-debug');
+        $tmpDir = TempWorkspace::create('tphp-stale-debug')->root;
         $autoloadPath = realpath(__DIR__ . '/../../../vendor/autoload.php');
         expect($autoloadPath)->not()->toBeFalse();
 
@@ -465,12 +433,12 @@ PHP;
                 ->and($afterReg)->toBe($before)
             ;
         } finally {
-            staleClassmapRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('5. ComposerAutoloadMap::findStaleClassMapTphpFile() resolves sibling .tphp only when mapped .php is missing', function () {
-        $tmpDir = staleClassmapCreateDir('tphp-stale-unit');
+        $tmpDir = TempWorkspace::create('tphp-stale-unit')->root;
         $tempLoader = new ClassLoader($tmpDir . '/vendor');
         $ns = 'StaleUnit_' . bin2hex(random_bytes(3));
 
@@ -497,7 +465,7 @@ PHP;
             ;
         } finally {
             $tempLoader->unregister();
-            staleClassmapRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

@@ -4,41 +4,9 @@ declare(strict_types=1);
 
 use TypePHP\Lang\Internal\Autoload\ComposerAutoloadMap;
 use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
-
-function classmapShadowCreateDir(): string
-{
-    $dir = sys_get_temp_dir() . '/tphp-classmap-shadow-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function classmapShadowRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('ComposerAutoloadMap: Classmap AOT Shadowing (TDD)', function () {
     afterEach(function () {
@@ -46,7 +14,7 @@ describe('ComposerAutoloadMap: Classmap AOT Shadowing (TDD)', function () {
     });
 
     test('prefers side-by-side compiled .php file over classmap .tphp entry', function () {
-        $tmpDir = classmapShadowCreateDir();
+        $tmpDir = TempWorkspace::create('tphp-classmap-shadow')->root;
 
         try {
             mkdir($tmpDir . '/legacy', 0777, true);
@@ -71,7 +39,7 @@ describe('ComposerAutoloadMap: Classmap AOT Shadowing (TDD)', function () {
                 ->and(TphpAutoloader::findFile('LegacyShadow\\DualLegacy'))->toBeNull()
             ;
         } finally {
-            classmapShadowRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

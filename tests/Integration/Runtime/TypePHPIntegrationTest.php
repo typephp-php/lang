@@ -27,7 +27,7 @@ use function TypePHP\Lang\Tests\Fixtures\Aliases\makeTaggedRecord;
 use function TypePHP\Lang\Tests\Fixtures\Standalone\acceptPositive;
 use function TypePHP\Lang\Tests\Fixtures\Standalone\doublePositive;
 
-$fixturesDir = str_replace('\\', '/', (string) realpath(__DIR__ . '/../Fixtures'));
+$fixturesDir = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../Fixtures'));
 
 describe('TypePHP Runtime Integration (.tphp <-> .php)', function () use ($fixturesDir) {
     beforeEach(function () use ($fixturesDir) {

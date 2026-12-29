@@ -7,15 +7,7 @@ use TypePHP\Lang\Internal\Cli\CheckCommand;
 use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\Lang\Lang;
-
-function closureHoistTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('Hoisted Closure @var Signatures in lspMode & `tphp check`', function () {
     test('hoists \Closure<...>(...): ... only in lspMode, expands file-level aliases, leaves plain/runtime closures and user @var untouched', function () {
@@ -57,13 +49,13 @@ TPHP;
     });
 
     test('live `tphp check` with PHPStan catches invalid calls to generic & refined closures without varTag.nativeType noise while preserving user @var errors', function () {
-        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../..'));
+        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../..'));
         if (! is_file($repoRoot . '/vendor/phpstan/phpstan/phpstan')) {
             $this->markTestSkipped('phpstan not installed in vendor/');
         }
 
-        $tmpDir = closureHoistTempDir('tphp-closure-hoist');
-        $shadowDir = closureHoistTempDir('tphp-closure-hoist-shadow');
+        $tmpDir = TempWorkspace::create('tphp-closure-hoist')->root;
+        $shadowDir = TempWorkspace::create('tphp-closure-hoist-shadow')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);

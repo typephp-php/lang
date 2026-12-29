@@ -5,42 +5,10 @@ declare(strict_types=1);
 use TypePHP\Lang\Internal\Build\AutoloadGenerator;
 use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function phase5TempDir(): string
-{
-    $dir = sys_get_temp_dir() . '/tphp-build-p5-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function phase5RemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
 
 /**
  * @param array<string, string> $extraEnv
@@ -91,8 +59,8 @@ describe('Build Phase 5: End-to-End Production Deployment Without typephp/lang',
     });
 
     test('runs isolated dist/ build without typephp/lang loaded across PSR-4, _external/ extensions, rewritten requires, lang.files, authoritative stub, and native TypeError', function () {
-        $projectDir = phase5TempDir();
-        $externalDir = phase5TempDir();
+        $projectDir = TempWorkspace::create('tphp-build-p5')->root;
+        $externalDir = TempWorkspace::create('tphp-build-p5')->root;
 
         try {
             mkdir($projectDir . '/src', 0777, true);
@@ -252,13 +220,13 @@ PHP;
                 'native_rejected' => true,
             ]);
         } finally {
-            phase5RemoveDir($projectDir);
-            phase5RemoveDir($externalDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
+            ShadowWorkspace::deleteDirectorySafe($externalDir);
         }
     });
 
     test('runs self-contained Docker-style dist/ build with copy_php => true after deleting src/ completely', function () {
-        $projectDir = phase5TempDir();
+        $projectDir = TempWorkspace::create('tphp-build-p5')->root;
 
         try {
             mkdir($projectDir . '/src', 0777, true);
@@ -309,7 +277,7 @@ TPHP);
                 ->and($build['diagnostics'])->toBe([])
             ;
 
-            phase5RemoveDir($projectDir . '/src');
+            ShadowWorkspace::deleteDirectorySafe($projectDir . '/src');
             expect(is_dir($projectDir . '/src'))->toBeFalse();
 
             $proc = phase5RunPhp(
@@ -320,12 +288,12 @@ TPHP);
                 ->and($proc['stdout'])->toBe('from-copied-php')
             ;
         } finally {
-            phase5RemoveDir($projectDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
         }
     });
 
     test('runs side-by-side build without typephp/lang or .tphp sources present via tphp_autoload.php bridge', function () {
-        $projectDir = phase5TempDir();
+        $projectDir = TempWorkspace::create('tphp-build-p5')->root;
 
         try {
             mkdir($projectDir . '/src', 0777, true);
@@ -375,12 +343,12 @@ PHP);
                 ->and($proc['stdout'])->toBe('5:ok')
             ;
         } finally {
-            phase5RemoveDir($projectDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
         }
     });
 
     test('fails clearly on forgotten build without typephp/lang, skips safely in static-analysis skip mode, and honors TPHP_USE_DIST=1', function () {
-        $projectDir = phase5TempDir();
+        $projectDir = TempWorkspace::create('tphp-build-p5')->root;
 
         try {
             mkdir($projectDir . '/src', 0777, true);
@@ -445,7 +413,7 @@ PHP);
                 ->and($forgottenSide['stderr'])->toContain('Run `vendor/bin/tphp build` before uninstalling `typephp/lang`')
             ;
         } finally {
-            phase5RemoveDir($projectDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
         }
     });
 });

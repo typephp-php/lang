@@ -13,9 +13,10 @@ use TypePHP\Lang\Tests\Support\FixtureLoader;
 |--------------------------------------------------------------------------
 | Pest Groups (auto-applied centrally by path)
 |--------------------------------------------------------------------------
-| Additional groups (`live-phpstan`, `live-psalm`, `live-lsp`, `subprocess`)
-| will be attached here as tests migrate into Unit/, Integration/, Feature/.
 */
+uses()->group('live-phpstan')->in('Feature/Check/CheckClosureVarHoistingLiveTest.php');
+uses()->group('live-psalm')->in('Feature/Check/CheckPsalmLiveTest.php');
+uses()->group('live-lsp')->in('Feature/Lsp/PhpantomLspLiveTest.php');
 
 if (! \function_exists('fixturePath')) {
     function fixturePath(string $relative = ''): string

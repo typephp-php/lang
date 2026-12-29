@@ -59,7 +59,7 @@ describe('Live PHPantom LSP Integration (tphp lsp)', function () {
             $this->markTestSkipped('phpantom_lsp binary not installed');
         }
 
-        $projectRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../..'));
+        $projectRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../..'));
         $binTphp = $projectRoot . '/bin/tphp';
         $shadowDir = sys_get_temp_dir() . '/tphp-live-lsp-' . bin2hex(random_bytes(4));
 
@@ -286,7 +286,7 @@ TPHP;
             $this->markTestSkipped('phpantom_lsp binary not installed');
         }
 
-        $projectRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../..'));
+        $projectRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../..'));
         $binTphp = $projectRoot . '/bin/tphp';
         $shadowDir = sys_get_temp_dir() . '/tphp-live-diag-' . bin2hex(random_bytes(4));
 

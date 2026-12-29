@@ -3,44 +3,14 @@
 declare(strict_types=1);
 
 use TypePHP\Lang\Internal\Build\AutoloadGenerator;
+use TypePHP\Lang\Internal\Build\BuildAuditor;
 use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
+use TypePHP\Lang\Internal\Util\PathUtil;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function phase3TempDir(): string
-{
-    $dir = sys_get_temp_dir() . '/tphp-build-p3-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function phase3RemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
 
 describe('Build Phase 3: AutoloadGenerator & Root Bridge', function () {
     afterEach(function () {
@@ -58,7 +28,7 @@ describe('Build Phase 3: AutoloadGenerator & Root Bridge', function () {
     });
 
     test('generates idempotent dist/autoload.php indexing multi-class .tphp files, copy_php files, and lang.files without polluting emitted_files', function () {
-        $tmpDir = phase3TempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-p3')->root;
 
         try {
             mkdir($tmpDir . '/src/Models', 0777, true);
@@ -118,12 +88,12 @@ TPHP);
             $disabled = Builder::build(force: true, emitAutoloadOverride: false);
             expect($disabled['autoload_file'])->toBeNull();
         } finally {
-            phase3RemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('writes idempotent tphp_autoload.php bridge for isolated and side-by-side modes and runs without typephp/lang loaded', function () {
-        $tmpDir = phase3TempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-p3')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -193,7 +163,45 @@ TPHP);
                 ->and($sideBySideBridge)->toContain('Missing compiled file for')
             ;
         } finally {
-            phase3RemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
+        }
+    });
+
+    test('4. PathUtil::pathsEqual(), AutoloadGenerator, and BuildAuditor compare Windows bridge paths case-insensitively', function () {
+        expect(PathUtil::pathsEqual('C:\\App\\TPHP_Autoload.php', 'c:/app/tphp_autoload.php'))->toBeTrue()
+            ->and(PathUtil::pathsEqual('C:/App/src/', 'c:/app/src'))->toBeTrue()
+            ->and(PathUtil::pathsEqual('C:/App/a.php', 'D:/App/a.php'))->toBeFalse()
+        ;
+
+        $winRoot = 'C:/App';
+        $tmpDir = TempWorkspace::create('tphp-bug5-win')->root;
+
+        try {
+            $composerPath = $tmpDir . '/composer.json';
+            file_put_contents($composerPath, (string) json_encode([
+                'autoload' => [
+                    'files' => ['C:\\App\\TPHP_Autoload.php'],
+                ],
+            ]));
+
+            // On Windows compare directly; on POSIX verify case-insensitive drive-letter path equality helper
+            if (\DIRECTORY_SEPARATOR === '\\') {
+                $targetBridge = $tmpDir . '/tphp_autoload.php';
+                file_put_contents($composerPath, (string) json_encode([
+                    'autoload' => [
+                        'files' => [strtoupper(substr($tmpDir, 0, 1)) . substr($tmpDir, 1) . '\\TPHP_Autoload.php'],
+                    ],
+                ]));
+
+                expect(BuildAuditor::isBridgeRegisteredInComposer($tmpDir, $targetBridge))->toBeTrue()
+                    ->and(AutoloadGenerator::registerBridgeInComposer($tmpDir, $targetBridge)['status'])->toBe('already_registered')
+                    ->and(AutoloadGenerator::unregisterBridgeFromComposer($tmpDir, $targetBridge)['status'])->toBe('removed')
+                ;
+            } else {
+                expect(PathUtil::pathsEqual($winRoot . '/tphp_autoload.php', 'c:\\app\\TPHP_Autoload.php'))->toBeTrue();
+            }
+        } finally {
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

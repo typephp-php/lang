@@ -7,42 +7,10 @@ use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
 use TypePHP\Lang\Internal\Cli\ConfigInitCommand;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function uxTempDir(): string
-{
-    $dir = sys_get_temp_dir() . '/tphp-ux-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function uxRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
 
 describe('UX Onboarding: Script-Only Quiet Build & Auto composer.json Bridge Registration', function () {
     afterEach(function () {
@@ -52,7 +20,7 @@ describe('UX Onboarding: Script-Only Quiet Build & Auto composer.json Bridge Reg
     });
 
     test('skips autoload_bridge_not_registered and out_dir_without_autoload warnings on procedural script-only projects', function () {
-        $tmpDir = uxTempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-ux')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -72,12 +40,12 @@ describe('UX Onboarding: Script-Only Quiet Build & Auto composer.json Bridge Reg
             $noAuto = Builder::build(force: true, emitAutoloadOverride: false);
             expect($noAuto['diagnostics'])->toBe([]);
         } finally {
-            uxRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('registerBridgeInComposer preserves 2-space indent, CRLF, empty JSON objects, and is idempotent', function () {
-        $tmpDir = uxTempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-ux')->root;
 
         try {
             $composerPath = $tmpDir . '/composer.json';
@@ -103,12 +71,12 @@ describe('UX Onboarding: Script-Only Quiet Build & Auto composer.json Bridge Reg
                 ->and((string) file_get_contents($composerPath))->toBe($updated)
             ;
         } finally {
-            uxRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('tphp build --init-bridge registers composer.json before auditing so the same run has zero warnings, and --no-composer-update opts out', function () {
-        $tmpDir = uxTempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-ux')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -157,14 +125,14 @@ describe('UX Onboarding: Script-Only Quiet Build & Auto composer.json Bridge Reg
             fclose($out2);
             fclose($err2);
         } finally {
-            uxRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('tphp config:init auto-scaffolds and registers tphp_autoload.php when composer.json exists, respects --no-bridge, and skips when PSR-4 already maps dist/', function () {
-        $tmpDir = uxTempDir();
-        $noBridgeDir = uxTempDir();
-        $psr4Dir = uxTempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-ux')->root;
+        $noBridgeDir = TempWorkspace::create('tphp-build-ux')->root;
+        $psr4Dir = TempWorkspace::create('tphp-build-ux')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -209,16 +177,16 @@ describe('UX Onboarding: Script-Only Quiet Build & Auto composer.json Bridge Reg
             fclose($out);
             fclose($err);
         } finally {
-            uxRemoveDir($tmpDir);
-            uxRemoveDir($noBridgeDir);
-            uxRemoveDir($psr4Dir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($noBridgeDir);
+            ShadowWorkspace::deleteDirectorySafe($psr4Dir);
         }
     });
 
     test('dist/autoload.php integrates natively into Composer ClassLoader::addClassMap() with classmap-authoritative, findFile(), zero extra SPL autoloaders, and multi-loader isolation', function () {
-        $projectDir = uxTempDir();
-        $otherVendorDir = uxTempDir() . '/vendor';
-        $classLoaderFile = realpath(__DIR__ . '/../../vendor/composer/ClassLoader.php');
+        $projectDir = TempWorkspace::create('tphp-build-ux')->root;
+        $otherVendorDir = TempWorkspace::create('tphp-build-ux')->root . '/vendor';
+        $classLoaderFile = realpath(__DIR__ . '/../../../vendor/composer/ClassLoader.php');
 
         expect($classLoaderFile)->not()->toBeFalse();
 
@@ -327,8 +295,8 @@ PHP;
                 ;
             }
         } finally {
-            uxRemoveDir($projectDir);
-            uxRemoveDir(\dirname($otherVendorDir));
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
+            ShadowWorkspace::deleteDirectorySafe(\dirname($otherVendorDir));
         }
     });
 });

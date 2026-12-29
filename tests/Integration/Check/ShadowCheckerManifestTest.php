@@ -7,15 +7,7 @@ use TypePHP\Lang\Internal\Check\ShadowChecker;
 use TypePHP\Lang\Internal\Check\ShadowManifest;
 use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
-
-function shadowManifestTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 function makeFakeCheckAdapter(): AnalyzerAdapter
 {
@@ -89,8 +81,8 @@ function makeFakeCheckAdapter(): AnalyzerAdapter
 
 describe('TDD: Manifest-Backed Incremental ShadowChecker (`tphp check`)', function () {
     test('1. writes .tphp-check-manifest.json and skips recompiling unchanged files (including checked targets) with zero shadow writes', function () {
-        $projectDir = shadowManifestTempDir('tphp-chk-man-proj');
-        $shadowDir = shadowManifestTempDir('tphp-chk-man-shadow');
+        $projectDir = TempWorkspace::create('tphp-chk-man-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-chk-man-shadow')->root;
 
         try {
             mkdir($projectDir . '/src', 0777, true);
@@ -145,8 +137,8 @@ describe('TDD: Manifest-Backed Incremental ShadowChecker (`tphp check`)', functi
     });
 
     test('2. detects older-mtime git checkouts, same-second edits, and tampered shadow outputs while avoiding spurious recompiles on touch', function () {
-        $projectDir = shadowManifestTempDir('tphp-chk-hash-proj');
-        $shadowDir = shadowManifestTempDir('tphp-chk-hash-shadow');
+        $projectDir = TempWorkspace::create('tphp-chk-hash-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-chk-hash-shadow')->root;
 
         try {
             mkdir($projectDir . '/src', 0777, true);
@@ -198,8 +190,8 @@ describe('TDD: Manifest-Backed Incremental ShadowChecker (`tphp check`)', functi
     });
 
     test('3. invalidates subclasses on transitive .tphp and external .php ancestor changes (including older mtimes) while skipping unrelated files', function () {
-        $projectDir = shadowManifestTempDir('tphp-chk-anc-proj');
-        $shadowDir = shadowManifestTempDir('tphp-chk-anc-shadow');
+        $projectDir = TempWorkspace::create('tphp-chk-anc-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-chk-anc-shadow')->root;
         $ns = 'ChkAnc_' . bin2hex(random_bytes(3));
 
         try {
@@ -247,8 +239,8 @@ describe('TDD: Manifest-Backed Incremental ShadowChecker (`tphp check`)', functi
     });
 
     test('4. caches and replays TranspileError diagnostics on unchanged broken targets, clears when fixed, and recovers from corrupt or outdated manifests', function () {
-        $projectDir = shadowManifestTempDir('tphp-chk-err-proj');
-        $shadowDir = shadowManifestTempDir('tphp-chk-err-shadow');
+        $projectDir = TempWorkspace::create('tphp-chk-err-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-chk-err-shadow')->root;
 
         try {
             mkdir($projectDir . '/src', 0777, true);

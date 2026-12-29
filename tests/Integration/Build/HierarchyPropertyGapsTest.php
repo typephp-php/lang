@@ -3,45 +3,13 @@
 declare(strict_types=1);
 
 use TypePHP\Internal\Io\StreamWrapper;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
-
-function hierarchyGapTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function hierarchyGapRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('TDD: HierarchySymbolScanner & Multi-Property Override Gaps', function () {
     test('Gap #1: resolves unloaded vendor/plain .php parent properties (incl. trait $fillable) and methods when Composer ClassLoader is wrapped in a closure', function () {
-        $tmpDir = hierarchyGapTempDir('tphp-gap1-wrapped');
+        $tmpDir = TempWorkspace::create('tphp-gap1-wrapped')->root;
         $autoloadPath = realpath(__DIR__ . '/../../../vendor/autoload.php');
         expect($autoloadPath)->not()->toBeFalse();
 
@@ -171,7 +139,7 @@ PHP;
                 ;
             }
         } finally {
-            hierarchyGapRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 

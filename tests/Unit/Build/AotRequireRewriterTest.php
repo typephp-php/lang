@@ -5,43 +5,11 @@ declare(strict_types=1);
 use TypePHP\Lang\Internal\Build\AotRequireRewriter;
 use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function phase2TempDir(): string
-{
-    $dir = sys_get_temp_dir() . '/tphp-build-p2-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function phase2RemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
 
 describe('Build Phase 2: AotRequireRewriter', function () {
     afterEach(function () {
@@ -120,8 +88,8 @@ PHP;
     });
 
     test('reports uncompiled .tphp requires, external out_dir mismatches, and missing handwritten .php siblings', function () {
-        $tmpDir = phase2TempDir();
-        $extDir = phase2TempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-p2')->root;
+        $extDir = TempWorkspace::create('tphp-build-p2')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -194,13 +162,13 @@ PHP;
                 ->and($extRes['code'])->toContain("'/ext_helper.tphp'")
             ;
         } finally {
-            phase2RemoveDir($tmpDir);
-            phase2RemoveDir($extDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($extDir);
         }
     });
 
     test('integrates with Builder::build() in AOT mode while leaving JIT Transpiler::transpile() untouched and honoring rewrite_requires => false', function () {
-        $tmpDir = phase2TempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-p2')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -230,7 +198,45 @@ PHP;
                 ->and((string) file_get_contents($distEntry))->toContain("require_once __DIR__ . '/helpers.tphp';")
             ;
         } finally {
-            phase2RemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
+    });
+
+    test('3. AotRequireRewriter rewrites unparenthesized requires in ternary truthy branches and trailing match arms while leaving Elvis ?: untouched', function () {
+        $php = <<<'PHP'
+<?php declare(strict_types=1);
+
+$x = $flag ? require __DIR__ . '/a.tphp' : require __DIR__ . '/b.tphp';
+$y = match ($mode) {
+    'a' => require __DIR__ . '/a.tphp',
+    default => require __DIR__ . '/b.tphp'
+};
+$z = $flag ? require __DIR__ . '/missing.tphp' : null;
+$elvis = require __DIR__ . '/a.tphp' ?: 'fallback';
+PHP;
+
+        $map = [
+            '/proj/src/a.tphp' => '/proj/dist/src/a.php',
+            '/proj/src/b.tphp' => '/proj/dist/src/b.php',
+        ];
+
+        $res = AotRequireRewriter::rewrite(
+            php: $php,
+            sourceFile: '/proj/src/app.tphp',
+            targetPhp: '/proj/dist/src/app.php',
+            compiledSourceMap: $map,
+            projectRoot: '/proj',
+            resolvedOutDir: '/proj/dist',
+            copyPhp: false,
+        );
+
+        expect($res['code'])->toContain("\$x = \$flag ? require __DIR__ . '/a.php' : require __DIR__ . '/b.php';")
+            ->and($res['code'])->toContain("default => require __DIR__ . '/b.php'\n};")
+            ->and($res['code'])->toContain("\$z = \$flag ? require __DIR__ . '/missing.tphp' : null;")
+            ->and($res['code'])->toContain("\$elvis = require __DIR__ . '/a.tphp' ?: 'fallback';")
+            ->and($res['diagnostics'])->toHaveCount(1)
+            ->and($res['diagnostics'][0]['code'])->toBe('uncompiled_tphp_require')
+            ->and($res['diagnostics'][0]['line'])->toBe(8)
+        ;
     });
 });

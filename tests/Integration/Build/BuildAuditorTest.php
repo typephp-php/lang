@@ -5,42 +5,10 @@ declare(strict_types=1);
 use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function phase4TempDir(): string
-{
-    $dir = sys_get_temp_dir() . '/tphp-build-p4-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function phase4RemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
 
 describe('Build Phase 4: BuildAuditor & CLI Flags', function () {
     afterEach(function () {
@@ -50,7 +18,7 @@ describe('Build Phase 4: BuildAuditor & CLI Flags', function () {
     });
 
     test('audits composer.json autoload.files, unguarded scripts, missing lang.files, copy_php duplicates, out_dir autoload, and typephp include coverage', function () {
-        $tmpDir = phase4TempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-p4')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -110,12 +78,12 @@ PHP);
                 ->and($scriptDiags[0]['message'])->toContain('post-install-cmd')
             ;
         } finally {
-            phase4RemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('audits vendor extension side-by-side warning and overwritten unmarked side-by-side .php files', function () {
-        $tmpDir = phase4TempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-p4')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -157,12 +125,12 @@ PHP);
                 ->and($codes)->toContain('vendor_extension_side_by_side')
             ;
         } finally {
-            phase4RemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('BuildCommand supports --strict, --init-bridge, --bridge, --no-autoload, and --copy-php and suppresses out_dir warning when PSR-4 points into dist/', function () {
-        $tmpDir = phase4TempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-p4')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -234,7 +202,7 @@ PHP);
             fclose($err2);
             fclose($helpOut);
         } finally {
-            phase4RemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

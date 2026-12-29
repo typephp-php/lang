@@ -7,16 +7,8 @@ use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
 use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function buildExcludeTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
 
 describe('CLI `tphp build --exclude` Flag', function () {
     afterEach(function () {
@@ -26,7 +18,7 @@ describe('CLI `tphp build --exclude` Flag', function () {
     });
 
     test('excludes multiple globs, bare/trailing-slash dirs, specific files, and copy_php mirrors unconditionally even when listed in lang.paths', function () {
-        $tmpDir = buildExcludeTempDir('tphp-build-exclude');
+        $tmpDir = TempWorkspace::create('tphp-build-exclude')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
 
@@ -84,7 +76,7 @@ describe('CLI `tphp build --exclude` Flag', function () {
     });
 
     test('prunes previously emitted artifacts, flags uncompiled_tphp_require under --strict, and validates empty/missing --exclude values', function () {
-        $tmpDir = buildExcludeTempDir('tphp-build-exclude-strict');
+        $tmpDir = TempWorkspace::create('tphp-build-exclude-strict')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         $helpOut = fopen('php://memory', 'r+');
@@ -138,7 +130,7 @@ describe('CLI `tphp build --exclude` Flag', function () {
     });
 
     test('unconditionally excludes matching extension lang.paths even for vendor/**', function () {
-        $tmpDir = buildExcludeTempDir('tphp-build-exclude-ext');
+        $tmpDir = TempWorkspace::create('tphp-build-exclude-ext')->root;
 
         try {
             mkdir($tmpDir . '/app', 0777, true);

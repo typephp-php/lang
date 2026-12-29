@@ -4,42 +4,10 @@ declare(strict_types=1);
 
 use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function phase1TempDir(): string
-{
-    $dir = sys_get_temp_dir() . '/tphp-build-p1-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function phase1RemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
 
 describe('Build Phase 1: Config Keys, Generated Marker, Orphan Cleanup & copy_php', function () {
     afterEach(function () {
@@ -49,7 +17,7 @@ describe('Build Phase 1: Config Keys, Generated Marker, Orphan Cleanup & copy_ph
     });
 
     test('exposes new lang config defaults and normalizes overrides cleanly without letting extensions override them', function () {
-        $tmpDir = phase1TempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-p1')->root;
 
         try {
             $extClass = 'TestPhase1Ext_' . bin2hex(random_bytes(4));
@@ -104,7 +72,7 @@ PHP);
                 ->and(Config::getFiles())->toBe(['src/helpers.tphp'])
             ;
         } finally {
-            phase1RemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
@@ -143,7 +111,7 @@ PHP);
     });
 
     test('cleans orphaned generated side-by-side .php files without touching handwritten .php and tracks unmarked overwrites', function () {
-        $tmpDir = phase1TempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-p1')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -178,12 +146,12 @@ PHP);
                 ->and(is_file($keepPhp))->toBeTrue()
             ;
         } finally {
-            phase1RemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('prunes orphaned generated files in isolated out_dir builds and supports opt-in copy_php with .tphp precedence', function () {
-        $tmpDir = phase1TempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-p1')->root;
 
         try {
             mkdir($tmpDir . '/src/Sub', 0777, true);
@@ -243,7 +211,7 @@ PHP);
                 ->and(is_file($distPlain))->toBeTrue()
             ;
         } finally {
-            phase1RemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

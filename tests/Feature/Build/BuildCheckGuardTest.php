@@ -9,16 +9,8 @@ use TypePHP\Lang\Internal\Cli\BuildCommand;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
 use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function buildCheckTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
 
 /**
  * @param list<array{file: string, line: int, column: int, severity: 'error'|'warning', code: string, source: string, message: string}> $diagnostics
@@ -115,7 +107,7 @@ describe('`tphp build --check` & `lang.check_before_build` Compile Guard', funct
     });
 
     test('defaults lang.check_before_build to false, normalizes config overrides, and prevents extensions from overriding it', function () {
-        $tmpDir = buildCheckTempDir('tphp-build-check-cfg');
+        $tmpDir = TempWorkspace::create('tphp-build-check-cfg')->root;
 
         try {
             $extClass = 'TestCheckBeforeBuildExt_' . bin2hex(random_bytes(4));
@@ -164,7 +156,7 @@ PHP);
     });
 
     test('aborts build with zero side effects (no dist/, no --init-bridge writes, no hooks) when --check fails, and builds cleanly when it passes', function () {
-        $tmpDir = buildCheckTempDir('tphp-build-check-guard');
+        $tmpDir = TempWorkspace::create('tphp-build-check-guard')->root;
         $outFail = fopen('php://memory', 'r+');
         $errFail = fopen('php://memory', 'r+');
         $outPass = fopen('php://memory', 'r+');
@@ -249,7 +241,7 @@ PHP);
     });
 
     test('honors lang.check_before_build => true automatically and lets --no-check bypass it', function () {
-        $tmpDir = buildCheckTempDir('tphp-build-check-nocheck');
+        $tmpDir = TempWorkspace::create('tphp-build-check-nocheck')->root;
         $out1 = fopen('php://memory', 'r+');
         $err1 = fopen('php://memory', 'r+');
         $out2 = fopen('php://memory', 'r+');
@@ -306,12 +298,12 @@ PHP);
     });
 
     test('runs live PHPStan via `tphp build --check`, blocking broken code and compiling once fixed', function () {
-        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../..'));
+        $repoRoot = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../..'));
         if (! is_file($repoRoot . '/vendor/phpstan/phpstan/phpstan')) {
             $this->markTestSkipped('phpstan not installed in vendor/');
         }
 
-        $tmpDir = buildCheckTempDir('tphp-build-check-live');
+        $tmpDir = TempWorkspace::create('tphp-build-check-live')->root;
         $outFail = fopen('php://memory', 'r+');
         $errFail = fopen('php://memory', 'r+');
         $outPass = fopen('php://memory', 'r+');

@@ -6,42 +6,10 @@ use TypePHP\Lang\Build\AfterBuildHook;
 use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function createTempBuildDir(): string
-{
-    $dir = sys_get_temp_dir() . '/tphp-build-test-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function removeBuildDirRecursive(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
 
 describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
     afterEach(function () {
@@ -51,7 +19,7 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
     });
 
     test('compiles side-by-side .php files, respects incremental mtime checks and --force, runs after_build hooks, and cleans safely', function () {
-        $tmpDir = createTempBuildDir();
+        $tmpDir = TempWorkspace::create('tphp-build')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -116,12 +84,12 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
             fclose($outStream);
             fclose($errStream);
         } finally {
-            removeBuildDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('supports isolated --out=dir builds and cleans isolated output directories', function () {
-        $tmpDir = createTempBuildDir();
+        $tmpDir = TempWorkspace::create('tphp-build')->root;
 
         try {
             mkdir($tmpDir . '/src/Models', 0777, true);
@@ -161,12 +129,12 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
             fclose($outStream);
             fclose($errStream);
         } finally {
-            removeBuildDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('tphp run executes a .tphp script via JIT and formats .tphp stack traces on TypeError', function () {
-        $scriptFile = str_replace('\\', '/', (string) realpath(__DIR__ . '/../Fixtures/Cli/playground.tphp'));
+        $scriptFile = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../Fixtures/Cli/playground.tphp'));
 
         $outStream = fopen('php://memory', 'r+');
         $errStream = fopen('php://memory', 'r+');
@@ -188,7 +156,7 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
     });
 
     test('findSourceFiles skips non-existent path prefixes and prunes excluded directories without traversing them', function () {
-        $tmpDir = createTempBuildDir();
+        $tmpDir = TempWorkspace::create('tphp-build')->root;
         $lockedVendor = $tmpDir . '/vendor/locked';
 
         try {
@@ -224,12 +192,12 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
             if (is_dir($lockedVendor)) {
                 @chmod($lockedVendor, 0777);
             }
-            removeBuildDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('clean refuses unsafe --out targets pointing at project root, parent dir, vendor, or source dir', function () {
-        $tmpDir = createTempBuildDir();
+        $tmpDir = TempWorkspace::create('tphp-build')->root;
         $projectDir = $tmpDir . '/project';
 
         try {
@@ -278,12 +246,12 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
             fclose($outStream);
             fclose($errStream);
         } finally {
-            removeBuildDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('tphp run strips leaked TypePHP generic constructor wrapper closures from stack traces', function () {
-        $scriptFile = str_replace('\\', '/', (string) realpath(__DIR__ . '/../Fixtures/Cli/generic_ctor_error.tphp'));
+        $scriptFile = str_replace('\\', '/', (string) realpath(__DIR__ . '/../../Fixtures/Cli/generic_ctor_error.tphp'));
 
         $outStream = fopen('php://memory', 'r+');
         $errStream = fopen('php://memory', 'r+');
@@ -307,7 +275,7 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
     });
 
     test('supports AfterBuildHook class-string and configured AfterBuildHook instances alongside closures in hooks.after_build', function () {
-        $tmpDir = createTempBuildDir();
+        $tmpDir = TempWorkspace::create('tphp-build')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -370,12 +338,12 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
                 ->and($closureCalls)->toBe([['files' => [$expectedOut], 'out_dir' => $tmpDir . '/dist']])
             ;
         } finally {
-            removeBuildDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('rejects invalid, non-implementing, non-instantiable, or required-arg hooks.after_build entries clearly', function () {
-        $tmpDir = createTempBuildDir();
+        $tmpDir = TempWorkspace::create('tphp-build')->root;
 
         try {
             Config::setProjectRoot($tmpDir);
@@ -410,12 +378,12 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
                 'hooks' => ['after_build' => [123]],
             ]))->toThrow(InvalidArgumentException::class, 'Invalid after_build hook');
         } finally {
-            removeBuildDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('loads transpiler build configuration from the lang section of typephp.php and inherits top-level exclude', function () {
-        $tmpDir = createTempBuildDir();
+        $tmpDir = TempWorkspace::create('tphp-build')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -444,12 +412,12 @@ PHP);
                 ->and(is_file($tmpDir . '/dist/storage/Ignored.php'))->toBeFalse()
             ;
         } finally {
-            removeBuildDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('reuses TypePHP extensions strictly for whitelisting lang.paths while ignoring exclude, out_dir, and hooks', function () {
-        $tmpDir = createTempBuildDir();
+        $tmpDir = TempWorkspace::create('tphp-build')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -526,12 +494,12 @@ PHP);
                 ->and(is_file($tmpDir . '/vendor/acme/lib/src/Helper.php'))->toBeFalse()
             ;
         } finally {
-            removeBuildDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('rejects global function strings like trim as after_build hooks while still allowing closures and callable arrays', function () {
-        $tmpDir = createTempBuildDir();
+        $tmpDir = TempWorkspace::create('tphp-build')->root;
 
         try {
             Config::setProjectRoot($tmpDir);
@@ -577,13 +545,13 @@ PHP);
             Builder::build();
             expect($called)->toBe(['array:' . $tmpDir . '/dist', 'closure:' . $tmpDir . '/dist']);
         } finally {
-            removeBuildDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('preserves directory structure under _external/ for out-of-root symlinked extension packages during isolated out_dir builds', function () {
-        $projectDir = createTempBuildDir();
-        $externalDir = createTempBuildDir();
+        $projectDir = TempWorkspace::create('tphp-build')->root;
+        $externalDir = TempWorkspace::create('tphp-build')->root;
 
         try {
             mkdir($projectDir . '/src', 0777, true);
@@ -661,13 +629,13 @@ PHP);
                 ->and(is_file($externalDir . '/src/Http/User.tphp'))->toBeTrue()
             ;
         } finally {
-            removeBuildDirRecursive($projectDir);
-            removeBuildDirRecursive($externalDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
+            ShadowWorkspace::deleteDirectorySafe($externalDir);
         }
     });
 
     test('tphp build --no-hooks compiles .tphp files while skipping hooks.after_build', function () {
-        $tmpDir = createTempBuildDir();
+        $tmpDir = TempWorkspace::create('tphp-build')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -700,7 +668,7 @@ PHP);
             fclose($out);
             fclose($err);
         } finally {
-            removeBuildDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

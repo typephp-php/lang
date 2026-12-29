@@ -8,42 +8,10 @@ use TypePHP\Lang\Internal\Build\AutoloadGenerator;
 use TypePHP\Lang\Internal\Build\Builder;
 use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function hardeningTempDir(): string
-{
-    $dir = sys_get_temp_dir() . '/tphp-harden-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function hardeningRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
 
 /**
  * @return array{exit: int, stdout: string, stderr: string}
@@ -84,7 +52,7 @@ describe('TDD: Build & Autoload Hardening Edge Cases', function () {
     });
 
     test('1. incremental builds still report require diagnostics and re-rewrite previously uncompiled targets when lang.paths changes', function () {
-        $tmpDir = hardeningTempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-hard')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -121,12 +89,12 @@ describe('TDD: Build & Autoload Hardening Edge Cases', function () {
                 ->and((string) file_get_contents($distApp))->toContain("'/excluded.php'")
             ;
         } finally {
-            hardeningRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('2. copy_php prunes deleted handwritten .php files from out_dir without deleting custom AfterBuildHook artifacts', function () {
-        $tmpDir = hardeningTempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-hard')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -167,12 +135,12 @@ describe('TDD: Build & Autoload Hardening Edge Cases', function () {
                 ->and(is_file($hookArtifact))->toBeTrue()
             ;
         } finally {
-            hardeningRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('3. BuildAuditor warns when out_dir emit_autoload or side-by-side lang.files lacks a registered bridge in composer.json', function () {
-        $tmpDir = hardeningTempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-hard')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -225,7 +193,7 @@ describe('TDD: Build & Autoload Hardening Edge Cases', function () {
                 ->toContain('lang_files_bridge_not_registered')
             ;
         } finally {
-            hardeningRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
@@ -293,7 +261,7 @@ PHP;
     });
 
     test('5. AutoloadGenerator fails fast on deleted side-by-side sources, supports plain .php lang.files without copy_php, and warns on duplicate compiled classes', function () {
-        $tmpDir = hardeningTempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-hard')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -329,12 +297,12 @@ PHP;
                 ->and($plainProc['stdout'])->toBe('plain-loaded')
             ;
         } finally {
-            hardeningRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('6. BuildAuditor accepts dist/src/** in typephp.php include without false warning and flags single .tphp files in composer autoload.classmap', function () {
-        $tmpDir = hardeningTempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-hard')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -385,12 +353,12 @@ PHP);
                 ->toContain('composer_classmap_tphp_file')
             ;
         } finally {
-            hardeningRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('7. BuildCommand rejects missing or empty values for -o, --out=, --bridge, and --bridge=', function () {
-        $tmpDir = hardeningTempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-hard')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -422,12 +390,12 @@ PHP);
                 fclose($err);
             }
         } finally {
-            hardeningRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('8. defaults out_dir to dist and supports --side-by-side override on build and clean while rejecting conflicting --out flags', function () {
-        $tmpDir = hardeningTempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-hard')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -473,12 +441,12 @@ PHP);
             fclose($out);
             fclose($err);
         } finally {
-            hardeningRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('9. incremental build recompiles direct and transitive .tphp subclasses and implementors when an ancestor .tphp changes while skipping unrelated files', function () {
-        $tmpDir = hardeningTempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-hard')->root;
         $ns = 'H9Hier_' . bin2hex(random_bytes(3));
 
         try {
@@ -663,12 +631,12 @@ PHP);
                 ->and($proc['stdout'])->toBe('1:0')
             ;
         } finally {
-            hardeningRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('10. incremental build recompiles .tphp subclasses when an external plain .php parent file changes', function () {
-        $tmpDir = hardeningTempDir();
+        $tmpDir = TempWorkspace::create('tphp-build-hard')->root;
         $ns = 'H10PhpParent_' . bin2hex(random_bytes(3));
         $tempLoader = new ClassLoader();
 
@@ -765,7 +733,7 @@ PHP);
             ;
         } finally {
             $tempLoader->unregister();
-            hardeningRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

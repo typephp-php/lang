@@ -5,41 +5,9 @@ declare(strict_types=1);
 use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
 use TypePHP\Lang\Internal\Autoload\ComposerAutoloadMap;
 use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
-
-function createTempAutoloadDir(): string
-{
-    $dir = sys_get_temp_dir() . '/tphp-autoload-test-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function removeTempDirRecursive(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('Composer Autoloading (PSR-4, ClassMapScanner, TphpAutoloader)', function () {
     afterEach(function () {
@@ -109,7 +77,7 @@ TPHP;
     });
 
     test('resolves PSR-4 .tphp files and prefers side-by-side .php when present', function () {
-        $tmpDir = createTempAutoloadDir();
+        $tmpDir = TempWorkspace::create('tphp-autoload')->root;
 
         try {
             mkdir($tmpDir . '/src/Sub', 0777, true);
@@ -124,12 +92,12 @@ TPHP;
                 ->and(Lang::findFile('Acme\\Sub\\Missing'))->toBeNull()
             ;
         } finally {
-            removeTempDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('reads autoload.classmap and autoload-dev.classmap from composer.json and invalidates on mtime change', function () {
-        $tmpDir = createTempAutoloadDir();
+        $tmpDir = TempWorkspace::create('tphp-autoload')->root;
 
         try {
             mkdir($tmpDir . '/legacy', 0777, true);
@@ -162,12 +130,12 @@ TPHP;
 
             expect(TphpAutoloader::findFile('Legacy\\SecondClass'))->toBe($legacyFile);
         } finally {
-            removeTempDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('invalidates directory classmap cache when nested subdirectories or zero-class .tphp files receive new classes', function () {
-        $tmpDir = createTempAutoloadDir();
+        $tmpDir = TempWorkspace::create('tphp-autoload')->root;
 
         try {
             $subDir = $tmpDir . '/legacy/Nested/Sub';
@@ -198,7 +166,7 @@ TPHP;
                 ->and(TphpAutoloader::findFile('Legacy\\Nested\\DeepClass'))->toBe($deepFile)
             ;
         } finally {
-            removeTempDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
@@ -206,7 +174,7 @@ TPHP;
         $autoloadPath = realpath(__DIR__ . '/../../../vendor/autoload.php');
         expect($autoloadPath)->not()->toBeFalse();
 
-        $tmpDir = createTempAutoloadDir();
+        $tmpDir = TempWorkspace::create('tphp-autoload')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -262,13 +230,13 @@ PHP;
                 ;
             }
         } finally {
-            removeTempDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('resolves absolute and relative classmap paths in composer.json via PathUtil without regexes', function () {
-        $projectDir = createTempAutoloadDir();
-        $externalDir = createTempAutoloadDir();
+        $projectDir = TempWorkspace::create('tphp-autoload')->root;
+        $externalDir = TempWorkspace::create('tphp-autoload')->root;
 
         try {
             $extFile = $externalDir . '/AbsClass.tphp';
@@ -284,8 +252,8 @@ PHP;
 
             expect(TphpAutoloader::findFile('AbsNs\\AbsClass'))->toBe($extFile);
         } finally {
-            removeTempDirRecursive($projectDir);
-            removeTempDirRecursive($externalDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
+            ShadowWorkspace::deleteDirectorySafe($externalDir);
         }
     });
 });

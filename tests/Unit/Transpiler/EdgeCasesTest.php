@@ -2,46 +2,14 @@
 
 declare(strict_types=1);
 
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\Lang\Internal\Transpiler\TypeExpression;
 use TypePHP\Lang\Internal\Transpiler\TypeParser;
 use TypePHP\Lang\Lang;
-
-function edgeCreateTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function edgeRemoveDirRecursive(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 function edgeParseType(string $typeSource): TypeExpression
 {
@@ -62,7 +30,7 @@ describe('Transpiler & SourceMap Edge Cases (TDD)', function () {
     });
 
     test('erases static property overrides across files when ancestor declares a generic/mixed static property', function () {
-        $tmpDir = edgeCreateTempDir('tphp-edge-static');
+        $tmpDir = TempWorkspace::create('tphp-edge-static')->root;
         $ns = 'TphpEdgeStatic_' . bin2hex(random_bytes(3));
 
         try {
@@ -97,7 +65,7 @@ TPHP;
                 ->and($php)->toContain('/** @var int */ public static mixed $shared;')
             ;
         } finally {
-            edgeRemoveDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
@@ -124,7 +92,7 @@ TPHP;
             ->and($samePhp)->not()->toContain('public mixed $value;')
         ;
 
-        $tmpDir = edgeCreateTempDir('tphp-edge-untyped');
+        $tmpDir = TempWorkspace::create('tphp-edge-untyped')->root;
         $ns = 'TphpEdgeUntyped_' . bin2hex(random_bytes(3));
 
         try {
@@ -161,7 +129,7 @@ TPHP;
                 ->and($crossPhp)->not()->toContain('public mixed $value;')
             ;
         } finally {
-            edgeRemoveDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
