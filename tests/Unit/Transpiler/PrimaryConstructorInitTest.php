@@ -275,6 +275,7 @@ final class Worker(
             return \$prefix . ':' . \$msg . \$suffix . ':' . \$seed;
         };
         \$this->fcc = \$this->wrap<string>(...);
+        \$initial = \$box->item;
         \$box = new Box<Cat>(new Cat());
     }
 
@@ -393,7 +394,7 @@ TPHP;
         ;
 
         $srcRawParam = (int) strpos($tphp, '$rawName');
-        $genRawParam = (int) strpos($res->code, 'string $rawName') + 7;
+        $genRawParam = (int) strpos($res->code, '    string $rawName') + 11;
         $srcBodyAssign = (int) strpos($tphp, '$this->name = trim($rawName);');
         $genBodyAssign = (int) strpos($res->code, '$this->name = trim($rawName);');
 

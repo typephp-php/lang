@@ -424,6 +424,48 @@ final class ClosureCaptureScanner
     }
 
     /**
+     * Scans a brace-delimited block starting at `{` (such as a primary constructor `init { ... }`)
+     * and returns the subset of `$availableOuterVars` referenced inside it.
+     *
+     * @param array<string, true> $availableOuterVars Variable names including `$`
+     *
+     * @return array<string, true>
+     */
+    public static function findReferencedVarsInBraceBody(
+        TokenStream $stream,
+        array $availableOuterVars,
+    ): array {
+        /** @var array<string, true> $referenced */
+        $referenced = [];
+        foreach (self::findCaptures($stream, [], $availableOuterVars) as $varName) {
+            $referenced[$varName] = true;
+        }
+
+        return $referenced;
+    }
+
+    /**
+     * Returns true when a brace-delimited block starting at `{` may read parameters
+     * dynamically (`func_get_args()`, `func_get_arg()`, `get_defined_vars()`, `compact()`,
+     * `$$var`, or `${$var}`), ignoring calls inside nested long `function` or class bodies.
+     */
+    public static function hasDynamicVarAccessInBraceBody(TokenStream $stream): bool
+    {
+        $open = $stream->current();
+        if ($open === null || ! TokenStream::isOpenBrace($open)) {
+            return false;
+        }
+
+        $cp = $stream->checkpoint();
+
+        try {
+            return self::scanDynamicAccess($stream, 'brace', allowArgFns: true);
+        } finally {
+            $stream->rollback($cp);
+        }
+    }
+
+    /**
      * @param 'paren'|'brace'|'arrow' $mode
      */
     private static function scanDynamicAccess(
@@ -955,6 +997,17 @@ final class ClosureCaptureScanner
 
                     continue;
                 }
+            }
+
+            if ($tok->id === \T_STRING_VARNAME) {
+                $varName = '$' . $tok->text;
+                if (self::isCapturableVarName($varName) && ! isset($locals[$varName])) {
+                    $captures[$varName] = true;
+                }
+                $stream->advance();
+                $atStmtStart = false;
+
+                continue;
             }
 
             if ($tok->id === \T_VARIABLE) {
