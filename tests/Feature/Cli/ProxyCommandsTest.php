@@ -4,42 +4,10 @@ declare(strict_types=1);
 
 use TypePHP\Internal\Util\Config as TypePHPConfig;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function proxyCliCreateTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function proxyCliRemoveTempDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
 
 describe('CLI Proxied TypePHP Commands (cache:* and report:*)', function () {
     afterEach(function () {
@@ -70,7 +38,7 @@ describe('CLI Proxied TypePHP Commands (cache:* and report:*)', function () {
     });
 
     test('proxies cache:warm, cache:clear, and cache:rebuild for .tphp files', function () {
-        $tmpDir = proxyCliCreateTempDir('tphp-proxy-cache');
+        $tmpDir = TempWorkspace::create('tphp-proxy-cache')->root;
         $srcDir = $tmpDir . '/src';
         $cacheDir = $tmpDir . '/cache';
 
@@ -116,12 +84,12 @@ describe('CLI Proxied TypePHP Commands (cache:* and report:*)', function () {
             fclose($out3);
             fclose($err);
         } finally {
-            proxyCliRemoveTempDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('warms cache cleanly after bootPreprocessorOnly() (auto_boot => false) while respecting explicit enabled => false', function () {
-        $tmpDir = proxyCliCreateTempDir('tphp-proxy-autoboot');
+        $tmpDir = TempWorkspace::create('tphp-proxy-autoboot')->root;
         $srcDir = $tmpDir . '/src';
         $cacheDir = $tmpDir . '/cache';
 
@@ -167,12 +135,12 @@ describe('CLI Proxied TypePHP Commands (cache:* and report:*)', function () {
             fclose($out);
             fclose($err);
         } finally {
-            proxyCliRemoveTempDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('proxies report:merge, report:show, report, and report:clear with tphp usage text', function () {
-        $tmpDir = proxyCliCreateTempDir('tphp-proxy-report');
+        $tmpDir = TempWorkspace::create('tphp-proxy-report')->root;
         $r1 = $tmpDir . '/r1.json';
         $r2 = $tmpDir . '/r2.json';
         $merged = $tmpDir . '/merged.json';
@@ -236,7 +204,7 @@ describe('CLI Proxied TypePHP Commands (cache:* and report:*)', function () {
             fclose($aliasOut);
             fclose($clearOut);
         } finally {
-            proxyCliRemoveTempDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

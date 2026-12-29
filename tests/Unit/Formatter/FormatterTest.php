@@ -5,63 +5,6 @@ declare(strict_types=1);
 use TypePHP\Lang\Internal\Formatter\Formatter;
 
 describe('Formatter (.tphp Token-Based Formatter)', function () {
-    test('formats generics, bounds, refinements, shapes, arrow callables, aliases, imports, mutates, out, pipes, and typed locals idempotently', function () {
-        $dirty = <<<'TPHP'
-<?php
-namespace App;
-import type {UserId,UserRow   as   Row}  from  UserTypes;
-type   LocalId=positive-int;
-class  Box < covariant  T  of  Animal = Dog >  extends  BaseBox < T >  implements  Countable{
-public  readonly  array { id : UserId , name ?: non-empty-string }  $meta;
-public function  __construct(public  list < T >  $items=[]){}
-public function   map < R > ( ( T , int ) => R  $fn , out  positive-int  &$count ) :  list < R >  mutates < 'ready' >{
-UserId  $id=1;
-$neg=-10;
-$res=$this -> get ( ) -> map < string > ( fn ( $x ) => ( string ) $x );
-$piped=' 42 '
-|>trim(...)
-|>id < positive-int > (...);
-return   $res;
-}
-}
-TPHP;
-
-        $expected = <<<'TPHP'
-<?php
-
-namespace App;
-
-import type {UserId, UserRow as Row} from UserTypes;
-type LocalId = positive-int;
-
-class Box<covariant T of Animal = Dog> extends BaseBox<T> implements Countable
-{
-    public readonly array{id: UserId, name?: non-empty-string} $meta;
-
-    public function __construct(public list<T> $items = []) {}
-
-    public function map<R>((T, int) => R $fn, out positive-int &$count): list<R> mutates <'ready'>
-    {
-        UserId $id = 1;
-        $neg = -10;
-        $res = $this->get()->map<string>(fn($x) => (string) $x);
-        $piped = ' 42 '
-            |> trim(...)
-            |> id<positive-int>(...);
-
-        return $res;
-    }
-}
-
-TPHP;
-
-        $formatted = Formatter::format($dirty, 'src/Box.tphp');
-
-        expect($formatted)->toBe($expected)
-            ->and(Formatter::format($formatted, 'src/Box.tphp'))->toBe($formatted)
-        ;
-    });
-
     test('preserves comparisons, bitwise operators, ternary spacing, nested >> generics, casts, and PHP 8.4 hooks', function () {
         $dirty = <<<'TPHP'
 <?php

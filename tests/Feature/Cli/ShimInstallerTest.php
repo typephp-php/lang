@@ -6,40 +6,8 @@ use TypePHP\Lang\Internal\Cli\CommandRunner;
 use TypePHP\Lang\Internal\Cli\ShimInstallCommand;
 use TypePHP\Lang\Internal\Cli\ShimInstaller;
 use TypePHP\Lang\Internal\Cli\ShimUninstallCommand;
-
-function shimTestCreateDir(): string
-{
-    $dir = sys_get_temp_dir() . '/tphp-shim-test-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function shimTestRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 /**
  * @param array<string, string|false> $backup
@@ -57,7 +25,7 @@ function shimTestRestoreEnv(array $backup): void
 
 describe('ShimInstaller: Idempotency & No Side Effects (TDD)', function () {
     test('install() is idempotent and does not mutate shell rc files or delete vendor/bin/tphp', function () {
-        $tmpDir = shimTestCreateDir();
+        $tmpDir = TempWorkspace::create('tphp-shim')->root;
         $fakeHome = $tmpDir . '/home';
         $fakeUserBin = $fakeHome . '/bin';
         $fakeRepo = $tmpDir . '/repo';
@@ -113,12 +81,12 @@ describe('ShimInstaller: Idempotency & No Side Effects (TDD)', function () {
             ;
         } finally {
             shimTestRestoreEnv($envBackup);
-            shimTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('requiring vendor/autoload.php during normal CLI execution has zero shim installation side effects', function () {
-        $tmpDir = shimTestCreateDir();
+        $tmpDir = TempWorkspace::create('tphp-shim')->root;
         $fakeHome = $tmpDir . '/home';
         $fakeUserBin = $fakeHome . '/bin';
         $autoloadPath = realpath(__DIR__ . '/../../../vendor/autoload.php');
@@ -165,12 +133,12 @@ describe('ShimInstaller: Idempotency & No Side Effects (TDD)', function () {
                 ;
             }
         } finally {
-            shimTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('uninstall() idempotently removes TypePHP shims even when TPHP_NO_SHIM=1 while preserving custom binaries, symlinks, and vendor/bin/tphp', function () {
-        $tmpDir = shimTestCreateDir();
+        $tmpDir = TempWorkspace::create('tphp-shim')->root;
         $fakeHome = $tmpDir . '/home';
         $fakeUserBin = $fakeHome . '/bin';
         $fakeLocalBin = $fakeHome . '/.local/bin';
@@ -234,12 +202,12 @@ describe('ShimInstaller: Idempotency & No Side Effects (TDD)', function () {
             expect(ShimInstaller::uninstall($fakeBin))->toBe([]);
         } finally {
             shimTestRestoreEnv($envBackup);
-            shimTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('CLI shim:uninstall executes idempotently, rejects unknown flags, and appears in help output', function () {
-        $tmpDir = shimTestCreateDir();
+        $tmpDir = TempWorkspace::create('tphp-shim')->root;
         $fakeHome = $tmpDir . '/home';
         $fakeUserBin = $fakeHome . '/.local/bin';
         $fakeRepo = $tmpDir . '/repo';
@@ -298,12 +266,12 @@ describe('ShimInstaller: Idempotency & No Side Effects (TDD)', function () {
             fclose($err);
             fclose($helpOut);
             shimTestRestoreEnv($envBackup);
-            shimTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('CLI shim:install installs idempotently from vendor/typephp/lang even when TPHP_NO_SHIM=1 and prints PATH hints accurately', function () {
-        $tmpDir = shimTestCreateDir();
+        $tmpDir = TempWorkspace::create('tphp-shim')->root;
         $fakeHome = $tmpDir . '/home';
         $fakeLocalBin = $fakeHome . '/.local/bin';
         $projectBin = $tmpDir . '/app/vendor/typephp/lang/bin/tphp';
@@ -369,7 +337,7 @@ describe('ShimInstaller: Idempotency & No Side Effects (TDD)', function () {
             fclose($err);
             fclose($helpOut);
             shimTestRestoreEnv($envBackup);
-            shimTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

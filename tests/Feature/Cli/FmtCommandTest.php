@@ -4,42 +4,10 @@ declare(strict_types=1);
 
 use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function fmtTestCreateDir(): string
-{
-    $dir = sys_get_temp_dir() . '/tphp-fmt-cli-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function fmtTestRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
 
 describe('CLI `tphp fmt` Command', function () {
     afterEach(function () {
@@ -49,7 +17,7 @@ describe('CLI `tphp fmt` Command', function () {
     });
 
     test('formats configured project .tphp files, supports --check/--dry-run without modifying disk, and skips unchanged file writes', function () {
-        $tmpDir = fmtTestCreateDir();
+        $tmpDir = TempWorkspace::create('tphp-fmt-cmd')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -122,12 +90,12 @@ describe('CLI `tphp fmt` Command', function () {
             fclose($out3);
             fclose($err3);
         } finally {
-            fmtTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('supports explicit file/directory targets, --tab-size, --tabs, fail-safe broken files, and error reporting for invalid paths or flags', function () {
-        $tmpDir = fmtTestCreateDir();
+        $tmpDir = TempWorkspace::create('tphp-fmt-cmd')->root;
 
         try {
             mkdir($tmpDir . '/sub', 0777, true);
@@ -174,7 +142,7 @@ describe('CLI `tphp fmt` Command', function () {
             fclose($err);
             fclose($helpOut);
         } finally {
-            fmtTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

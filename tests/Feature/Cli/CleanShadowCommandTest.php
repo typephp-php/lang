@@ -8,21 +8,13 @@ use TypePHP\Lang\Internal\Cli\CleanCommand;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
 use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
-
-function cleanShadowCreateDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('Shadow Workspace Versioning & `tphp clean --shadow`', function () {
     test('tphp clean --shadow removes current project shadow workspaces safely without touching symlinked vendor files or other projects', function () {
-        $projectA = cleanShadowCreateDir('tphp-clean-proj-a');
-        $projectB = cleanShadowCreateDir('tphp-clean-proj-b');
-        $fakeTmp = cleanShadowCreateDir('tphp-clean-shadow-tmp');
+        $projectA = TempWorkspace::create('tphp-clean-proj-a')->root;
+        $projectB = TempWorkspace::create('tphp-clean-proj-b')->root;
+        $fakeTmp = TempWorkspace::create('tphp-clean-shadow-tmp')->root;
 
         $lspShadowA = ShadowWorkspace::defaultShadowRoot($projectA, 'tphp-lsp-', $fakeTmp);
         $checkShadowA = ShadowWorkspace::defaultShadowRoot($projectA, 'tphp-check-', $fakeTmp);
@@ -170,9 +162,9 @@ describe('Shadow Workspace Versioning & `tphp clean --shadow`', function () {
     });
 
     test('ShadowWorkspace and ShadowChecker auto-invalidate stale shadow files when .tphp-version mismatches CACHE_VERSION', function () {
-        $projectDir = cleanShadowCreateDir('tphp-shadow-ver-proj');
-        $lspShadow = cleanShadowCreateDir('tphp-shadow-ver-lsp');
-        $checkShadow = cleanShadowCreateDir('tphp-shadow-ver-check');
+        $projectDir = TempWorkspace::create('tphp-shadow-ver-proj')->root;
+        $lspShadow = TempWorkspace::create('tphp-shadow-ver-lsp')->root;
+        $checkShadow = TempWorkspace::create('tphp-shadow-ver-check')->root;
 
         try {
             mkdir($projectDir . '/src', 0777, true);

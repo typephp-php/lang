@@ -15,11 +15,6 @@
             <directory suffix="Test.php">./tests/Feature</directory>
             <directory suffix="Test.tphp">./tests/Feature</directory>
         </testsuite>
-        <!-- Temporary suite preserving tests/Internal until Phases 2–3 finish migrating them. -->
-        <testsuite name="Legacy">
-            <directory suffix="Test.php">./tests/Internal</directory>
-            <directory suffix="Test.tphp">./tests/Internal</directory>
-        </testsuite>
     </testsuites>
     <source>
         <include>

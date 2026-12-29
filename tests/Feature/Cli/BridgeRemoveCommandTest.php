@@ -5,44 +5,12 @@ declare(strict_types=1);
 use TypePHP\Lang\Internal\Build\AutoloadGenerator;
 use TypePHP\Lang\Internal\Cli\BridgeRemoveCommand;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
-
-function bridgeRemoveTempDir(): string
-{
-    $dir = sys_get_temp_dir() . '/tphp-bridge-rm-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function bridgeRemoveDirRecursive(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('AutoloadGenerator::unregisterBridgeFromComposer & `tphp bridge:remove`', function () {
     test('preserves 2-space indent, CRLF, empty JSON objects, unrelated autoload.files entries, and is idempotent', function () {
-        $tmpDir = bridgeRemoveTempDir();
+        $tmpDir = TempWorkspace::create('tphp-bridge-rm')->root;
 
         try {
             $composerPath = $tmpDir . '/composer.json';
@@ -75,12 +43,12 @@ describe('AutoloadGenerator::unregisterBridgeFromComposer & `tphp bridge:remove`
                 ->and(filemtime($composerPath))->toBe($mtimeBefore)
             ;
         } finally {
-            bridgeRemoveDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('drops empty files and autoload keys cleanly when tphp_autoload.php is the only autoload entry', function () {
-        $tmpDir = bridgeRemoveTempDir();
+        $tmpDir = TempWorkspace::create('tphp-bridge-rm')->root;
 
         try {
             $composerPath = $tmpDir . '/composer.json';
@@ -99,12 +67,12 @@ describe('AutoloadGenerator::unregisterBridgeFromComposer & `tphp bridge:remove`
                 ->and(isset($decoded['autoload']))->toBeFalse()
             ;
         } finally {
-            bridgeRemoveDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('removes default and custom bridges, prints composer dump-autoload reminder, and is idempotent on re-run', function () {
-        $tmpDir = bridgeRemoveTempDir();
+        $tmpDir = TempWorkspace::create('tphp-bridge-rm')->root;
         $out1 = fopen('php://memory', 'r+');
         $out2 = fopen('php://memory', 'r+');
         $out3 = fopen('php://memory', 'r+');
@@ -164,12 +132,12 @@ describe('AutoloadGenerator::unregisterBridgeFromComposer & `tphp bridge:remove`
             fclose($out3);
             fclose($err);
             fclose($helpOut);
-            bridgeRemoveDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('supports --keep-file, --no-composer-update, refuses non-bridge files atomically, and preserves file on invalid composer.json', function () {
-        $tmpDir = bridgeRemoveTempDir();
+        $tmpDir = TempWorkspace::create('tphp-bridge-rm')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         /** @var resource $out */
@@ -222,7 +190,7 @@ describe('AutoloadGenerator::unregisterBridgeFromComposer & `tphp bridge:remove`
         } finally {
             fclose($out);
             fclose($err);
-            bridgeRemoveDirRecursive($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

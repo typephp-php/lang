@@ -5,40 +5,8 @@ declare(strict_types=1);
 use TypePHP\Lang\Internal\Cli\CommandRunner;
 use TypePHP\Lang\Internal\Cli\FmtCommand;
 use TypePHP\Lang\Internal\Formatter\FmtProgressRenderer;
-
-function fmtProgressTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function fmtProgressRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('TDD: Format Progress Indicator & --no-progress', function () {
     test('1. FmtProgressRenderer draws format and check progress frames and clears cleanly on done', function () {
@@ -101,7 +69,7 @@ describe('TDD: Format Progress Indicator & --no-progress', function () {
     });
 
     test('3. FmtCommand emits format/check/done progress events, honors --no-progress, stays silent on non-TTY, and lists --no-progress in help', function () {
-        $tmpDir = fmtProgressTempDir('tphp-fmt-progress');
+        $tmpDir = TempWorkspace::create('tphp-fmt-progress')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         $helpOut = fopen('php://memory', 'r+');
@@ -199,7 +167,7 @@ describe('TDD: Format Progress Indicator & --no-progress', function () {
             fclose($out);
             fclose($err);
             fclose($helpOut);
-            fmtProgressRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

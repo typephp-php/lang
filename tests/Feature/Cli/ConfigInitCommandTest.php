@@ -4,19 +4,11 @@ declare(strict_types=1);
 
 use TypePHP\Lang\Internal\Cli\CommandRunner;
 use TypePHP\Lang\Internal\Cli\ConfigInitCommand;
-
-function configInitTempDir(): string
-{
-    $dir = sys_get_temp_dir() . '/tphp-cfg-init-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('CLI `tphp config:init` Command', function () {
     test('creates a fresh typephp.php with TypePHP and lang config when missing', function () {
-        $dir = configInitTempDir();
+        $dir = TempWorkspace::create('tphp-cfg-init')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         /** @var resource $out */
@@ -46,7 +38,7 @@ describe('CLI `tphp config:init` Command', function () {
     });
 
     test('appends only the lang section to an existing typephp.php and is idempotent on re-run', function () {
-        $dir = configInitTempDir();
+        $dir = TempWorkspace::create('tphp-cfg-init')->root;
         $file = $dir . '/typephp.php';
         $original = <<<'PHP'
 <?php

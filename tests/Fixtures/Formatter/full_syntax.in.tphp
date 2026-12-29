@@ -1,0 +1,17 @@
+<?php
+namespace App;
+import type {UserId,UserRow   as   Row}  from  UserTypes;
+type   LocalId=positive-int;
+class  Box < covariant  T  of  Animal = Dog >  extends  BaseBox < T >  implements  Countable{
+public  readonly  array { id : UserId , name ?: non-empty-string }  $meta;
+public function  __construct(public  list < T >  $items=[]){}
+public function   map < R > ( ( T , int ) => R  $fn , out  positive-int  &$count ) :  list < R >  mutates < 'ready' >{
+UserId  $id=1;
+$neg=-10;
+$res=$this -> get ( ) -> map < string > ( fn ( $x ) => ( string ) $x );
+$piped=' 42 '
+|>trim(...)
+|>id < positive-int > (...);
+return   $res;
+}
+}

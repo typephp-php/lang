@@ -7,44 +7,12 @@ use TypePHP\Lang\Internal\Cli\BridgeInstallCommand;
 use TypePHP\Lang\Internal\Cli\BridgeRemoveCommand;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
 use TypePHP\Lang\Internal\Cli\ConfigInitCommand;
-
-function bridgeInstallTempDir(): string
-{
-    $dir = sys_get_temp_dir() . '/tphp-bridge-inst-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function bridgeInstallRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('TDD: `tphp init` Bridge Idempotency & `tphp bridge:install`', function () {
     test('1. `tphp config:init` is idempotent and restores bridge file and/or composer.json registration even when typephp.php already has lang', function () {
-        $tmpDir = bridgeInstallTempDir();
+        $tmpDir = TempWorkspace::create('tphp-bridge-in')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         /** @var resource $out */
@@ -123,12 +91,12 @@ describe('TDD: `tphp init` Bridge Idempotency & `tphp bridge:install`', function
         } finally {
             fclose($out);
             fclose($err);
-            bridgeInstallRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('2. `tphp bridge:install` installs default, custom --bridge, --out, and --side-by-side bridges idempotently and appears in help', function () {
-        $tmpDir = bridgeInstallTempDir();
+        $tmpDir = TempWorkspace::create('tphp-bridge-in')->root;
         $out1 = fopen('php://memory', 'r+');
         $out2 = fopen('php://memory', 'r+');
         $out3 = fopen('php://memory', 'r+');
@@ -208,12 +176,12 @@ PHP);
             fclose($out3);
             fclose($err);
             fclose($helpOut);
-            bridgeInstallRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('3. `tphp bridge:install` supports --no-composer-update, refuses non-bridge overwrites unless --force, rolls back on invalid composer.json, and validates flags', function () {
-        $tmpDir = bridgeInstallTempDir();
+        $tmpDir = TempWorkspace::create('tphp-bridge-in')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         /** @var resource $out */
@@ -261,7 +229,7 @@ PHP);
         } finally {
             fclose($out);
             fclose($err);
-            bridgeInstallRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

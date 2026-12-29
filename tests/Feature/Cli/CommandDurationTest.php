@@ -10,42 +10,10 @@ use TypePHP\Lang\Internal\Cli\BuildCommand;
 use TypePHP\Lang\Internal\Cli\DurationFormatter;
 use TypePHP\Lang\Internal\Cli\FmtCommand;
 use TypePHP\Lang\Internal\Formatter\FmtProgressRenderer;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function durationTestTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function durationTestRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
 
 describe('TDD: Duration Counters for `tphp build` and `tphp fmt`', function () {
     afterEach(function () {
@@ -72,7 +40,7 @@ describe('TDD: Duration Counters for `tphp build` and `tphp fmt`', function () {
     });
 
     test('2. Builder::build() reports duration_ms and BuildCommand displays duration in header and summary line', function () {
-        $tmpDir = durationTestTempDir('tphp-build-duration');
+        $tmpDir = TempWorkspace::create('tphp-build-duration')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         /** @var resource $out */
@@ -101,12 +69,12 @@ describe('TDD: Duration Counters for `tphp build` and `tphp fmt`', function () {
         } finally {
             fclose($out);
             fclose($err);
-            durationTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('3. FmtCommand displays duration in header and status line across format, --check dirty, and --check clean modes', function () {
-        $tmpDir = durationTestTempDir('tphp-fmt-duration');
+        $tmpDir = TempWorkspace::create('tphp-fmt-duration')->root;
         $out1 = fopen('php://memory', 'r+');
         $out2 = fopen('php://memory', 'r+');
         $out3 = fopen('php://memory', 'r+');
@@ -150,7 +118,7 @@ describe('TDD: Duration Counters for `tphp build` and `tphp fmt`', function () {
             fclose($out2);
             fclose($out3);
             fclose($err);
-            durationTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
