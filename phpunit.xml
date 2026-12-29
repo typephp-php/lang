@@ -4,9 +4,21 @@
          bootstrap="vendor/autoload.php"
          colors="true">
     <testsuites>
-        <testsuite name="Test Suite">
-            <directory suffix="Test.php">./tests</directory>
-            <directory suffix="Test.tphp">./tests</directory>
+        <testsuite name="Unit">
+            <directory suffix="Test.php">./tests/Unit</directory>
+        </testsuite>
+        <testsuite name="Integration">
+            <directory suffix="Test.php">./tests/Integration</directory>
+            <directory suffix="Test.tphp">./tests/Integration</directory>
+        </testsuite>
+        <testsuite name="Feature">
+            <directory suffix="Test.php">./tests/Feature</directory>
+            <directory suffix="Test.tphp">./tests/Feature</directory>
+        </testsuite>
+        <!-- Temporary suite preserving tests/Internal until Phases 2–3 finish migrating them. -->
+        <testsuite name="Legacy">
+            <directory suffix="Test.php">./tests/Internal</directory>
+            <directory suffix="Test.tphp">./tests/Internal</directory>
         </testsuite>
     </testsuites>
     <source>
