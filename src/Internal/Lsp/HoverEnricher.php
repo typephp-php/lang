@@ -2264,6 +2264,33 @@ final class HoverEnricher
                 continue;
             }
 
+            if (
+                $depth === 1
+                && $tok->id === \T_STRING
+                && strtolower($tok->text) === 'init'
+                && $stream->peekSignificant(1)?->id === \ord('{')
+            ) {
+                $docSearchIdx = $pendingAttrIdx ?? $stream->index();
+                $pendingAttrIdx = null;
+                $initDoc = $stream->findPrecedingDocblock($docSearchIdx);
+
+                if (
+                    $initDoc !== null
+                    && isset($methods['__construct'])
+                    && $methods['__construct']['docText'] === null
+                ) {
+                    $methods['__construct']['docText'] = $initDoc->text;
+                }
+
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($stream->current()?->id === \ord('{')) {
+                    $stream->skipBalanced('{', '}');
+                }
+
+                continue;
+            }
+
             if ($depth === 1 && (TphpSyntax::isModifierToken($tok) || $tok->id === \T_FUNCTION || $tok->id === \T_CONST)) {
                 $docSearchIdx = $pendingAttrIdx ?? $stream->index();
                 $pendingAttrIdx = null;

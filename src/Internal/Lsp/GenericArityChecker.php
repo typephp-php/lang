@@ -197,6 +197,11 @@ final class GenericArityChecker extends TphpWalker
     private array $localVarTypes = [];
 
     /**
+     * @var array<string, ?string>
+     */
+    private array $primaryCtorVarTypes = [];
+
+    /**
      * @var list<array{var: string, type: ?string}>
      */
     private array $pendingVarUpdates = [];
@@ -213,6 +218,7 @@ final class GenericArityChecker extends TphpWalker
      *     aliases: ScopeAliases,
      *     dummy: array<string, string>,
      *     localVars: array<string, ?string>,
+     *     primaryCtorVars: array<string, ?string>,
      *     pendingUpdates: list<array{var: string, type: ?string}>,
      *     varBlocks: list<array<string, ?string>>
      * }>
@@ -322,12 +328,14 @@ final class GenericArityChecker extends TphpWalker
             'aliases' => $this->scopeAliases,
             'dummy' => $this->dummyAliasNatives,
             'localVars' => $this->localVarTypes,
+            'primaryCtorVars' => $this->primaryCtorVarTypes,
             'pendingUpdates' => $this->pendingVarUpdates,
             'varBlocks' => $this->varBlockStack,
         ];
         $this->currentClassFqcn = $this->namespace !== '' ? $this->namespace . '\\' . $name : $name;
         $this->currentClassExtends = null;
         $this->localVarTypes = [];
+        $this->primaryCtorVarTypes = [];
         $this->pendingVarUpdates = [];
         $this->varBlockStack = [];
     }
@@ -362,6 +370,7 @@ final class GenericArityChecker extends TphpWalker
             $this->scopeAliases = $saved['aliases'];
             $this->dummyAliasNatives = $saved['dummy'];
             $this->localVarTypes = $saved['localVars'];
+            $this->primaryCtorVarTypes = $saved['primaryCtorVars'];
             $this->pendingVarUpdates = $saved['pendingUpdates'];
             $this->varBlockStack = $saved['varBlocks'];
         }
@@ -375,12 +384,14 @@ final class GenericArityChecker extends TphpWalker
             'aliases' => $this->scopeAliases,
             'dummy' => $this->dummyAliasNatives,
             'localVars' => $this->localVarTypes,
+            'primaryCtorVars' => $this->primaryCtorVarTypes,
             'pendingUpdates' => $this->pendingVarUpdates,
             'varBlocks' => $this->varBlockStack,
         ];
         $this->currentClassFqcn = null;
         $this->currentClassExtends = null;
         $this->localVarTypes = [];
+        $this->primaryCtorVarTypes = [];
         $this->pendingVarUpdates = [];
         $this->varBlockStack = [];
     }
@@ -443,6 +454,30 @@ final class GenericArityChecker extends TphpWalker
             $this->pendingVarUpdates = $saved['pendingUpdates'];
             $this->varBlockStack = $saved['varBlocks'];
         }
+    }
+
+    protected function onPrimaryConstructorParamsFinished(): void
+    {
+        $this->primaryCtorVarTypes = $this->localVarTypes;
+    }
+
+    protected function onEnterInitBlock(?PhpToken $precedingDoc): void
+    {
+        $this->callableStateStack[] = [
+            'aliases' => $this->scopeAliases,
+            'dummy' => $this->dummyAliasNatives,
+            'localVars' => $this->localVarTypes,
+            'pendingUpdates' => $this->pendingVarUpdates,
+            'varBlocks' => $this->varBlockStack,
+        ];
+        $this->pendingVarUpdates = [];
+        $this->varBlockStack = [];
+        $this->localVarTypes = $this->primaryCtorVarTypes;
+    }
+
+    protected function onExitInitBlock(): void
+    {
+        $this->onExitCallable();
     }
 
     protected function onEnterNestedBlock(): void

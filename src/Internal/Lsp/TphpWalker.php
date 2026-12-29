@@ -160,6 +160,18 @@ abstract class TphpWalker
     {
     }
 
+    protected function onPrimaryConstructorParamsFinished(): void
+    {
+    }
+
+    protected function onEnterInitBlock(?PhpToken $precedingDoc): void
+    {
+    }
+
+    protected function onExitInitBlock(): void
+    {
+    }
+
     /**
      * @param 'classlike'|'callable' $ownerKind
      * @param list<TemplateHeaderEntry> $entries
@@ -546,6 +558,19 @@ abstract class TphpWalker
 
                 if ($atStatementStart && $this->scopeKind === 'classlike' && $tok->id === \T_USE) {
                     $this->processTraitUse();
+                    $atStatementStart = true;
+
+                    continue;
+                }
+
+                if (
+                    $atStatementStart
+                    && $this->scopeKind === 'classlike'
+                    && $tok->id === \T_STRING
+                    && strtolower($tok->text) === 'init'
+                    && $stream->peekSignificant(1)?->id === \ord('{')
+                ) {
+                    $this->processInitBlock();
                     $atStatementStart = true;
 
                     continue;
@@ -940,6 +965,7 @@ abstract class TphpWalker
 
                 $hasPrimaryCtorParams = $stream->peekSignificant(1)?->text !== ')';
                 $this->processParameterList();
+                $this->onPrimaryConstructorParamsFinished();
             }
 
             while (! $stream->eof()) {
@@ -1114,6 +1140,34 @@ abstract class TphpWalker
             $stream->skipBalanced('{', '}');
         } elseif ($stream->currentText() === ';') {
             $stream->advance();
+        }
+    }
+
+    private function processInitBlock(): void
+    {
+        $stream = $this->stream;
+        $doc = $stream->findPrecedingDocblock($stream->index());
+        $stream->advance();
+        $stream->skipTrivia();
+
+        $openBrace = $stream->current();
+        if ($openBrace === null || ! TokenStream::isOpenBrace($openBrace)) {
+            return;
+        }
+
+        $prevScopeKind = $this->scopeKind;
+        $prevCallableKind = $this->callableKind;
+        $this->scopeKind = 'callable';
+        $this->callableKind = 'function';
+        $this->onEnterInitBlock($doc);
+
+        try {
+            $stream->advance();
+            $this->scanBlock(stopAtCloseBrace: true);
+        } finally {
+            $this->onExitInitBlock();
+            $this->scopeKind = $prevScopeKind;
+            $this->callableKind = $prevCallableKind;
         }
     }
 

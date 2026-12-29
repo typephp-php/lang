@@ -252,12 +252,19 @@ final class CompletionEnricher
 
         /** @var list<'file'|'classlike'|'hook'|'block'|'import_brace'> $blockStack */
         $blockStack = ['file'];
+        /** @var list<array{canHaveInit: bool, hasInit: bool}> $classlikeInitStack */
+        $classlikeInitStack = [];
         /** @var list<array{kind: 'class_tpl'|'fn_tpl', hasParamName: bool, hasVariance: bool, hasBound: bool}> $angleStack */
         $angleStack = [];
 
         $parenDepth = 0;
         $bracketDepth = 0;
         $pendingClassLike = false;
+        $pendingNew = false;
+        $pendingNamedClass = false;
+        $pendingClassHasPrimaryCtor = false;
+        $pendingClassInExtendsOrImplements = false;
+        $pendingInitBlock = false;
         $pendingClassTemplateOwner = false;
         $pendingFnTemplateOwner = false;
         $pendingPropertyHook = false;
@@ -295,6 +302,11 @@ final class CompletionEnricher
             if ($tok->text === ';' || $tok->id === \T_OPEN_TAG || $tok->id === \T_CLOSE_TAG) {
                 $angleStack = [];
                 $pendingClassLike = false;
+                $pendingNew = false;
+                $pendingNamedClass = false;
+                $pendingClassHasPrimaryCtor = false;
+                $pendingClassInExtendsOrImplements = false;
+                $pendingInitBlock = false;
                 $pendingClassTemplateOwner = false;
                 $pendingFnTemplateOwner = false;
                 $pendingPropertyHook = false;
@@ -312,13 +324,28 @@ final class CompletionEnricher
                 if ($stmtState === 'import_type_names') {
                     $blockStack[] = 'import_brace';
                     $lastImportTokenWasIdent = false;
+                } elseif ($pendingInitBlock) {
+                    $blockStack[] = 'block';
+                    if ($classlikeInitStack !== []) {
+                        $topInitIdx = \count($classlikeInitStack) - 1;
+                        $classlikeInitStack[$topInitIdx]['hasInit'] = true;
+                    }
+                    $pendingInitBlock = false;
+                    $stmtState = 'start';
                 } elseif ($pendingPropertyHook) {
                     $blockStack[] = 'hook';
                     $pendingPropertyHook = false;
                     $stmtState = 'start';
                 } elseif ($pendingClassLike) {
                     $blockStack[] = 'classlike';
+                    $classlikeInitStack[] = [
+                        'canHaveInit' => $pendingNamedClass && $pendingClassHasPrimaryCtor,
+                        'hasInit' => false,
+                    ];
                     $pendingClassLike = false;
+                    $pendingNamedClass = false;
+                    $pendingClassHasPrimaryCtor = false;
+                    $pendingClassInExtendsOrImplements = false;
                     $stmtState = 'start';
                 } else {
                     $blockStack[] = 'block';
@@ -337,6 +364,10 @@ final class CompletionEnricher
 
             if (TokenStream::isCloseBrace($tok)) {
                 $popped = \count($blockStack) > 1 ? array_pop($blockStack) : null;
+                if ($popped === 'classlike' && $classlikeInitStack !== []) {
+                    array_pop($classlikeInitStack);
+                }
+                $pendingInitBlock = false;
                 $pendingPropertyHook = false;
                 $currentDeclIsStatic = false;
                 $pendingMethodHeader = false;
@@ -353,6 +384,9 @@ final class CompletionEnricher
             }
 
             if ($tok->text === '(') {
+                if ($pendingNamedClass && ! $pendingClassInExtendsOrImplements && $parenDepth === 0) {
+                    $pendingClassHasPrimaryCtor = true;
+                }
                 $parenDepth++;
                 if ($pendingMethodHeader && $methodParamParenDepth === null) {
                     $methodParamParenDepth = $parenDepth;
@@ -467,14 +501,39 @@ final class CompletionEnricher
                 continue;
             }
 
+            if ($tok->id === \T_NEW) {
+                $pendingNew = true;
+                $stmtState = 'other';
+
+                continue;
+            }
+
+            if ($tok->id === \T_EXTENDS || $tok->id === \T_IMPLEMENTS) {
+                if ($pendingNamedClass) {
+                    $pendingClassInExtendsOrImplements = true;
+                }
+                $pendingNew = false;
+                $stmtState = 'other';
+
+                continue;
+            }
+
             if (isset(TphpSyntax::CLASSLIKE_TOKENS[$tok->id]) && $prev?->id !== \T_DOUBLE_COLON) {
                 $pendingClassLike = true;
+                $pendingNamedClass = $tok->id === \T_CLASS && ! $pendingNew;
+                $pendingClassHasPrimaryCtor = false;
+                $pendingClassInExtendsOrImplements = false;
+                $pendingNew = false;
                 $pendingClassTemplateOwner = $tok->id !== \T_ENUM;
                 $pendingMethodHeader = false;
                 $afterMethodSignature = false;
                 $stmtState = 'other';
 
                 continue;
+            }
+
+            if ($tok->id !== \T_READONLY) {
+                $pendingNew = false;
             }
 
             if ($tok->id === \T_FUNCTION || $tok->id === \T_FN) {
@@ -498,6 +557,13 @@ final class CompletionEnricher
 
             if ($afterMethodSignature && $lowerTok === 'mutates') {
                 $afterMethodSignature = false;
+                $stmtState = 'other';
+
+                continue;
+            }
+
+            if ($stmtState === 'start' && $topBlock === 'classlike' && $parenDepth === 0 && $bracketDepth === 0 && $tok->id === \T_STRING && $lowerTok === 'init') {
+                $pendingInitBlock = true;
                 $stmtState = 'other';
 
                 continue;
@@ -584,6 +650,12 @@ final class CompletionEnricher
             } elseif ($stmtState === 'start' && ! $isInsideHook) {
                 $candidates[] = ['type', 'TypePHP type alias declaration'];
                 $candidates[] = ['import type', 'TypePHP type alias import'];
+                if ($blockStack[\count($blockStack) - 1] === 'classlike' && $classlikeInitStack !== []) {
+                    $topClassInit = $classlikeInitStack[\count($classlikeInitStack) - 1];
+                    if ($topClassInit['canHaveInit'] && ! $topClassInit['hasInit']) {
+                        $candidates[] = ['init', 'TypePHP primary constructor initializer'];
+                    }
+                }
             }
         }
 
@@ -3564,7 +3636,7 @@ final class CompletionEnricher
 
         /**
          * @var list<array{
-         *     kind: 'file'|'classlike'|'callable'|'short_fn'|'short_arrow'|'block',
+         *     kind: 'file'|'classlike'|'init'|'callable'|'short_fn'|'short_arrow'|'block',
          *     startIdx: int,
          *     fnIdx: int,
          *     params: array<string, true>,
@@ -3586,6 +3658,9 @@ final class CompletionEnricher
         ]];
 
         $pendingClassLike = false;
+        /** @var array<string, true> $pendingClassPrimaryParams */
+        $pendingClassPrimaryParams = [];
+        $pendingInitBlock = false;
         $pendingCallable = false;
         $pendingShortFn = false;
         $pendingShortFnIdx = 0;
@@ -3659,12 +3734,23 @@ final class CompletionEnricher
                         'cDepth' => 0,
                         'tDepth' => 0,
                     ];
+                } elseif ($pendingInitBlock) {
+                    $stack[] = [
+                        'kind' => 'init',
+                        'startIdx' => $i + 1,
+                        'fnIdx' => $i,
+                        'params' => ($stack !== [] && $stack[\count($stack) - 1]['kind'] === 'classlike') ? $stack[\count($stack) - 1]['params'] : [],
+                        'pDepth' => 0,
+                        'bDepth' => 0,
+                        'cDepth' => 0,
+                        'tDepth' => 0,
+                    ];
                 } elseif ($pendingClassLike) {
                     $stack[] = [
                         'kind' => 'classlike',
                         'startIdx' => $i + 1,
                         'fnIdx' => $i,
-                        'params' => [],
+                        'params' => $pendingClassPrimaryParams,
                         'pDepth' => 0,
                         'bDepth' => 0,
                         'cDepth' => 0,
@@ -3695,6 +3781,8 @@ final class CompletionEnricher
                 }
 
                 $pendingClassLike = false;
+                $pendingClassPrimaryParams = [];
+                $pendingInitBlock = false;
                 $pendingCallable = false;
                 $pendingShortFn = false;
                 $pendingShortFnParams = [];
@@ -3707,6 +3795,8 @@ final class CompletionEnricher
                     array_pop($stack);
                 }
                 $pendingClassLike = false;
+                $pendingClassPrimaryParams = [];
+                $pendingInitBlock = false;
                 $pendingCallable = false;
                 $pendingShortFn = false;
                 $pendingShortFnParams = [];
@@ -3716,6 +3806,8 @@ final class CompletionEnricher
 
             if ($tok->text === ';') {
                 $pendingClassLike = false;
+                $pendingClassPrimaryParams = [];
+                $pendingInitBlock = false;
                 $pendingCallable = false;
                 $pendingShortFn = false;
                 $pendingShortFnParams = [];
@@ -3744,11 +3836,99 @@ final class CompletionEnricher
                 $prev = TphpSyntax::previousSignificantToken($stream, $i);
                 if ($prev?->id !== \T_DOUBLE_COLON) {
                     $pendingClassLike = true;
+                    $pendingClassPrimaryParams = [];
                     $pendingCallable = false;
                     $pendingShortFn = false;
+
+                    if ($tok->id === \T_CLASS && $prev?->id !== \T_NEW) {
+                        $j = $i + 1;
+                        while ($j < $count) {
+                            $wt = $stream->tokenAt($j);
+                            if ($wt === null || ! TokenStream::isTrivia($wt)) {
+                                break;
+                            }
+                            $j++;
+                        }
+                        $nameTok = $stream->tokenAt($j);
+                        if ($nameTok !== null && TokenStream::isIdentifierLike($nameTok)) {
+                            $j++;
+                            while ($j < $count) {
+                                $nt = $stream->tokenAt($j);
+                                if ($nt === null || TokenStream::isTrivia($nt)) {
+                                    $j++;
+
+                                    continue;
+                                }
+                                if ($nt->text === '<') {
+                                    $aDepth = 1;
+                                    $j++;
+                                    while ($j < $count && $aDepth > 0) {
+                                        $at = $stream->tokenAt($j);
+                                        if ($at !== null) {
+                                            if ($at->text === '<') {
+                                                $aDepth++;
+                                            } elseif ($at->id === \T_SR) {
+                                                $aDepth -= 2;
+                                            } elseif ($at->text === '>') {
+                                                $aDepth--;
+                                            }
+                                        }
+                                        $j++;
+                                    }
+
+                                    continue;
+                                }
+                                if ($nt->text === '(') {
+                                    $pDepth = 1;
+                                    $inDefault = false;
+                                    $j++;
+                                    while ($j < $count && $pDepth > 0) {
+                                        $pt = $stream->tokenAt($j);
+                                        if ($pt === null) {
+                                            break;
+                                        }
+                                        if ($pt->text === '(') {
+                                            $pDepth++;
+                                        } elseif ($pt->text === ')') {
+                                            $pDepth--;
+                                        } elseif ($pDepth === 1 && $pt->text === ',') {
+                                            $inDefault = false;
+                                        } elseif ($pDepth === 1 && $pt->text === '=') {
+                                            $inDefault = true;
+                                        } elseif ($pDepth === 1 && ! $inDefault && $pt->id === \T_VARIABLE) {
+                                            $pendingClassPrimaryParams[$pt->text] = true;
+                                        }
+                                        $j++;
+                                    }
+                                }
+
+                                break;
+                            }
+                        }
+                    }
                 }
 
                 continue;
+            }
+
+            if (
+                $stack !== []
+                && $stack[\count($stack) - 1]['kind'] === 'classlike'
+                && $tok->id === \T_STRING
+                && strtolower($tok->text) === 'init'
+            ) {
+                $prevTok = TphpSyntax::previousSignificantToken($stream, $i);
+                if (
+                    $prevTok === null
+                    || $prevTok->text === '{'
+                    || $prevTok->text === '}'
+                    || $prevTok->text === ';'
+                    || $prevTok->text === ']'
+                ) {
+                    $pendingInitBlock = true;
+
+                    continue;
+                }
             }
 
             if ($tok->id === \T_FUNCTION) {
@@ -3842,7 +4022,7 @@ final class CompletionEnricher
             }
         }
 
-        /** @var list<array{kind: 'file'|'classlike'|'callable'|'short_fn'|'short_arrow'|'block', startIdx: int, fnIdx: int, params: array<string, true>, pDepth: int, bDepth: int, cDepth: int, tDepth: int}> $shortFnChain */
+        /** @var list<array{kind: 'file'|'classlike'|'init'|'callable'|'short_fn'|'short_arrow'|'block', startIdx: int, fnIdx: int, params: array<string, true>, pDepth: int, bDepth: int, cDepth: int, tDepth: int}> $shortFnChain */
         $shortFnChain = [];
         $anchorFrame = null;
 
@@ -3895,7 +4075,8 @@ final class CompletionEnricher
             }
         }
 
-        $availableVars = ClosureCaptureScanner::collectOuterVars($stream, $anchorStart, $outerScanEnd);
+        $anchorInherited = $anchorFrame['kind'] === 'init' ? $anchorFrame['params'] : [];
+        $availableVars = ClosureCaptureScanner::collectOuterVars($stream, $anchorStart, $outerScanEnd, $anchorInherited);
         $chainCount = \count($shortFnChain);
 
         for ($c = 0; $c < $chainCount - 1; $c++) {
