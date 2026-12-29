@@ -414,8 +414,6 @@ TPHP;
         $tmpDir = TempWorkspace::create('tphp-fmt-cmd-cfg')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -558,8 +556,6 @@ PHP);
         $shadowDir = TempWorkspace::create('tphp-fmt-excl-shadow')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
 
         try {
             $optsWithout = new FormatOptions(exclude: []);

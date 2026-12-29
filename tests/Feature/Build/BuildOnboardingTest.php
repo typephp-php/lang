@@ -90,8 +90,6 @@ describe('UX Onboarding: Script-Only Quiet Build & Auto composer.json Bridge Reg
 
             $out1 = fopen('php://memory', 'r+');
             $err1 = fopen('php://memory', 'r+');
-            /** @var resource $out1 */
-            /** @var resource $err1 */
 
             $noUpdateCode = CommandRunner::run(['build', '--init-bridge', '--no-composer-update'], $out1, $err1);
             rewind($out1);
@@ -106,8 +104,6 @@ describe('UX Onboarding: Script-Only Quiet Build & Auto composer.json Bridge Reg
 
             $out2 = fopen('php://memory', 'r+');
             $err2 = fopen('php://memory', 'r+');
-            /** @var resource $out2 */
-            /** @var resource $err2 */
 
             $autoCode = CommandRunner::run(['build', '--init-bridge', '--strict'], $out2, $err2);
             rewind($out2);
@@ -143,8 +139,6 @@ describe('UX Onboarding: Script-Only Quiet Build & Auto composer.json Bridge Reg
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
 
             expect((new ConfigInitCommand($tmpDir))->execute(['config:init'], $out, $err))->toBe(0)
                 ->and(is_file($tmpDir . '/typephp.php'))->toBeTrue()

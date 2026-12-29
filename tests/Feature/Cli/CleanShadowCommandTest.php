@@ -24,10 +24,6 @@ describe('Shadow Workspace Versioning & `tphp clean --shadow`', function () {
         $out2 = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         $helpOut = fopen('php://memory', 'r+');
-        /** @var resource $out1 */
-        /** @var resource $out2 */
-        /** @var resource $err */
-        /** @var resource $helpOut */
 
         try {
             mkdir($projectA . '/src', 0777, true);
@@ -141,7 +137,6 @@ describe('Shadow Workspace Versioning & `tphp clean --shadow`', function () {
             ;
 
             $outAll = fopen('php://memory', 'r+');
-            /** @var resource $outAll */
             expect($cmd->execute(['clean', '--shadow', '--all'], $outAll, $err))->toBe(0)
                 ->and(is_dir($lspShadowB))->toBeFalse()
             ;

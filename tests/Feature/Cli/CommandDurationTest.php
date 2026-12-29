@@ -43,8 +43,6 @@ describe('TDD: Duration Counters for `tphp build` and `tphp fmt`', function () {
         $tmpDir = TempWorkspace::create('tphp-build-duration')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -79,10 +77,6 @@ describe('TDD: Duration Counters for `tphp build` and `tphp fmt`', function () {
         $out2 = fopen('php://memory', 'r+');
         $out3 = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
-        /** @var resource $out1 */
-        /** @var resource $out2 */
-        /** @var resource $out3 */
-        /** @var resource $err */
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -124,7 +118,6 @@ describe('TDD: Duration Counters for `tphp build` and `tphp fmt`', function () {
 
     test('4. BuildProgressRenderer and FmtProgressRenderer show live elapsed seconds when elapsed >= 0.1s', function () {
         $buildStream = fopen('php://memory', 'r+');
-        /** @var resource $buildStream */
         $buildRenderer = new BuildProgressRenderer($buildStream);
         $buildRenderer->handle(['phase' => 'compile', 'done' => 1, 'total' => 2, 'elapsed' => 1.5]);
         $buildRenderer->handle(['phase' => 'copy', 'done' => 1, 'total' => 1, 'elapsed' => 0.4]);
@@ -137,7 +130,6 @@ describe('TDD: Duration Counters for `tphp build` and `tphp fmt`', function () {
         ;
 
         $fmtStream = fopen('php://memory', 'r+');
-        /** @var resource $fmtStream */
         $fmtRenderer = new FmtProgressRenderer($fmtStream);
         $fmtRenderer->handle(['phase' => 'format', 'done' => 1, 'total' => 2, 'elapsed' => 2.3]);
         $fmtRenderer->handle(['phase' => 'check', 'done' => 1, 'total' => 1, 'elapsed' => 0.2]);

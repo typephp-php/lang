@@ -223,10 +223,6 @@ describe('ShimInstaller: Idempotency & No Side Effects (TDD)', function () {
         $out2 = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         $helpOut = fopen('php://memory', 'r+');
-        /** @var resource $out1 */
-        /** @var resource $out2 */
-        /** @var resource $err */
-        /** @var resource $helpOut */
 
         try {
             mkdir($fakeUserBin, 0777, true);
@@ -287,11 +283,6 @@ describe('ShimInstaller: Idempotency & No Side Effects (TDD)', function () {
         $out3 = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         $helpOut = fopen('php://memory', 'r+');
-        /** @var resource $out1 */
-        /** @var resource $out2 */
-        /** @var resource $out3 */
-        /** @var resource $err */
-        /** @var resource $helpOut */
 
         try {
             mkdir(\dirname($projectBin), 0777, true);

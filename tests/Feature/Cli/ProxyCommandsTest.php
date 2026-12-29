@@ -18,7 +18,6 @@ describe('CLI Proxied TypePHP Commands (cache:* and report:*)', function () {
 
     test('prints clearly grouped help separating AOT build, JIT cache, and violation reports', function () {
         $out = fopen('php://memory', 'r+');
-        /** @var resource $out */
         CommandRunner::printHelp($out);
         rewind($out);
         $help = (string) stream_get_contents($out);
@@ -56,8 +55,6 @@ describe('CLI Proxied TypePHP Commands (cache:* and report:*)', function () {
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
 
             expect(CommandRunner::run(['cache:warm'], $out, $err))->toBe(0);
             rewind($out);
@@ -70,12 +67,10 @@ describe('CLI Proxied TypePHP Commands (cache:* and report:*)', function () {
             ;
 
             $out2 = fopen('php://memory', 'r+');
-            /** @var resource $out2 */
             expect(CommandRunner::run(['cache:clear'], $out2, $err))->toBe(0);
             expect(glob($cacheDir . '/*.php') ?: [])->toBe([]);
 
             $out3 = fopen('php://memory', 'r+');
-            /** @var resource $out3 */
             expect(CommandRunner::run(['cache:rebuild'], $out3, $err))->toBe(0);
             expect(glob($cacheDir . '/*.php') ?: [])->toHaveCount(1);
 
@@ -110,8 +105,6 @@ describe('CLI Proxied TypePHP Commands (cache:* and report:*)', function () {
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
 
             expect(CommandRunner::run(['cache:warm'], $out, $err))->toBe(0)
                 ->and(glob($cacheDir . '/*.php') ?: [])->toHaveCount(1)
@@ -163,8 +156,6 @@ describe('CLI Proxied TypePHP Commands (cache:* and report:*)', function () {
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
 
             expect(CommandRunner::run(['report:merge'], $out, $err))->toBe(1);
             rewind($err);
@@ -180,7 +171,6 @@ describe('CLI Proxied TypePHP Commands (cache:* and report:*)', function () {
             TypePHP::setConfig(['report_file' => $merged]);
 
             $showOut = fopen('php://memory', 'r+');
-            /** @var resource $showOut */
             expect(CommandRunner::run(['report:show'], $showOut, $err))->toBe(1);
             rewind($showOut);
             $showText = (string) stream_get_contents($showOut);
@@ -189,11 +179,9 @@ describe('CLI Proxied TypePHP Commands (cache:* and report:*)', function () {
             ;
 
             $aliasOut = fopen('php://memory', 'r+');
-            /** @var resource $aliasOut */
             expect(CommandRunner::run(['report'], $aliasOut, $err))->toBe(1);
 
             $clearOut = fopen('php://memory', 'r+');
-            /** @var resource $clearOut */
             expect(CommandRunner::run(['report:clear'], $clearOut, $err))->toBe(0)
                 ->and(is_file($merged))->toBeFalse()
             ;

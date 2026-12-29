@@ -375,8 +375,6 @@ PHP);
             ) {
                 $out = fopen('php://memory', 'r+');
                 $err = fopen('php://memory', 'r+');
-                /** @var resource $out */
-                /** @var resource $err */
 
                 $exitCode = CommandRunner::run($args, $out, $err);
                 rewind($err);
@@ -420,8 +418,6 @@ PHP);
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
 
             expect(CommandRunner::run(['build', '--side-by-side'], $out, $err))->toBe(0)
                 ->and(is_file($sidePhp))->toBeTrue()

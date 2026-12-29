@@ -15,8 +15,6 @@ describe('TDD: `tphp init` Bridge Idempotency & `tphp bridge:install`', function
         $tmpDir = TempWorkspace::create('tphp-bridge-in')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
 
         try {
             $composerPath = $tmpDir . '/composer.json';
@@ -102,11 +100,6 @@ describe('TDD: `tphp init` Bridge Idempotency & `tphp bridge:install`', function
         $out3 = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         $helpOut = fopen('php://memory', 'r+');
-        /** @var resource $out1 */
-        /** @var resource $out2 */
-        /** @var resource $out3 */
-        /** @var resource $err */
-        /** @var resource $helpOut */
 
         try {
             $composerPath = $tmpDir . '/composer.json';
@@ -184,8 +177,6 @@ PHP);
         $tmpDir = TempWorkspace::create('tphp-bridge-in')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
 
         try {
             $composerPath = $tmpDir . '/composer.json';
@@ -199,7 +190,6 @@ PHP);
 
             file_put_contents($composerPath, (string) json_encode(['autoload' => ['psr-4' => ['App\\' => 'src/']]]));
             $outNoUp = fopen('php://memory', 'r+');
-            /** @var resource $outNoUp */
             expect($cmd->execute(['bridge:install', '--no-composer-update'], $outNoUp, $err))->toBe(0)
                 ->and(is_file($bridgePath))->toBeTrue()
             ;

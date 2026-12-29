@@ -78,11 +78,6 @@ describe('AutoloadGenerator::unregisterBridgeFromComposer & `tphp bridge:remove`
         $out3 = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         $helpOut = fopen('php://memory', 'r+');
-        /** @var resource $out1 */
-        /** @var resource $out2 */
-        /** @var resource $out3 */
-        /** @var resource $err */
-        /** @var resource $helpOut */
 
         try {
             $composerPath = $tmpDir . '/composer.json';
@@ -140,8 +135,6 @@ describe('AutoloadGenerator::unregisterBridgeFromComposer & `tphp bridge:remove`
         $tmpDir = TempWorkspace::create('tphp-bridge-rm')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
 
         try {
             $composerPath = $tmpDir . '/composer.json';
@@ -168,7 +161,6 @@ describe('AutoloadGenerator::unregisterBridgeFromComposer & `tphp bridge:remove`
 
             AutoloadGenerator::registerBridgeInComposer($tmpDir, $bridge['path']);
             $outNoUp = fopen('php://memory', 'r+');
-            /** @var resource $outNoUp */
             expect($cmd->execute(['bridge:remove', '--no-composer-update'], $outNoUp, $err))->toBe(0)
                 ->and(is_file($bridge['path']))->toBeFalse()
             ;

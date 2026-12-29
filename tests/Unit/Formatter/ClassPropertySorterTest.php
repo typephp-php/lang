@@ -233,8 +233,6 @@ TPHP;
         $shadowDir = TempWorkspace::create('tphp-psort-shadow')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
 
         try {
             mkdir($projectDir . '/src', 0777, true);

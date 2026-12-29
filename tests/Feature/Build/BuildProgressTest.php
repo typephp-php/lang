@@ -23,7 +23,6 @@ describe('TDD: Build Progress Indicator & --no-progress', function () {
     test('1. BuildProgressRenderer draws compile, copy, autoload, audit, and hooks frames and clears cleanly on done', function () {
         $stream = fopen('php://memory', 'r+');
         expect($stream)->not()->toBeFalse();
-        /** @var resource $stream */
 
         $renderer = new BuildProgressRenderer($stream);
         $renderer->handle(['phase' => 'compile', 'done' => 1, 'total' => 2]);
@@ -55,7 +54,6 @@ describe('TDD: Build Progress Indicator & --no-progress', function () {
 
     test('2. BuildProgressRenderer suppresses output during initialDelaySec and throttles non-boundary frames', function () {
         $delayedStream = fopen('php://memory', 'r+');
-        /** @var resource $delayedStream */
 
         $delayed = new BuildProgressRenderer($delayedStream, initialDelaySec: 5.0);
         $delayed->handle(['phase' => 'compile', 'done' => 1, 'total' => 10]);
@@ -66,7 +64,6 @@ describe('TDD: Build Progress Indicator & --no-progress', function () {
         fclose($delayedStream);
 
         $throttledStream = fopen('php://memory', 'r+');
-        /** @var resource $throttledStream */
 
         $throttled = new BuildProgressRenderer($throttledStream);
         $throttled->handle(['phase' => 'compile', 'done' => 1, 'total' => 10]);
@@ -165,9 +162,6 @@ describe('TDD: Build Progress Indicator & --no-progress', function () {
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         $helpOut = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
-        /** @var resource $helpOut */
 
         try {
             expect(TerminalProgress::isSupported($err))->toBeFalse();

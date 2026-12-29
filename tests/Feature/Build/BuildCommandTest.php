@@ -52,8 +52,6 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
             expect($outStream)->not()->toBeFalse()
                 ->and($errStream)->not()->toBeFalse()
             ;
-            /** @var resource $outStream */
-            /** @var resource $errStream */
 
             $exitCode = CommandRunner::run(['build'], $outStream, $errStream);
             expect($exitCode)->toBe(0)
@@ -110,8 +108,6 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
 
             $outStream = fopen('php://memory', 'r+');
             $errStream = fopen('php://memory', 'r+');
-            /** @var resource $outStream */
-            /** @var resource $errStream */
 
             $exitCode = CommandRunner::run(['build', '--out=dist'], $outStream, $errStream);
             $expectedDistFile = $tmpDir . '/dist/src/Models/User.php';
@@ -138,8 +134,6 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
 
         $outStream = fopen('php://memory', 'r+');
         $errStream = fopen('php://memory', 'r+');
-        /** @var resource $outStream */
-        /** @var resource $errStream */
 
         $exitCode = CommandRunner::run(['run', $scriptFile], $outStream, $errStream);
         rewind($errStream);
@@ -228,8 +222,6 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
 
             $outStream = fopen('php://memory', 'r+');
             $errStream = fopen('php://memory', 'r+');
-            /** @var resource $outStream */
-            /** @var resource $errStream */
 
             $exitCode = CommandRunner::run(['clean', '--out=.'], $outStream, $errStream);
             rewind($errStream);
@@ -255,8 +247,6 @@ describe('AOT Build, Clean, CLI Runner & after_build Hooks', function () {
 
         $outStream = fopen('php://memory', 'r+');
         $errStream = fopen('php://memory', 'r+');
-        /** @var resource $outStream */
-        /** @var resource $errStream */
 
         $exitCode = CommandRunner::run(['run', $scriptFile], $outStream, $errStream);
         rewind($errStream);
@@ -657,8 +647,6 @@ PHP);
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
 
             expect(CommandRunner::run(['build', '--no-hooks'], $out, $err))->toBe(0)
                 ->and(is_file($tmpDir . '/dist/src/Box.php'))->toBeTrue()

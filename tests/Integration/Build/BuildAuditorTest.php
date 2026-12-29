@@ -148,8 +148,6 @@ PHP);
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
 
             $strictCode = CommandRunner::run(['build', '--strict', '--no-autoload', '--copy-php'], $out, $err);
             rewind($out);
@@ -174,8 +172,6 @@ PHP);
 
             $out2 = fopen('php://memory', 'r+');
             $err2 = fopen('php://memory', 'r+');
-            /** @var resource $out2 */
-            /** @var resource $err2 */
 
             $okCode = CommandRunner::run(['build', '--emit-autoload', '--bridge=bootstrap/tphp_autoload.php', '--strict'], $out2, $err2);
             rewind($out2);
@@ -191,7 +187,6 @@ PHP);
             ;
 
             $helpOut = fopen('php://memory', 'r+');
-            /** @var resource $helpOut */
             CommandRunner::printHelp($helpOut);
             rewind($helpOut);
             expect((string) stream_get_contents($helpOut))->toContain('--strict');

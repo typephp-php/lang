@@ -11,8 +11,6 @@ describe('CLI `tphp config:init` Command', function () {
         $dir = TempWorkspace::create('tphp-cfg-init')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
 
         try {
             $code = (new ConfigInitCommand($dir))->execute(['config:init'], $out, $err);
@@ -60,8 +58,6 @@ PHP;
 
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
 
         try {
             $firstCode = (new ConfigInitCommand($dir))->execute(['config:init'], $out, $err);
@@ -137,7 +133,6 @@ PHP;
 
     test('appears in CommandRunner help output', function () {
         $out = fopen('php://memory', 'r+');
-        /** @var resource $out */
         CommandRunner::printHelp($out);
         rewind($out);
 

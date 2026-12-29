@@ -339,9 +339,6 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
             $helpOut = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
-            /** @var resource $helpOut */
 
             $cmd = new CheckCommand($tmpDir, $checker);
             expect($cmd->execute(['check', '--format=xml'], $out, $err))->toBe(1)
@@ -454,8 +451,6 @@ PHP;
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
 
             $exitCode = (new CheckCommand($tmpDir))->execute([
                 'check',
@@ -509,8 +504,6 @@ PHP;
 
             $outClean = fopen('php://memory', 'r+');
             $errClean = fopen('php://memory', 'r+');
-            /** @var resource $outClean */
-            /** @var resource $errClean */
 
             $cleanCode = (new CheckCommand($tmpDir))->execute([
                 'check',
@@ -593,7 +586,6 @@ PHP;
     test('CheckProgressRenderer draws sync/analyze/remap progress frames and clears cleanly before final output', function () {
         $stream = fopen('php://memory', 'r+');
         expect($stream)->not()->toBeFalse();
-        /** @var resource $stream */
 
         $renderer = new CheckProgressRenderer($stream);
         $renderer->handle(['phase' => 'sync', 'done' => 1, 'total' => 2]);
@@ -705,8 +697,6 @@ PHP;
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
             expect((new CheckCommand($tmpDir, $checker))->execute(['check', '--no-progress', '--shadow-dir=' . $shadowDir], $out, $err))->toBe(0);
             rewind($err);
             expect((string) stream_get_contents($err))->toBe('');
@@ -814,8 +804,6 @@ NEON;
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
 
             $exitCode = (new CheckCommand($tmpDir))->execute([
                 'check',
@@ -924,8 +912,6 @@ TPHP);
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
 
             $exitCode = (new CheckCommand($tmpDir))->execute([
                 'check',
@@ -995,8 +981,6 @@ TPHP);
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
             $cmd = new CheckCommand($tmpDir, $checker);
 
             expect($cmd->execute(['check', '--format=json', '--shadow-dir=' . $shadowDir], $out, $err))->toBe(1);
@@ -1007,7 +991,6 @@ TPHP);
             ;
 
             $ghOut = fopen('php://memory', 'r+');
-            /** @var resource $ghOut */
             expect($cmd->execute(['check', '--format=github', '--shadow-dir=' . $shadowDir], $ghOut, $err))->toBe(1);
             rewind($ghOut);
             expect((string) stream_get_contents($ghOut))->toContain('::error::No supported static analyzer found.');
@@ -1066,8 +1049,6 @@ TPHP);
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
 
             $noPathCode = (new CheckCommand($tmpDir))->execute([
                 'check',
@@ -1086,8 +1067,6 @@ TPHP);
 
             $explicitOut = fopen('php://memory', 'r+');
             $explicitErr = fopen('php://memory', 'r+');
-            /** @var resource $explicitOut */
-            /** @var resource $explicitErr */
 
             $explicitCode = (new CheckCommand($tmpDir))->execute([
                 'check',

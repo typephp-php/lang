@@ -471,8 +471,6 @@ TPHP);
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
 
             $exitCode = (new CheckCommand($tmpDir))->execute([
                 'check',
@@ -650,7 +648,6 @@ PHP);
 
             // 5) CLI --tool=phpstan overrides typephp.php lang.check.tool
             $out2 = fopen('php://memory', 'r+');
-            /** @var resource $out2 */
             expect($cmd->execute(['check', '--tool=phpstan', '--format=json', '--no-progress', '--shadow-dir=' . $shadowDir, 'src'], $out2, $err))->toBe(0);
             rewind($out2);
             $jsonFromCli = json_decode((string) stream_get_contents($out2), true);

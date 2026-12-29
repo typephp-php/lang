@@ -48,8 +48,6 @@ describe('CLI `tphp fmt` Command', function () {
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
 
             $checkCode = CommandRunner::run(['fmt', '--check'], $out, $err);
             rewind($out);
@@ -63,8 +61,6 @@ describe('CLI `tphp fmt` Command', function () {
 
             $out2 = fopen('php://memory', 'r+');
             $err2 = fopen('php://memory', 'r+');
-            /** @var resource $out2 */
-            /** @var resource $err2 */
 
             $fmtCode = CommandRunner::run(['fmt'], $out2, $err2);
             clearstatcache(true, $cleanFile);
@@ -78,8 +74,6 @@ describe('CLI `tphp fmt` Command', function () {
 
             $out3 = fopen('php://memory', 'r+');
             $err3 = fopen('php://memory', 'r+');
-            /** @var resource $out3 */
-            /** @var resource $err3 */
 
             expect(CommandRunner::run(['fmt', '--check'], $out3, $err3))->toBe(0);
 
@@ -111,8 +105,6 @@ describe('CLI `tphp fmt` Command', function () {
 
             $out = fopen('php://memory', 'r+');
             $err = fopen('php://memory', 'r+');
-            /** @var resource $out */
-            /** @var resource $err */
 
             expect(CommandRunner::run(['fmt', '--tab-size=2', $twoSpaceFile], $out, $err))->toBe(0)
                 ->and((string) file_get_contents($twoSpaceFile))->toContain('  public int $n = 1;')
@@ -133,7 +125,6 @@ describe('CLI `tphp fmt` Command', function () {
             ;
 
             $helpOut = fopen('php://memory', 'r+');
-            /** @var resource $helpOut */
             CommandRunner::printHelp($helpOut);
             rewind($helpOut);
             expect((string) stream_get_contents($helpOut))->toContain('fmt');

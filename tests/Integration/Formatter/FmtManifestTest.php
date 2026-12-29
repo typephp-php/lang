@@ -24,8 +24,6 @@ describe('Formatter Manifest Cache (`FmtManifest` & `tphp fmt`)', function () {
         $manifestPath = FmtManifest::resolvePath($tmpDir);
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -81,8 +79,6 @@ describe('Formatter Manifest Cache (`FmtManifest` & `tphp fmt`)', function () {
         $manifestPath = FmtManifest::resolvePath($tmpDir);
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -131,8 +127,6 @@ describe('Formatter Manifest Cache (`FmtManifest` & `tphp fmt`)', function () {
         $manifestPath = FmtManifest::resolvePath($tmpDir);
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
 
         try {
             $autoOpts = new FormatOptions(newWithoutParentheses: 'auto');
@@ -180,7 +174,6 @@ describe('Formatter Manifest Cache (`FmtManifest` & `tphp fmt`)', function () {
             expect($refreshed['transpiler_version'] ?? null)->toBe(Transpiler::CACHE_VERSION);
 
             $helpOut = fopen('php://memory', 'r+');
-            /** @var resource $helpOut */
             CommandRunner::printHelp($helpOut);
             rewind($helpOut);
             expect((string) stream_get_contents($helpOut))->toContain('--no-cache');
@@ -198,8 +191,6 @@ describe('Formatter Manifest Cache (`FmtManifest` & `tphp fmt`)', function () {
         $manifestPath = FmtManifest::resolvePath($tmpDir);
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
-        /** @var resource $out */
-        /** @var resource $err */
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
