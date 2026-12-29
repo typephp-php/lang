@@ -5,43 +5,11 @@ declare(strict_types=1);
 use TypePHP\Lang\Internal\Lsp\CompletionEnricher;
 use TypePHP\Lang\Internal\Lsp\GenericArityChecker;
 use TypePHP\Lang\Internal\Lsp\HoverEnricher;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Lsp\TphpStructureChecker;
 use TypePHP\Lang\Internal\Lsp\UnusedTemplateChecker;
 use TypePHP\Lang\Lang;
-
-function primaryLspTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function primaryLspRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('LSP Parity for Primary Constructors (Linters, Hover & Completion)', function () {
     afterEach(function () {
@@ -153,7 +121,7 @@ TPHP;
     });
 
     test('TphpStructureChecker checks shadowed templates inside primary constructor defaults and unknown imports on primary-constructor classes', function () {
-        $tmpDir = primaryLspTempDir('tphp-primary-struct');
+        $tmpDir = TempWorkspace::create('tphp-primary-struct')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -184,7 +152,7 @@ TPHP;
                 ->and($diags[1]['message'])->toContain("'MissingAlias'")
             ;
         } finally {
-            primaryLspRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 

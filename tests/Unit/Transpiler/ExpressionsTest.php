@@ -488,4 +488,63 @@ TPHP;
             ->and($php)->toContain('$outer = /** @var Box<Cat> */ new Box(new Cat(\'Ref\'));')
         ;
     });
+
+    test('transpiles generic FCCs and call-site expressions in function and method parameter defaults using static fn', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function run(
+    Closure $id = id<positive-int>(...),
+    Closure $factory = Box::create<string>(...),
+): void {}
+
+class Service
+{
+    public function execute(
+        Closure $cb = id<positive-int>(...),
+        Closure $make = Box::create<string>(...),
+    ): void {}
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/ParamDefaultFcc.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('Closure $id = (static fn (mixed ...$__tphpArgs): mixed => /** @template-bind <positive-int> */ id(...$__tphpArgs)),')
+            ->and($php)->toContain('Closure $factory = (static fn (mixed ...$__tphpArgs): mixed => Box:: /** @template-bind <string> */ create(...$__tphpArgs)),')
+            ->and($php)->toContain('Closure $cb = (static fn (mixed ...$__tphpArgs): mixed => /** @template-bind <positive-int> */ id(...$__tphpArgs)),')
+            ->and($php)->toContain('Closure $make = (static fn (mixed ...$__tphpArgs): mixed => Box:: /** @template-bind <string> */ create(...$__tphpArgs)),')
+            ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
+        ;
+    });
+
+    test('recognizes typed locals immediately after switch case labels containing parenthesized or unparenthesized ternaries', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function route(int $code, bool $flag): void
+{
+    switch ($code) {
+        case ($flag ? 1 : 2):
+            positive-int $first = 10;
+            break;
+        case $flag ? 3 : 4:
+            non-empty-string $second = 'ok';
+            break;
+        case $flag ? ($code > 0 ? 5 : 6) : 7:
+            positive-int $third = 20;
+            break;
+    }
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/SwitchTernaryCase.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('/** @var positive-int $first */ $first = 10;')
+            ->and($php)->toContain('/** @var non-empty-string $second */ $second = \'ok\';')
+            ->and($php)->toContain('/** @var positive-int $third */ $third = 20;')
+            ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
+        ;
+    });
 });

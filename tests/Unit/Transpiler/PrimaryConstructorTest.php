@@ -7,44 +7,12 @@ use TypePHP\Internal\Io\StreamWrapper;
 use TypePHP\Lang\Exception\TranspileError;
 use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
 use TypePHP\Lang\Internal\Lsp\DiagnosticFilter;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function primaryCtorTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function primaryCtorRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
 
 describe('Transpiler & HierarchySymbolScanner: Primary Constructors', function () {
     afterEach(function () {
@@ -360,7 +328,7 @@ TPHP;
             'parents' => ['RelTest\\HookedParent', 'RelTest\\HookedContract'],
         ]);
 
-        $tmpDir = primaryCtorTempDir('tphp-primary-cross');
+        $tmpDir = TempWorkspace::create('tphp-primary-cross')->root;
         $ns = 'CrossPrimary_' . bin2hex(random_bytes(3));
 
         try {
@@ -396,7 +364,7 @@ TPHP;
                 ->and($childPhp)->not()->toContain('public int $legacy')
             ;
         } finally {
-            primaryCtorRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
@@ -526,7 +494,7 @@ TPHP;
     });
 
     test('enforces Phase 2 TypePHP runtime checks on primary constructor parameters with exact .tphp line numbers', function () {
-        $tmpDir = primaryCtorTempDir('tphp-primary-rt');
+        $tmpDir = TempWorkspace::create('tphp-primary-rt')->root;
         $ns = 'PrimaryRt_' . bin2hex(random_bytes(3));
         $file = $tmpDir . '/User.tphp';
 
@@ -572,7 +540,7 @@ TPHP);
                 ->toThrow(TypePHPTypeError::class, 'non-empty-string')
             ;
         } finally {
-            primaryCtorRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 

@@ -4,41 +4,9 @@ declare(strict_types=1);
 
 use TypePHP\Internal\Util\Config;
 use TypePHP\Lang\Internal\Lsp\GenericArityChecker;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Lang;
-
-function arityTestCreateDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function arityTestRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isLink() || ! $item->isDir()) {
-            @unlink($item->getPathname());
-        } else {
-            @rmdir($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('GenericArityChecker (Tier A LSP Warnings)', function () {
     afterEach(function () {
@@ -170,7 +138,7 @@ TPHP;
     });
 
     test('produces zero false positives on internal SPL/functions, vendor PHPDocs, magic methods, aliases, built-in types, instance calls, and comparisons', function () {
-        $tmpDir = arityTestCreateDir('tphp-arity-fp');
+        $tmpDir = TempWorkspace::create('tphp-arity-fp')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -332,7 +300,7 @@ TPHP;
                 ->and($warnings[2]['range']['start']['line'])->toBe(42)
             ;
         } finally {
-            arityTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
@@ -577,7 +545,7 @@ TPHP;
     });
 
     test('resolves unloaded vendor symbols via vendor/composer/installed.json through ComposerProjectIndex', function () {
-        $tmpDir = arityTestCreateDir('tphp-arity-vendor');
+        $tmpDir = TempWorkspace::create('tphp-arity-vendor')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -707,12 +675,12 @@ TPHP;
                 ->and($warnings[4]['range']['start']['line'])->toBe($lineOf('$validRes->map<string, int>'))
             ;
         } finally {
-            arityTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('uses @template from a stub for a class whose own file has none', function () {
-        $tmpDir = arityTestCreateDir('tphp-arity-stubs');
+        $tmpDir = TempWorkspace::create('tphp-arity-stubs')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -773,7 +741,38 @@ TPHP;
                 ->and($warnings[1]['range']['start']['line'])->toBe(10)
             ;
         } finally {
-            arityTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
+    });
+
+    test('checks attributed anonymous classes and untyped PHP 8.4 property hooks', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+class PlainUser {}
+
+class Host
+{
+    public $hooked {
+        set(PlainUser<int> $v) {
+            $this->hooked = $v;
+        }
+    }
+
+    public function make(): object
+    {
+        return new #[MyAttr] class extends PlainUser<string> {};
+    }
+}
+TPHP;
+
+        $warnings = GenericArityChecker::check($tphp, 'src/ParityArity.tphp');
+
+        expect($warnings)->toHaveCount(2)
+            ->and($warnings[0]['code'])->toBe('non_generic_type_arguments')
+            ->and($warnings[0]['range']['start']['line'])->toBe(7)
+            ->and($warnings[1]['code'])->toBe('non_generic_type_arguments')
+            ->and($warnings[1]['range']['start']['line'])->toBe(14)
+        ;
     });
 });

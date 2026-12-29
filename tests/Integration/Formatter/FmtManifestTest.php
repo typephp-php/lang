@@ -6,48 +6,11 @@ use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Cli\CommandRunner;
 use TypePHP\Lang\Internal\Formatter\FmtManifest;
 use TypePHP\Lang\Internal\Formatter\FormatOptions;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function fmtManifestTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function fmtManifestRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        $path = $item->getPathname();
-        $useRmdir = \DIRECTORY_SEPARATOR === '\\'
-            ? ($item->isDir() || ($item->isLink() && ! is_file($path)))
-            : (! $item->isLink() && $item->isDir());
-
-        if ($useRmdir) {
-            @rmdir($path);
-        } else {
-            @unlink($path);
-        }
-    }
-
-    @rmdir($dir);
-}
 
 describe('Formatter Manifest Cache (`FmtManifest` & `tphp fmt`)', function () {
     afterEach(function () {
@@ -57,7 +20,7 @@ describe('Formatter Manifest Cache (`FmtManifest` & `tphp fmt`)', function () {
     });
 
     test('writes manifest in system temp dir without repo pollution, skips rewriting manifest on unchanged re-runs, and catches dirty files', function () {
-        $tmpDir = fmtManifestTempDir('tphp-fmt-manifest');
+        $tmpDir = TempWorkspace::create('tphp-fmt-manifest')->root;
         $manifestPath = FmtManifest::resolvePath($tmpDir);
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
@@ -109,12 +72,12 @@ describe('Formatter Manifest Cache (`FmtManifest` & `tphp fmt`)', function () {
             fclose($out);
             fclose($err);
             FmtManifest::delete($tmpDir);
-            fmtManifestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('detects older-mtime git checkouts and same-second edits while avoiding spurious manifest churn on identical touch()', function () {
-        $tmpDir = fmtManifestTempDir('tphp-fmt-hash');
+        $tmpDir = TempWorkspace::create('tphp-fmt-hash')->root;
         $manifestPath = FmtManifest::resolvePath($tmpDir);
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
@@ -159,12 +122,12 @@ describe('Formatter Manifest Cache (`FmtManifest` & `tphp fmt`)', function () {
             fclose($out);
             fclose($err);
             FmtManifest::delete($tmpDir);
-            fmtManifestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('invalidates on options hash, PHP version (auto mode), transpiler_version bump, and corrupt JSON, and honors --no-cache', function () {
-        $tmpDir = fmtManifestTempDir('tphp-fmt-inval');
+        $tmpDir = TempWorkspace::create('tphp-fmt-inval')->root;
         $manifestPath = FmtManifest::resolvePath($tmpDir);
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
@@ -226,12 +189,12 @@ describe('Formatter Manifest Cache (`FmtManifest` & `tphp fmt`)', function () {
             fclose($out);
             fclose($err);
             FmtManifest::delete($tmpDir);
-            fmtManifestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('preserves cached entries for other files on single-file runs and prunes deleted files on project-wide runs', function () {
-        $tmpDir = fmtManifestTempDir('tphp-fmt-prune');
+        $tmpDir = TempWorkspace::create('tphp-fmt-prune')->root;
         $manifestPath = FmtManifest::resolvePath($tmpDir);
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
@@ -269,7 +232,7 @@ describe('Formatter Manifest Cache (`FmtManifest` & `tphp fmt`)', function () {
             fclose($out);
             fclose($err);
             FmtManifest::delete($tmpDir);
-            fmtManifestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

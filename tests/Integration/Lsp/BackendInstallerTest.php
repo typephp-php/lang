@@ -4,40 +4,8 @@ declare(strict_types=1);
 
 use TypePHP\Lang\Internal\Lsp\BackendInstaller;
 use TypePHP\Lang\Internal\Lsp\BackendLocator;
-
-function backendTestCreateDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function backendTestRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('BackendInstaller & Auto-Download Discovery', function () {
     test('resolves exact phpantom_lsp release asset names across Linux, macOS, and Windows architectures', function () {
@@ -101,7 +69,7 @@ describe('BackendInstaller & Auto-Download Discovery', function () {
             $this->markTestSkipped('tar.gz executable-bit test runs on Unix/WSL');
         }
 
-        $tmpDir = backendTestCreateDir('tphp-backend-install');
+        $tmpDir = TempWorkspace::create('tphp-backend-install')->root;
         $srcDir = $tmpDir . '/src';
         $cacheDir = $tmpDir . '/cache';
         $binDir = $cacheDir . '/tphp/bin';
@@ -197,12 +165,12 @@ describe('BackendInstaller & Auto-Download Discovery', function () {
                     putenv($k . '=' . $v);
                 }
             }
-            backendTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('BackendLocator discovers phpantom_lsp nested multiple levels inside VS Code globalStorage', function () {
-        $tmpDir = backendTestCreateDir('tphp-locator-vscode');
+        $tmpDir = TempWorkspace::create('tphp-locator-vscode')->root;
         $fakeHome = $tmpDir . '/home';
         $binName = \DIRECTORY_SEPARATOR === '\\' ? 'phpantom_lsp.exe' : 'phpantom_lsp';
 
@@ -237,7 +205,7 @@ describe('BackendInstaller & Auto-Download Discovery', function () {
                     putenv($k . '=' . $v);
                 }
             }
-            backendTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

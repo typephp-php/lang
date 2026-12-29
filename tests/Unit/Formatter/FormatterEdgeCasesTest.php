@@ -318,4 +318,84 @@ TPHP;
             ->and(Formatter::format($formatted, 'src/ChainedIndent.tphp'))->toBe($formatted)
         ;
     });
+
+    test('fails safe and returns input unchanged (and [] LSP edits) on plain PHP syntax errors', function () {
+        $invalidCases = [
+            "<?php\nfunction bad(int \$a int \$b):int{return \$a;}\n",
+            "<?php\n\$x=1+;\n",
+            "<?php\n\$a=1\n\$b=2;\n",
+            "<?php\nclass Broken{public function f():int{return}}\n",
+        ];
+
+        foreach ($invalidCases as $broken) {
+            expect(Formatter::format($broken, 'src/BrokenPhp.tphp'))->toBe($broken)
+                ->and(Formatter::formatToEdits($broken, 'src/BrokenPhp.tphp'))->toBe([])
+            ;
+        }
+
+        $valid = "<?php\nclass Box<T>{\npublic non-empty-string \$name{get=>trim(\$this->name);}\npublic function run():array{id:positive-int}{\$f=fn(int \$x):int{return \$x+1;};return ['id'=>\$f(1)];}\n}\n";
+        $formatted = Formatter::format($valid, 'src/ValidGuard.tphp');
+
+        expect($formatted)->not()->toBe($valid)
+            ->and($formatted)->toContain('class Box<T>')
+            ->and($formatted)->toContain('array{id: positive-int}')
+            ->and(Formatter::format($formatted, 'src/ValidGuard.tphp'))->toBe($formatted)
+        ;
+    });
+
+    test('preserves unspaced static<T>(T $x): T => $x and normalizes spaced static <T>', function () {
+        $src = <<<'TPHP'
+<?php
+
+$a=static<T>(T $x):T=>$x;
+$b=static <T>(T $x):T=>$x;
+TPHP;
+
+        $formatted = Formatter::format($src, 'src/StaticArrowFmt.tphp');
+
+        expect($formatted)->toContain('$a = static<T>(T $x): T => $x;')
+            ->and($formatted)->toContain('$b = static<T>(T $x): T => $x;')
+            ->and($formatted)->not()->toContain('static < T >')
+            ->and(Formatter::format($formatted, 'src/StaticArrowFmt.tphp'))->toBe($formatted)
+        ;
+    });
+
+    test('keeps wildcard * tight in int-mask-of<MY_FLAG_*> and Flags::MODE_* while preserving spaces in array<string, *> and multiplication', function () {
+        $src = <<<'TPHP'
+<?php
+
+function check(int-mask-of<MY_FLAG_*> $m,Flags::MODE_* $f,array<string,*> $map,int $n):int
+{
+    return MY_CONST*$n;
+}
+TPHP;
+
+        $formatted = Formatter::format($src, 'src/WildcardFmt.tphp');
+
+        expect($formatted)->toContain('int-mask-of<MY_FLAG_*> $m,')
+            ->and($formatted)->toContain('Flags::MODE_* $f,')
+            ->and($formatted)->toContain('array<string, *> $map,')
+            ->and($formatted)->toContain('return MY_CONST * $n;')
+            ->and($formatted)->not()->toContain('MY_FLAG_ *')
+            ->and($formatted)->not()->toContain('MODE_ *')
+            ->and(Formatter::format($formatted, 'src/WildcardFmt.tphp'))->toBe($formatted)
+        ;
+    });
+
+    test('keeps comma spacing before negative int shape keys and preserves digit-hyphenated shape keys', function () {
+        $src = <<<'TPHP'
+<?php
+
+function shapes(array{0:int,-1:string,sha-256:non-empty-string} $s):int
+{
+    return 0;
+}
+TPHP;
+
+        $formatted = Formatter::format($src, 'src/ShapeKeysFmt.tphp');
+
+        expect($formatted)->toContain('array{0: int, -1: string, sha-256: non-empty-string} $s')
+            ->and(Formatter::format($formatted, 'src/ShapeKeysFmt.tphp'))->toBe($formatted)
+        ;
+    });
 });

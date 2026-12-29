@@ -702,4 +702,146 @@ TPHP;
             ->and(($ctorSeedAssigned->cb)())->toBe(6)
         ;
     });
+
+    test('avoids spurious captures on for-loop initializers, chained assignments, and block-local writes while preserving genuine outer reads', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function loopCaptures(int $i, int $j, int $limit, int $start, int $acc, bool $flag, int $a, int $b, int $tmp): array
+{
+    $basicFor = fn (): int {
+        $sum = 0;
+        for ($i = 0; $i < $limit; $i++) {
+            $sum += $i;
+        }
+
+        return $sum;
+    };
+
+    $multiInitFor = fn (): int {
+        $sum = 0;
+        for ($i = 0, $j = $start; $i < $limit; $i++, $j++) {
+            $sum += $i + $j;
+        }
+
+        return $sum;
+    };
+
+    $readsOuterInInit = fn (): int {
+        $sum = 0;
+        for ($i = $i + 1; $i < $limit; $i++) {
+            $sum += $i;
+        }
+
+        return $sum;
+    };
+
+    $emptyInitFor = fn (): int {
+        $sum = 0;
+        for (; $i < $limit; $i++) {
+            $sum += $i;
+        }
+
+        return $sum;
+    };
+
+    $nestedForNotLeaked = fn (): int {
+        if ($flag) {
+            for ($i = 0; $i < $limit; $i++) {
+                $acc += $i;
+            }
+        }
+
+        return $acc;
+    };
+
+    $bracelessNestedFor = fn (): int {
+        if ($flag) {
+            for ($i = 0; $i < $limit; $i++)
+                $acc += $i;
+        }
+
+        return $acc;
+    };
+
+    $nestedForReadAfter = fn (): int {
+        if ($flag) {
+            for ($i = 0; $i < $limit; $i++) {
+                $acc += $i;
+            }
+        }
+
+        return $i;
+    };
+
+    $chainedAssign = fn (): int {
+        $a = $b = 1;
+
+        return $a + $b;
+    };
+
+    $blockLocal = fn (): int {
+        if ($flag) {
+            $tmp = $start + 1;
+
+            return $tmp;
+        }
+
+        return 0;
+    };
+
+    $condOverwriteReadAfter = fn (): int {
+        if ($flag) {
+            $tmp = 99;
+        }
+
+        return $tmp;
+    };
+
+    $switchCaseRead = fn (int $n): int {
+        switch ($n) {
+            case 1:
+                $tmp = 10;
+
+                return $tmp;
+            case 2:
+                return $tmp;
+        }
+
+        return 0;
+    };
+
+    return [
+        $basicFor,
+        $multiInitFor,
+        $readsOuterInInit,
+        $emptyInitFor,
+        $nestedForNotLeaked,
+        $bracelessNestedFor,
+        $nestedForReadAfter,
+        $chainedAssign,
+        $blockLocal,
+        $condOverwriteReadAfter,
+        $switchCaseRead,
+    ];
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/ForLoopCapture.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
+            ->and($php)->toContain('$basicFor = function () use ($limit): int {')
+            ->and($php)->toContain('$multiInitFor = function () use ($start, $limit): int {')
+            ->and($php)->toContain('$nestedForNotLeaked = function () use ($flag, $limit, $acc): int {')
+            ->and($php)->toContain('$bracelessNestedFor = function () use ($flag, $limit, $acc): int {')
+            ->and($php)->toContain('$nestedForReadAfter = function () use ($flag, $limit, $acc, $i): int {')
+            ->and($php)->toContain('$chainedAssign = function (): int {')
+            ->and($php)->toContain('$blockLocal = function () use ($flag, $start): int {')
+            ->and($php)->toContain('$readsOuterInInit = function () use ($i, $limit): int {')
+            ->and($php)->toContain('$emptyInitFor = function () use ($i, $limit): int {')
+            ->and($php)->toContain('$condOverwriteReadAfter = function () use ($flag, $tmp): int {')
+            ->and($php)->toContain('$switchCaseRead = function (int $n) use ($tmp): int {')
+        ;
+    });
 });

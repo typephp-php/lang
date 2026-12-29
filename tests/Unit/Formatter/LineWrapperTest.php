@@ -12,16 +12,8 @@ use TypePHP\Lang\Internal\Formatter\LineWrapper;
 use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function lwTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
 
 describe('Formatter: max_line_length Wrapping & .editorconfig Support', function () {
     afterEach(function () {
@@ -123,7 +115,7 @@ TPHP;
     });
 
     test('EditorConfigReader parses root=true, hierarchy, globs, tab_width, and max_line_length=off accurately', function () {
-        $rootDir = lwTempDir('tphp-ec');
+        $rootDir = TempWorkspace::create('tphp-ec')->root;
 
         try {
             mkdir($rootDir . '/sub/deep', 0777, true);
@@ -163,7 +155,7 @@ INI);
             ShadowWorkspace::deleteDirectorySafe($rootDir);
         }
 
-        $noRootDir = lwTempDir('tphp-ec-noroot');
+        $noRootDir = TempWorkspace::create('tphp-ec-noroot')->root;
 
         try {
             file_put_contents($noRootDir . '/.editorconfig', "[*.tphp]\nindent_size = 3\n");
@@ -174,7 +166,7 @@ INI);
     });
 
     test('tphp fmt applies .editorconfig with proper precedence (CLI > typephp.php > .editorconfig > defaults) and invalidates cache on .editorconfig edits', function () {
-        $tmpDir = lwTempDir('tphp-ec-cli');
+        $tmpDir = TempWorkspace::create('tphp-ec-cli')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
 

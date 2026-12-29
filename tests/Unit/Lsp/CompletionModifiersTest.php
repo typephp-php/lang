@@ -3,42 +3,10 @@
 declare(strict_types=1);
 
 use TypePHP\Lang\Internal\Lsp\CompletionEnricher;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Lsp\TphpStructureChecker;
 use TypePHP\Lang\Lang;
-
-function compModTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function compModRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isDir() && ! $item->isLink()) {
-            @rmdir($item->getPathname());
-        } else {
-            @unlink($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('TDD: CompletionEnricher Docblock Aliases on Modified Classes & Methods', function () {
     afterEach(function () {
@@ -46,7 +14,7 @@ describe('TDD: CompletionEnricher Docblock Aliases on Modified Classes & Methods
     });
 
     test('resolves @phpstan-type / @psalm-type on abstract, final, readonly, attributed classes and modified methods', function () {
-        $tmpDir = compModTempDir('tphp-comp-mod');
+        $tmpDir = TempWorkspace::create('tphp-comp-mod')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -200,7 +168,7 @@ TPHP;
                 ->and($diags[0]['message'])->toContain("'MissingAlias'")
             ;
         } finally {
-            compModRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

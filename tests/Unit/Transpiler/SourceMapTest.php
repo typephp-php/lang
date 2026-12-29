@@ -209,4 +209,92 @@ TPHP;
             ->toBe(['line' => 4, 'column' => 37])
         ;
     });
+
+    test('preserves exact offset semantics across stacked insertions, adjacent deletions, isRangeEnd, and out-of-order relocations', function () {
+        $source = str_repeat('a', 40);
+        $generated = str_repeat('b', 55);
+        $segments = [
+            ['srcStart' => 10, 'srcEnd' => 10, 'genStart' => 10, 'genEnd' => 16],
+            ['srcStart' => 10, 'srcEnd' => 10, 'genStart' => 16, 'genEnd' => 25],
+            ['srcStart' => 10, 'srcEnd' => 15, 'genStart' => 25, 'genEnd' => 28],
+            ['srcStart' => 20, 'srcEnd' => 25, 'genStart' => 33, 'genEnd' => 33],
+            ['srcStart' => 25, 'srcEnd' => 25, 'genStart' => 33, 'genEnd' => 40],
+        ];
+        $relocations = [
+            ['srcStart' => 30, 'srcEnd' => 35, 'genStart' => 11, 'genEnd' => 15],
+            ['srcStart' => 21, 'srcEnd' => 24, 'genStart' => 34, 'genEnd' => 37],
+        ];
+
+        $map = SourceMap::fromSegments($source, $generated, $segments, $relocations);
+
+        expect($map->toGeneratedOffset(0))->toBe(0)
+            ->and($map->toGeneratedOffset(9))->toBe(9)
+            ->and($map->toGeneratedOffset(10))->toBe(25)
+            ->and($map->toGeneratedOffset(12))->toBe(27)
+            ->and($map->toGeneratedOffset(14))->toBe(27)
+            ->and($map->toGeneratedOffset(15))->toBe(28)
+            ->and($map->toGeneratedOffset(20))->toBe(33)
+            ->and($map->toGeneratedOffset(22))->toBe(35)
+            ->and($map->toGeneratedOffset(24))->toBe(37)
+            ->and($map->toGeneratedOffset(25))->toBe(40)
+            ->and($map->toGeneratedOffset(31))->toBe(12)
+            ->and($map->toSourceOffset(9))->toBe(9)
+            ->and($map->toSourceOffset(12))->toBe(31)
+            ->and($map->toSourceOffset(15, isRangeEnd: true))->toBe(35)
+            ->and($map->toSourceOffset(20))->toBe(10)
+            ->and($map->toSourceOffset(25))->toBe(10)
+            ->and($map->toSourceOffset(28, isRangeEnd: true))->toBe(15)
+            ->and($map->toSourceOffset(33, isRangeEnd: true))->toBe(20)
+            ->and($map->toSourceOffset(33, isRangeEnd: false))->toBe(25)
+            ->and($map->toSourceOffset(35))->toBe(22)
+            ->and($map->toSourceOffset(40))->toBe(25)
+            ->and($map->toSourceOffset(45))->toBe(30)
+            ->and($map->isSyntheticInsertion(17, 22))->toBeTrue()
+            ->and($map->isSyntheticInsertion(11, 15))->toBeFalse()
+            ->and($map->isSyntheticInsertion(25, 28))->toBeFalse()
+            ->and($map->findRelocationContaining(34, 37))->toBe($relocations[1])
+        ;
+    });
+
+    test('scales logarithmically on large files with thousands of segments', function () {
+        $segmentCount = 5000;
+        $segments = [];
+        $srcCursor = 0;
+        $genCursor = 0;
+
+        for ($i = 0; $i < $segmentCount; $i++) {
+            $srcStart = $srcCursor + 10;
+            $srcEnd = $srcStart + 12;
+            $genStart = $genCursor + 10;
+            $genEnd = $genStart + 3;
+
+            $segments[] = [
+                'srcStart' => $srcStart,
+                'srcEnd' => $srcEnd,
+                'genStart' => $genStart,
+                'genEnd' => $genEnd,
+            ];
+
+            $srcCursor = $srcEnd;
+            $genCursor = $genEnd;
+        }
+
+        $source = str_repeat('a', $srcCursor + 20);
+        $generated = str_repeat('b', $genCursor + 20);
+        $map = SourceMap::fromSegments($source, $generated, $segments);
+
+        $started = hrtime(true);
+        for ($i = 3000; $i < $segmentCount; $i++) {
+            $seg = $segments[$i];
+            $srcProbe = $seg['srcStart'] - 3;
+            $genProbe = $seg['genStart'] - 3;
+
+            expect($map->toGeneratedOffset($srcProbe))->toBe($genProbe)
+                ->and($map->toSourceOffset($genProbe))->toBe($srcProbe)
+            ;
+        }
+        $elapsedSeconds = (hrtime(true) - $started) / 1_000_000_000;
+
+        expect($elapsedSeconds)->toBeLessThan(0.15);
+    });
 });

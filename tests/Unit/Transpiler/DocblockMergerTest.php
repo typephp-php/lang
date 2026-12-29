@@ -3,8 +3,10 @@
 declare(strict_types=1);
 
 use TypePHP\Lang\Internal\Transpiler\DocblockMerger;
+use TypePHP\Lang\Internal\Transpiler\DocblockTag;
 use TypePHP\Lang\Internal\Transpiler\PatchSet;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
+use TypePHP\Lang\Lang;
 
 function mergeDocblockOnFunction(string $source, array $tags): string
 {
@@ -169,6 +171,60 @@ PHP;
             ->and($out)->not()->toContain('@phpstan-type UserId')
             ->and($out)->not()->toContain('@phpstan-type OrderId int')
             ->and($out)->toContain('@phpstan-type FreshId positive-int')
+        ;
+    });
+
+    test('shifts subsequent relocation offsets accurately when DocblockMerger collapses multi-line tags', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+class Box<
+    T of array{
+        id: positive-int,
+        owner: Dog,
+    } = DefaultRow
+> {}
+TPHP;
+
+        $res = Lang::transpileWithMap($tphp, 'src/MultilineReloc.tphp', tolerant: true, lspMode: true);
+        $map = $res->sourceMap;
+
+        $srcDefault = (int) strpos($tphp, 'DefaultRow');
+        $genDefault = (int) strpos($res->code, 'DefaultRow');
+
+        expect($res->hasErrors())->toBeFalse()
+            ->and($genDefault)->toBeGreaterThan(0)
+            ->and($map->toGeneratedOffset($srcDefault))->toBe($genDefault)
+            ->and($map->toGeneratedOffset($srcDefault + \strlen('DefaultRow')))->toBe($genDefault + \strlen('DefaultRow'))
+            ->and($map->toSourceOffset($genDefault))->toBe($srcDefault)
+            ->and($map->toSourceOffset($genDefault + \strlen('DefaultRow'), isRangeEnd: true))->toBe($srcDefault + \strlen('DefaultRow'))
+        ;
+    });
+
+    test('remaps relocation offsets accurately when collapsing raw multi-line tags', function () {
+        $rawTag = "@template T of array{\n    id: positive-int,\n} = DefaultRow";
+        $tagDefaultStart = (int) strpos($rawTag, 'DefaultRow');
+        $tagDefaultEnd = $tagDefaultStart + \strlen('DefaultRow');
+        $tagIdStart = (int) strpos($rawTag, 'positive-int');
+        $tagIdEnd = $tagIdStart + \strlen('positive-int');
+
+        $src = "<?php\nclass Box {}\n";
+        $classPos = (int) strpos($src, 'class Box');
+
+        $patches = new PatchSet();
+        DocblockMerger::addDocblockPatch($patches, $classPos, null, [
+            new DocblockTag($rawTag, [
+                ['srcStart' => 10, 'srcEnd' => 22, 'tagRelStart' => $tagIdStart, 'tagRelEnd' => $tagIdEnd],
+                ['srcStart' => 30, 'srcEnd' => 40, 'tagRelStart' => $tagDefaultStart, 'tagRelEnd' => $tagDefaultEnd],
+            ]),
+        ]);
+
+        $applied = $patches->applyWithSegments($src);
+        $rels = $applied['relocations'];
+
+        expect($rels)->toHaveCount(2)
+            ->and(substr($applied['code'], $rels[0]['genStart'], $rels[0]['genEnd'] - $rels[0]['genStart']))->toBe('positive-int')
+            ->and(substr($applied['code'], $rels[1]['genStart'], $rels[1]['genEnd'] - $rels[1]['genStart']))->toBe('DefaultRow')
         ;
     });
 });

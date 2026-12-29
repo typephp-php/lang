@@ -5,43 +5,11 @@ declare(strict_types=1);
 use TypePHP\Internal\Io\StreamWrapper;
 use TypePHP\Lang\Exception\TranspileError;
 use TypePHP\Lang\Internal\Lsp\DiagnosticFilter;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Lsp\TphpStructureChecker;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\Lang\Lang;
-
-function structTestCreateDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function structTestRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isLink() || ! $item->isDir()) {
-            @unlink($item->getPathname());
-        } else {
-            @rmdir($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('TphpStructureChecker (Tier A Structural Diagnostics)', function () {
     afterEach(function () {
@@ -223,7 +191,7 @@ TPHP;
     });
 
     test('warns on missing import type targets for resolvable classes, methods, functions, and open buffers while bailing out on unresolved targets and respecting re-exports', function () {
-        $tmpDir = structTestCreateDir('tphp-struct-import');
+        $tmpDir = TempWorkspace::create('tphp-struct-import')->root;
 
         try {
             mkdir($tmpDir . '/src', 0777, true);
@@ -337,7 +305,7 @@ TPHP;
                 ->and($withBuffer[1]['message'])->toContain("'MissingFnAlias'")
             ;
         } finally {
-            structTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });

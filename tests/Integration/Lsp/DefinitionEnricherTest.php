@@ -7,15 +7,7 @@ use TypePHP\Lang\Internal\Lsp\ProxyServer;
 use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Lsp\UriMapper;
 use TypePHP\Lang\Lang;
-
-function defTestCreateDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('DefinitionEnricher (Twig Templates & @see File Paths)', function () {
     afterEach(function () {
@@ -23,7 +15,7 @@ describe('DefinitionEnricher (Twig Templates & @see File Paths)', function () {
     });
 
     test('resolves Twig template names via default templates/, twig.yaml default_path & namespaces, twig.php, bundle overrides, and config/bundles.php', function () {
-        $projectDir = defTestCreateDir('tphp-def-twig');
+        $projectDir = TempWorkspace::create('tphp-def-twig')->root;
 
         try {
             mkdir($projectDir . '/templates/blog', 0777, true);
@@ -135,7 +127,7 @@ PHP);
     });
 
     test('resolves relative, project-root, single-line, inline, and line-anchored file paths in @see tags while ignoring URLs and prose', function () {
-        $projectDir = defTestCreateDir('tphp-def-see');
+        $projectDir = TempWorkspace::create('tphp-def-see')->root;
 
         try {
             mkdir($projectDir . '/src/Entity', 0777, true);
@@ -217,8 +209,8 @@ TPHP;
     });
 
     test('ProxyServer falls back to DefinitionEnricher for Twig and @see paths (supporting Location and LocationLink) while preserving upstream symbol definitions', function () {
-        $projectDir = defTestCreateDir('tphp-def-proxy-proj');
-        $shadowDir = defTestCreateDir('tphp-def-proxy-shadow');
+        $projectDir = TempWorkspace::create('tphp-def-proxy-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-def-proxy-shadow')->root;
 
         try {
             mkdir($projectDir . '/src/Controller', 0777, true);
@@ -362,8 +354,8 @@ TPHP;
     });
 
     test('resolves Laravel Blade views across view(), View::*, Route::view(), Content, mail/Livewire methods, #[Layout], config/view.php, and vendor overrides without false positives', function () {
-        $projectDir = defTestCreateDir('tphp-def-blade');
-        $shadowDir = defTestCreateDir('tphp-def-blade-shadow');
+        $projectDir = TempWorkspace::create('tphp-def-blade')->root;
+        $shadowDir = TempWorkspace::create('tphp-def-blade-shadow')->root;
 
         try {
             mkdir($projectDir . '/resources/views/blog', 0777, true);

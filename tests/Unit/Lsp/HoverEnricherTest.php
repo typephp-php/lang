@@ -6,40 +6,7 @@ use TypePHP\Lang\Internal\Lsp\HoverEnricher;
 use TypePHP\Lang\Internal\Lsp\ProxyServer;
 use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Lsp\UriMapper;
-
-function hoverTestCreateDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function hoverTestRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        if ($item->isLink() || ! $item->isDir()) {
-            @unlink($item->getPathname());
-        } else {
-            @rmdir($item->getPathname());
-        }
-    }
-
-    @rmdir($dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('HoverEnricher (LSP Generic Signatures & Docblocks)', function () {
     afterEach(function () {
@@ -47,7 +14,7 @@ describe('HoverEnricher (LSP Generic Signatures & Docblocks)', function () {
     });
 
     test('renders vendor .php @template class, @implements, constructor @param, class docblock prose, and preserves package badge', function () {
-        $tmpDir = hoverTestCreateDir('tphp-hover-vendor');
+        $tmpDir = TempWorkspace::create('tphp-hover-vendor')->root;
 
         try {
             mkdir($tmpDir . '/vendor/composer', 0777, true);
@@ -152,7 +119,7 @@ PHP);
                 ->and($enrichedMethod['value'])->toContain('**Returns:** True when modified')
             ;
         } finally {
-            hoverTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
@@ -270,8 +237,8 @@ TPHP;
         $plainText = ['kind' => 'plaintext', 'value' => 'int'];
         expect(HoverEnricher::enrich($plainText, '', 'src/App.tphp'))->toBe($plainText);
 
-        $projectDir = hoverTestCreateDir('tphp-hover-proxy-proj');
-        $shadowDir = hoverTestCreateDir('tphp-hover-proxy-shadow');
+        $projectDir = TempWorkspace::create('tphp-hover-proxy-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-hover-proxy-shadow')->root;
 
         try {
             mkdir($projectDir . '/src', 0777, true);
@@ -334,8 +301,8 @@ TPHP;
                 ->and($hoverRes['result']['contents']['value'])->toContain('Box docblock.')
             ;
         } finally {
-            hoverTestRemoveDir($projectDir);
-            hoverTestRemoveDir($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
         }
     });
 
@@ -361,7 +328,7 @@ TPHP;
             ->and($helloHover['value'])->toContain("```php\n<?php\nfunction hello();\n```")
         ;
 
-        $tmpDir = hoverTestCreateDir('tphp-hover-inheritdoc');
+        $tmpDir = TempWorkspace::create('tphp-hover-inheritdoc')->root;
 
         try {
             mkdir($tmpDir . '/vendor/composer', 0777, true);
@@ -439,7 +406,7 @@ PHP);
                 ->and(substr_count($enriched['value'], 'The collection itself for chaining'))->toBe(1)
             ;
         } finally {
-            hoverTestRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 

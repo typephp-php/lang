@@ -12,46 +12,8 @@ use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Lsp\UriMapper;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function methodSortTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function methodSortRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        $path = $item->getPathname();
-        $useRmdir = \DIRECTORY_SEPARATOR === '\\'
-            ? ($item->isDir() || ($item->isLink() && ! is_file($path)))
-            : (! $item->isLink() && $item->isDir());
-
-        if ($useRmdir) {
-            @rmdir($path);
-        } else {
-            @unlink($path);
-        }
-    }
-
-    @rmdir($dir);
-}
 
 describe('Formatter: Class Method Visibility Sorting (`sort_methods`)', function () {
     afterEach(function () {
@@ -284,8 +246,8 @@ TPHP;
     });
 
     test('works end-to-end via tphp fmt config and ProxyServer formatting while staying disabled during rangeFormatting', function () {
-        $projectDir = methodSortTempDir('tphp-msort-proj');
-        $shadowDir = methodSortTempDir('tphp-msort-shadow');
+        $projectDir = TempWorkspace::create('tphp-msort-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-msort-shadow')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         /** @var resource $out */
@@ -388,8 +350,8 @@ TPHP;
         } finally {
             fclose($out);
             fclose($err);
-            methodSortRemoveDir($shadowDir);
-            methodSortRemoveDir($projectDir);
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
         }
     });
 });

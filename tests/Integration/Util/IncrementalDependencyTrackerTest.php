@@ -6,15 +6,7 @@ use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Util\IncrementalDependencyTracker;
 use TypePHP\Lang\Lang;
-
-function depTrackerTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('IncrementalDependencyTracker', function () {
     afterEach(function () {
@@ -24,7 +16,7 @@ describe('IncrementalDependencyTracker', function () {
     });
 
     test('scanSources uses mtime+size fast path when safely older than prevTimestamp, catches same-second/older-mtime edits via SHA-1, and avoids false dirty states on touch', function () {
-        $dir = depTrackerTempDir('tphp-dep-scan');
+        $dir = TempWorkspace::create('tphp-dep-scan')->root;
 
         try {
             $file = $dir . '/Box.tphp';
@@ -84,7 +76,7 @@ describe('IncrementalDependencyTracker', function () {
     });
 
     test('resolveAncestorsHash hashes transitive .tphp and external .php ancestors, handles cycles safely, and detects external changes', function () {
-        $dir = depTrackerTempDir('tphp-dep-anc');
+        $dir = TempWorkspace::create('tphp-dep-anc')->root;
         $ns = 'DepAnc_' . bin2hex(random_bytes(3));
 
         try {
@@ -170,7 +162,7 @@ describe('IncrementalDependencyTracker', function () {
     });
 
     test('isOutputIntact validates fast-path, content tampering, missing files, and optional symlink rejection', function () {
-        $dir = depTrackerTempDir('tphp-dep-out');
+        $dir = TempWorkspace::create('tphp-dep-out')->root;
 
         try {
             $outFile = $dir . '/Out.php';

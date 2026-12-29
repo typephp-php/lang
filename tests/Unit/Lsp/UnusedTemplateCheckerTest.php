@@ -145,4 +145,31 @@ TPHP;
 
         expect(UnusedTemplateChecker::check($tphp))->toBe([]);
     });
+
+    test('recognizes template usages inside attributed anonymous classes and untyped PHP 8.4 property hooks', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+class Box<T> {}
+
+class WithAnon<T>
+{
+    public function make(): object
+    {
+        return new #[MyAttr] class extends Box<T> {};
+    }
+}
+
+class WithUntypedHook<T>
+{
+    public $value {
+        set(T $v) {
+            $this->value = $v;
+        }
+    }
+}
+TPHP;
+
+        expect(UnusedTemplateChecker::check($tphp))->toBe([]);
+    });
 });

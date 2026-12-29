@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use TypePHP\Internal\Io\StreamWrapper;
 use TypePHP\Lang\Exception\TranspileError;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
@@ -802,6 +803,32 @@ TPHP;
             ->and($php)->toContain('/** @implements Comparable<Status> */ enum Status: string implements Comparable')
             ->and($php)->toContain('/** @use LabelTrait<string> */ use LabelTrait;')
             ->and($php)->toContain('/** @template T @param T $value @return T */ public function identity(mixed $value): mixed')
+        ;
+    });
+
+    test('isolates generic arrow template scope at ternary colon while keeping inner ternaries inside arrow bodies', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+class T {}
+
+function pick(bool $cond): Closure
+{
+    $a = $cond ? fn<T>(T $x): T => $x : fn (T $y): T => $y;
+    $b = $cond ? <T>(T $x): T => $x : fn (T $y): T => $y;
+    $inner = fn<T>(bool $ok, T $left, T $right): Box<T> => $ok ? new Box<T>($left) : new Box<T>($right);
+
+    return $a;
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/TernaryArrow.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('$a = $cond ? /** @template T @param T $x @return T */ fn(mixed $x): mixed => $x : fn (T $y): T => $y;')
+            ->and($php)->toContain('$b = $cond ? /** @template T @param T $x @return T */ fn (mixed $x): mixed => $x : fn (T $y): T => $y;')
+            ->and($php)->toContain('$inner = /** @template T @param T $left @param T $right @return Box<T> */ fn(bool $ok, mixed $left, mixed $right): Box => $ok ? /** @var Box<T> */ new Box($left) : /** @var Box<T> */ new Box($right);')
+            ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
         ;
     });
 });

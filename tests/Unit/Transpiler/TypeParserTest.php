@@ -2,8 +2,10 @@
 
 declare(strict_types=1);
 
+use TypePHP\Internal\Io\StreamWrapper;
 use TypePHP\Lang\Exception\TranspileError;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
+use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\Lang\Internal\Transpiler\TypeParser;
 
 describe('TypeParser & NativeTypeLowerer', function () {
@@ -357,6 +359,79 @@ describe('TypeParser & NativeTypeLowerer', function () {
             ->and(parseType('new<stdClass>')->nativePhpType)->toBe('object')
             ->and(parseType('static', isReturn: true)->nativePhpType)->toBe('static')
             ->and(parseType('static::MODE')->nativePhpType)->toBe('mixed')
+        ;
+    });
+
+    test('parses global wildcard constants in int-mask-of<MY_FLAG_*> without breaking spaced multiplication', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function checkMask(int-mask-of<MY_FLAG_*> $mask, int $n): int
+{
+    return MY_CONST * $n;
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/GlobalMask.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and($php)->toContain('/** @param int-mask-of<MY_FLAG_*> $mask */ function checkMask(int $mask, int $n): int')
+            ->and($php)->toContain('return MY_CONST * $n;')
+            ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
+        ;
+    });
+
+    test('parses array shapes with negative int keys, digit-hyphenated keys, and spaced or non-angle unsealed rest types', function () {
+        $negKeys = parseType('array{-1: string, 0: int, -2?: bool}');
+        $digitKeys = parseType('array{sha-256: non-empty-string, http-2?: bool, x-v1-beta-2: int}');
+        $spacedRest = parseType('array{id: int, ... <string, positive-int>}');
+        $bracketRest = parseType('array{id: int, ...string[]}');
+        $arrayRest = parseType('array{id: int, ...array<string, positive-int>}');
+        $listRest = parseType('array{id: int, ...list<positive-int>}');
+        $bareRest = parseType('array{id: int, ...}');
+
+        expect($negKeys->phpDocType)->toBe('array{-1: string, 0: int, -2?: bool}')
+            ->and($negKeys->nativePhpType)->toBe('array')
+            ->and($digitKeys->phpDocType)->toBe('array{sha-256: non-empty-string, http-2?: bool, x-v1-beta-2: int}')
+            ->and($digitKeys->nativePhpType)->toBe('array')
+            ->and($spacedRest->phpDocType)->toBe('array{id: int, ...<string, positive-int>}')
+            ->and($spacedRest->nativePhpType)->toBe('array')
+            ->and($bracketRest->phpDocType)->toBe('array{id: int, ...<string>}')
+            ->and($bracketRest->nativePhpType)->toBe('array')
+            ->and($arrayRest->phpDocType)->toBe('array{id: int, ...<string, positive-int>}')
+            ->and($arrayRest->nativePhpType)->toBe('array')
+            ->and($listRest->phpDocType)->toBe('array{id: int, ...<positive-int>}')
+            ->and($listRest->nativePhpType)->toBe('array')
+            ->and($bareRest->phpDocType)->toBe('array{id: int, ...}')
+            ->and($bareRest->nativePhpType)->toBe('array')
+        ;
+    });
+
+    test('lowers PHPStan Closure/callable intersection return types without intersecting the outer Closure', function () {
+        $closureInter = parseType('Closure(int): Countable&ArrayAccess');
+        $callableInter = parseType('callable(int): Countable&ArrayAccess');
+        $callablePropInter = parseType('callable(int): Countable&ArrayAccess', isProperty: true);
+        $closureUnion = parseType('Closure(int): string|null');
+
+        expect($closureInter->phpDocType)->toBe('Closure(int): (Countable&ArrayAccess)')
+            ->and($closureInter->nativePhpType)->toBe('\Closure')
+            ->and($callableInter->phpDocType)->toBe('callable(int): (Countable&ArrayAccess)')
+            ->and($callableInter->nativePhpType)->toBe('callable')
+            ->and($callablePropInter->phpDocType)->toBe('callable(int): (Countable&ArrayAccess)')
+            ->and($callablePropInter->nativePhpType)->toBe('mixed')
+            ->and($closureUnion->phpDocType)->toBe('Closure(int): string|null')
+            ->and($closureUnion->nativePhpType)->toBe('\Closure|null')
+        ;
+    });
+
+    test('deduplicates reordered DNF intersection clusters in native unions while keeping namespaced DateTime|\DateTime distinct', function () {
+        $reorderedDnf = parseType('(Countable&Box<int>)|(Box<string>&Countable)');
+        $nullableReorderedDnf = parseType('(Countable&Box<int>)|(Box<string>&Countable)|null');
+        $namespacedPair = parseType('DateTime|\DateTime');
+
+        expect($reorderedDnf->nativePhpType)->toBe('Countable&Box')
+            ->and($nullableReorderedDnf->nativePhpType)->toBe('(Countable&Box)|null')
+            ->and($namespacedPair->nativePhpType)->toBe('DateTime|\DateTime')
         ;
     });
 });

@@ -15,46 +15,8 @@ use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Lsp\UriMapper;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 use TypePHP\TypePHP;
-
-function fmtOptTempDir(string $prefix): string
-{
-    $dir = sys_get_temp_dir() . '/' . $prefix . '-' . bin2hex(random_bytes(4));
-    mkdir($dir, 0777, true);
-    $real = realpath($dir);
-
-    return str_replace('\\', '/', $real !== false ? $real : $dir);
-}
-
-function fmtOptRemoveDir(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
-    }
-
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
-    );
-
-    foreach ($iterator as $item) {
-        if (! ($item instanceof SplFileInfo)) {
-            continue;
-        }
-        $path = $item->getPathname();
-        $useRmdir = \DIRECTORY_SEPARATOR === '\\'
-            ? ($item->isDir() || ($item->isLink() && ! is_file($path)))
-            : (! $item->isLink() && $item->isDir());
-
-        if ($useRmdir) {
-            @rmdir($path);
-        } else {
-            @unlink($path);
-        }
-    }
-
-    @rmdir($dir);
-}
 
 describe('Formatter Config (`lang.fmt`), Memoization & Opinionated Overrides', function () {
     afterEach(function () {
@@ -64,7 +26,7 @@ describe('Formatter Config (`lang.fmt`), Memoization & Opinionated Overrides', f
     });
 
     test('Config exposes PER-CS defaults, memoizes FormatOptions, merges partial overrides, and blocks extension overrides', function () {
-        $tmpDir = fmtOptTempDir('tphp-fmt-cfg');
+        $tmpDir = TempWorkspace::create('tphp-fmt-cfg')->root;
 
         try {
             $extClass = 'TestFmtExt_' . bin2hex(random_bytes(4));
@@ -162,12 +124,12 @@ PHP);
                 ->and($alwaysOff->shouldRemoveNewParentheses(80500))->toBeFalse()
             ;
         } finally {
-            fmtOptRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('FormatOptions::forProjectRoot() memoizes by mtime, reloads live edits, and balances explicit indent config vs editor fallbacks', function () {
-        $tmpDir = fmtOptTempDir('tphp-fmt-memo');
+        $tmpDir = TempWorkspace::create('tphp-fmt-memo')->root;
 
         try {
             $configFile = $tmpDir . '/typephp.php';
@@ -215,7 +177,7 @@ PHP);
                 ->and($reloaded->insertSpaces)->toBeFalse()
             ;
         } finally {
-            fmtOptRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
@@ -449,7 +411,7 @@ TPHP;
     });
 
     test('FmtCommand honors typephp.php lang.fmt and lets CLI --tab-size / --tabs override configured indentation', function () {
-        $tmpDir = fmtOptTempDir('tphp-fmt-cmd-cfg');
+        $tmpDir = TempWorkspace::create('tphp-fmt-cmd-cfg')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         /** @var resource $out */
@@ -493,13 +455,13 @@ PHP);
         } finally {
             fclose($out);
             fclose($err);
-            fmtOptRemoveDir($tmpDir);
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 
     test('ProxyServer applies project lang.fmt on full formatting and disables sort_imports during rangeFormatting', function () {
-        $projectDir = fmtOptTempDir('tphp-fmt-lsp-proj');
-        $shadowDir = fmtOptTempDir('tphp-fmt-lsp-shadow');
+        $projectDir = TempWorkspace::create('tphp-fmt-lsp-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-fmt-lsp-shadow')->root;
 
         try {
             mkdir($projectDir . '/src', 0777, true);
@@ -586,14 +548,14 @@ PHP);
                 ->and($fullRes['result'][0]['newText'])->toContain('return fn (int $x): int => $x;')
             ;
         } finally {
-            fmtOptRemoveDir($shadowDir);
-            fmtOptRemoveDir($projectDir);
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
         }
     });
 
     test('lang.fmt.exclude skips matching files in CLI and LSP formatting without affecting Builder::build() or cacheHash()', function () {
-        $projectDir = fmtOptTempDir('tphp-fmt-excl-proj');
-        $shadowDir = fmtOptTempDir('tphp-fmt-excl-shadow');
+        $projectDir = TempWorkspace::create('tphp-fmt-excl-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-fmt-excl-shadow')->root;
         $out = fopen('php://memory', 'r+');
         $err = fopen('php://memory', 'r+');
         /** @var resource $out */
@@ -710,8 +672,8 @@ PHP);
         } finally {
             fclose($out);
             fclose($err);
-            fmtOptRemoveDir($shadowDir);
-            fmtOptRemoveDir($projectDir);
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
         }
     });
 
