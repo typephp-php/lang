@@ -372,6 +372,9 @@ final class ClassMethodSorter
         }
 
         $isTraitUse = $first->id === \T_USE;
+        $isInitBlock = $first->id === \T_STRING
+            && strtolower($first->text) === 'init'
+            && $stream->peekSignificant(1)?->id === \ord('{');
         $seenVar = false;
         $seenEquals = false;
         $expectBraceExpr = false;
@@ -434,7 +437,7 @@ final class ClassMethodSorter
                     return null;
                 }
 
-                if ($isTraitUse) {
+                if ($isTraitUse || $isInitBlock) {
                     return $stream->currentOffset();
                 }
 

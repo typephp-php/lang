@@ -529,6 +529,9 @@ final class ClassPropertySorter
         }
 
         $isTraitUse = $first->id === \T_USE;
+        $isInitBlock = $first->id === \T_STRING
+            && strtolower($first->text) === 'init'
+            && $stream->peekSignificant(1)?->id === \ord('{');
         $isMethod = false;
 
         while (! $stream->eof()) {
@@ -585,7 +588,7 @@ final class ClassPropertySorter
                     return null;
                 }
 
-                if ($isTraitUse || $isMethod) {
+                if ($isTraitUse || $isInitBlock || $isMethod) {
                     return $stream->currentOffset();
                 }
 

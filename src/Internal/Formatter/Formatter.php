@@ -1353,6 +1353,17 @@ final class Formatter
                 $pendingTypeAlias = true;
                 $currentStmtKind = 'use_or_alias';
                 $atStatementStart = false;
+            } elseif (
+                $inClasslike
+                && $atStatementStart
+                && $tok->id === \T_STRING
+                && strtolower($tok->text) === 'init'
+                && $nextItem !== null
+                && $nextItem['text'] === '{'
+            ) {
+                $pendingDeclBlock = true;
+                $forceSameLineBrace = true;
+                $atStatementStart = false;
             } elseif (! $isIdentName && ! $inTypeSlot && $atStatementStart && $tok->id === \T_USE) {
                 if ($inClasslike) {
                     $currentStmtKind = 'use_or_alias';
