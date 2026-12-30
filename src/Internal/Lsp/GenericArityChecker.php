@@ -137,6 +137,12 @@ final class GenericArityChecker extends TphpWalker
         'null' => true,
         'void' => true,
         'never' => true,
+        'never-return' => true,
+        'never-returns' => true,
+        'no-return' => true,
+        'truthy' => true,
+        'falsy' => true,
+        'falsey' => true,
         'scalar' => true,
         'number' => true,
         'numeric' => true,
@@ -144,6 +150,40 @@ final class GenericArityChecker extends TphpWalker
         'resource' => true,
         'open-resource' => true,
         'closed-resource' => true,
+    ];
+
+    /**
+     * Built-in generic arity rules: lowercased name => [min, max, optional hint].
+     * Built-ins absent from this map and from ALLOWED_VARIADIC_OR_CONTEXTUAL_BUILTINS
+     * accept 0 type arguments (callable keywords are skipped earlier when followed by `(`).
+     *
+     * @var array<string, array{min: int, max: int, hint?: string}>
+     */
+    private const BUILTIN_TYPE_ARITY = [
+        'list' => ['min' => 1, 'max' => 1, 'hint' => 'use array<K, V>'],
+        'non-empty-list' => ['min' => 1, 'max' => 1, 'hint' => 'use non-empty-array<K, V>'],
+        'non-empty-array-list' => ['min' => 1, 'max' => 1, 'hint' => 'use non-empty-array<K, V>'],
+        'array' => ['min' => 1, 'max' => 2],
+        'non-empty-array' => ['min' => 1, 'max' => 2],
+        'iterable' => ['min' => 1, 'max' => 2],
+        'class-string' => ['min' => 1, 'max' => 1],
+        'interface-string' => ['min' => 1, 'max' => 1],
+        'trait-string' => ['min' => 1, 'max' => 1],
+        'enum-string' => ['min' => 1, 'max' => 1],
+        'key-of' => ['min' => 1, 'max' => 1],
+        'value-of' => ['min' => 1, 'max' => 1],
+        'new' => ['min' => 1, 'max' => 1],
+        'int-mask-of' => ['min' => 1, 'max' => 1, 'hint' => 'use int-mask-of<A|B> or int-mask<...>'],
+        'class-string-map' => ['min' => 2, 'max' => 2],
+        'int' => ['min' => 2, 'max' => 2, 'hint' => 'use int<0, max> or int<min, 0>'],
+        'float' => ['min' => 2, 'max' => 2, 'hint' => 'use float<0.0, max> or float<min, 0.0>'],
+    ];
+
+    private const ALLOWED_VARIADIC_OR_CONTEXTUAL_BUILTINS = [
+        'self' => true,
+        'static' => true,
+        'parent' => true,
+        'int-mask' => true,
     ];
 
     /**
@@ -787,6 +827,7 @@ final class GenericArityChecker extends TphpWalker
                         $baseOffset + $genEndSub,
                         $templates,
                         $aliases,
+                        $gen['phpDocArgs'],
                     );
 
                     $sub->rollback($cp);
@@ -809,6 +850,7 @@ final class GenericArityChecker extends TphpWalker
     /**
      * @param array<string, true> $templates
      * @param ScopeAliases $aliases
+     * @param list<string> $phpDocArgs
      */
     private function checkTypePositionUsage(
         string $name,
@@ -817,6 +859,7 @@ final class GenericArityChecker extends TphpWalker
         int $genEndOffset,
         array $templates,
         array $aliases,
+        array $phpDocArgs = [],
     ): void {
         if (isset($templates[$name])) {
             return;
@@ -841,6 +884,8 @@ final class GenericArityChecker extends TphpWalker
         }
 
         if (isset(self::BUILTIN_TYPE_CONSTRUCTORS[strtolower($name)])) {
+            $this->checkBuiltinTypeArity($name, $argCount, $genStartOffset, $genEndOffset, $phpDocArgs);
+
             return;
         }
 
@@ -1021,6 +1066,151 @@ final class GenericArityChecker extends TphpWalker
             return;
         }
 
+        $this->emitWarningDiagnostic($code, $message, $genStartOffset, $genEndOffset);
+    }
+
+    /**
+     * @param list<string> $phpDocArgs
+     */
+    private function checkBuiltinTypeArity(
+        string $name,
+        int $argCount,
+        int $genStartOffset,
+        int $genEndOffset,
+        array $phpDocArgs,
+    ): void {
+        $lower = strtolower($name);
+        if (isset(self::ALLOWED_VARIADIC_OR_CONTEXTUAL_BUILTINS[$lower])) {
+            return;
+        }
+
+        $rule = self::BUILTIN_TYPE_ARITY[$lower] ?? null;
+        if ($rule === null) {
+            $hint = isset(TphpSyntax::CALLABLE_KEYWORDS[$lower])
+                ? " (use {$name}<T>(...): R for generic callable signatures)"
+                : '';
+
+            $this->emitWarningDiagnostic(
+                'non_generic_type_arguments',
+                "Type '{$name}' is not generic and does not accept type arguments{$hint}",
+                $genStartOffset,
+                $genEndOffset,
+            );
+
+            return;
+        }
+
+        $min = $rule['min'];
+        $max = $rule['max'];
+        if ($argCount < $min || $argCount > $max) {
+            $hint = isset($rule['hint']) ? " ({$rule['hint']})" : '';
+            if ($min === $max) {
+                $unit = $min === 1 ? 'argument' : 'arguments';
+                $message = "Expected exactly {$min} type {$unit} for '{$name}', got {$argCount}{$hint}";
+            } elseif ($argCount > $max) {
+                $unit = $max === 1 ? 'argument' : 'arguments';
+                $message = "Expected at most {$max} type {$unit} for '{$name}', got {$argCount}{$hint}";
+            } else {
+                $unit = $min === 1 ? 'argument' : 'arguments';
+                $message = "Expected at least {$min} type {$unit} for '{$name}', got {$argCount}{$hint}";
+            }
+
+            $this->emitWarningDiagnostic(
+                'invalid_type_argument_count',
+                $message,
+                $genStartOffset,
+                $genEndOffset,
+            );
+
+            return;
+        }
+
+        if (($lower === 'int' || $lower === 'float') && $argCount === 2 && isset($phpDocArgs[0], $phpDocArgs[1])) {
+            $low = self::parseNumericBound($phpDocArgs[0]);
+            $high = self::parseNumericBound($phpDocArgs[1]);
+            if ($low !== null && $high !== null && self::isInvertedNumericBound($low, $high)) {
+                $minRaw = trim($phpDocArgs[0]);
+                $maxRaw = trim($phpDocArgs[1]);
+                $this->emitWarningDiagnostic(
+                    'invalid_type_range',
+                    "Range minimum '{$minRaw}' cannot exceed maximum '{$maxRaw}' in '{$name}<{$minRaw}, {$maxRaw}>'",
+                    $genStartOffset,
+                    $genEndOffset,
+                );
+            }
+        }
+    }
+
+    /**
+     * Parses a numeric range bound (`min`, `max`, integer, or float literal) without regexes,
+     * returning `null` for symbolic constants or template names.
+     *
+     * @return array{kind: 'min'|'max'|'int'|'float', value: int|float}|null
+     */
+    private static function parseNumericBound(string $raw): ?array
+    {
+        $trimmed = trim($raw);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        $lower = strtolower($trimmed);
+        if ($lower === 'min') {
+            return ['kind' => 'min', 'value' => 0];
+        }
+        if ($lower === 'max') {
+            return ['kind' => 'max', 'value' => 0];
+        }
+
+        $clean = str_replace('_', '', $trimmed);
+        $unsigned = ($clean[0] === '+' || $clean[0] === '-') ? substr($clean, 1) : $clean;
+        if ($unsigned === '') {
+            return null;
+        }
+
+        if (ctype_digit($unsigned)) {
+            $filtered = filter_var($clean, \FILTER_VALIDATE_INT);
+            if (\is_int($filtered)) {
+                return ['kind' => 'int', 'value' => $filtered];
+            }
+
+            return ['kind' => 'float', 'value' => (float) $clean];
+        }
+
+        $dotPos = strpos($unsigned, '.');
+        if ($dotPos !== false && strpos($unsigned, '.', $dotPos + 1) === false) {
+            $left = substr($unsigned, 0, $dotPos);
+            $right = substr($unsigned, $dotPos + 1);
+            if (($left === '' || ctype_digit($left)) && ($right === '' || ctype_digit($right)) && ($left !== '' || $right !== '')) {
+                return ['kind' => 'float', 'value' => (float) $clean];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array{kind: 'min'|'max'|'int'|'float', value: int|float} $low
+     * @param array{kind: 'min'|'max'|'int'|'float', value: int|float} $high
+     */
+    private static function isInvertedNumericBound(array $low, array $high): bool
+    {
+        if ($low['kind'] === 'min' || $high['kind'] === 'max') {
+            return false;
+        }
+        if ($low['kind'] === 'max' || $high['kind'] === 'min') {
+            return true;
+        }
+
+        return $low['value'] > $high['value'];
+    }
+
+    private function emitWarningDiagnostic(
+        string $code,
+        string $message,
+        int $genStartOffset,
+        int $genEndOffset,
+    ): void {
         $startPos = $this->offsetToUtf16Position($genStartOffset);
         $endPos = $this->offsetToUtf16Position($genEndOffset);
 
