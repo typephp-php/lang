@@ -164,6 +164,12 @@ TPHP;
             ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
         ;
 
+        $staticClosurePhp = Transpiler::transpile("<?php\n\nfunction f(static-closure<int> \$a, static-pure-closure<int> \$b): void {}\n", 'src/StaticClosure.tphp');
+        expect($staticClosurePhp)->toContain('\Closure $a')
+            ->and($staticClosurePhp)->toContain('\Closure $b')
+            ->and(StreamWrapper::getParser()->parse($staticClosurePhp))->not()->toBeNull()
+        ;
+
         $warnings = GenericArityChecker::check($tphp, 'src/LspOnly.tphp');
 
         expect($warnings)->toHaveCount(5)

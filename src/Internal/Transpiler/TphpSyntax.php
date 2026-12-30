@@ -168,6 +168,12 @@ final class TphpSyntax
             || (\defined('T_PRIVATE_SET') && $tok->id === \constant('T_PRIVATE_SET'));
     }
 
+    public static function isCastToken(int $tokenId): bool
+    {
+        return isset(self::CAST_TOKENS[$tokenId])
+            || (\defined('T_VOID_CAST') && $tokenId === \constant('T_VOID_CAST'));
+    }
+
     public static function isClassLikeDeclaration(TokenStream $stream, ?PhpToken $tok = null): bool
     {
         $tok ??= $stream->current();

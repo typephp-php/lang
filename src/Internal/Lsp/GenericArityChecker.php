@@ -761,7 +761,7 @@ final class GenericArityChecker extends TphpWalker
                 continue;
             }
 
-            if (TokenStream::isNameToken($tok) || $tok->id === \T_STATIC) {
+            if (TokenStream::isNameToken($tok) || TokenStream::isIdentifierLike($tok)) {
                 $name = $tok->text;
                 $sub->advance();
 

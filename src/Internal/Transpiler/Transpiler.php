@@ -3056,7 +3056,7 @@ final class Transpiler
 
             while (true) {
                 $curr = $stream->current();
-                if ($curr !== null && TphpSyntax::isModifierToken($curr)) {
+                if ($curr !== null && TphpSyntax::isModifierToken($curr) && ! TphpSyntax::startsHyphenatedType($stream)) {
                     if ($isPrimaryConstructor) {
                         if ($curr->id === \T_STATIC || $curr->id === \T_ABSTRACT || $curr->id === \T_VAR) {
                             throw new TranspileError(
@@ -3135,6 +3135,9 @@ final class Transpiler
             }
             if ($curr !== null && $curr->id !== \T_VARIABLE && $curr->text !== '&' && $curr->id !== \T_ELLIPSIS) {
                 $paramType = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes, isProperty: $isPromoted, isReturn: false);
+                if ($paramType !== null) {
+                    $this->assertNotReturnOnlyType($paramType, 'a parameter type');
+                }
                 $stream->skipTrivia();
             }
 
@@ -3560,6 +3563,7 @@ final class Transpiler
         if ($propType === null) {
             return false;
         }
+        $this->assertNotReturnOnlyType($propType, 'a property type');
 
         $this->recordUsedFileAliases($propType->phpDocType);
         $propertyRichDocType = $propType->isRich ? $propType->phpDocType : null;
@@ -4010,6 +4014,8 @@ final class Transpiler
                 );
             }
 
+            $this->assertNotReturnOnlyType($constType, 'a constant type');
+
             $resolvedConstDoc = $this->resolvePhpDocForCurrentScope($constType->phpDocType, $constType->startLine);
             $varTag = new DocblockTag('@var ' . $resolvedConstDoc, [[
                 'srcStart' => $constType->startOffset,
@@ -4192,7 +4198,7 @@ final class Transpiler
         }
 
         if (
-            isset(TphpSyntax::CAST_TOKENS[$firstTok->id])
+            TphpSyntax::isCastToken($firstTok->id)
             && $localType->endOffset === $firstTok->pos + \strlen($firstTok->text)
         ) {
             $stream->rollback($startCp);
@@ -4242,6 +4248,7 @@ final class Transpiler
             if ($unknownTypeError !== null) {
                 throw $unknownTypeError;
             }
+            $this->assertNotReturnOnlyType($localType, 'a local variable type');
 
             $existingDoc = $stream->findPrecedingDocblock($startIdx);
             $resolvedLocalDoc = $this->resolvePhpDocForCurrentScope($localType->phpDocType, $localType->startLine);
@@ -4272,6 +4279,7 @@ final class Transpiler
         if ($unknownTypeError !== null) {
             throw $unknownTypeError;
         }
+        $this->assertNotReturnOnlyType($localType, 'a local variable type');
         $this->typedVars[$varTok->text] = true;
 
         $stream->advance();
@@ -5209,7 +5217,7 @@ final class Transpiler
         $stream->advance();
         $stream->skipTrivia();
 
-        /** @var list<array{imported: string, importedStart: int, importedEnd: int, as: ?string, asStart: ?int, asEnd: ?int}> $entries */
+        /** @var list<array{imported: string, importedId: int, importedStart: int, importedEnd: int, as: ?string, asId: ?int, asStart: ?int, asEnd: ?int}> $entries */
         $entries = [];
 
         if ($stream->currentText() === '{') {
@@ -5228,6 +5236,7 @@ final class Transpiler
                     $stream->skipTrivia();
 
                     $asName = null;
+                    $asId = null;
                     $asStart = null;
                     $asEnd = null;
                     if ($stream->currentId() === \T_AS) {
@@ -5236,6 +5245,7 @@ final class Transpiler
                         $asTok = $stream->current();
                         if ($asTok !== null && TokenStream::isIdentifierLike($asTok)) {
                             $asName = $asTok->text;
+                            $asId = $asTok->id;
                             $asStart = $asTok->pos;
                             $asEnd = $asTok->pos + \strlen($asName);
                             $stream->advance();
@@ -5244,9 +5254,11 @@ final class Transpiler
 
                     $entries[] = [
                         'imported' => $imported,
+                        'importedId' => $t->id,
                         'importedStart' => $impStart,
                         'importedEnd' => $impEnd,
                         'as' => $asName,
+                        'asId' => $asId,
                         'asStart' => $asStart,
                         'asEnd' => $asEnd,
                     ];
@@ -5268,6 +5280,7 @@ final class Transpiler
                 $stream->skipTrivia();
 
                 $asName = null;
+                $asId = null;
                 $asStart = null;
                 $asEnd = null;
                 if ($stream->currentId() === \T_AS) {
@@ -5276,6 +5289,7 @@ final class Transpiler
                     $asTok = $stream->current();
                     if ($asTok !== null && TokenStream::isIdentifierLike($asTok)) {
                         $asName = $asTok->text;
+                        $asId = $asTok->id;
                         $asStart = $asTok->pos;
                         $asEnd = $asTok->pos + \strlen($asName);
                         $stream->advance();
@@ -5284,9 +5298,11 @@ final class Transpiler
 
                 $entries[] = [
                     'imported' => $imported,
+                    'importedId' => $t->id,
                     'importedStart' => $impStart,
                     'importedEnd' => $impEnd,
                     'as' => $asName,
+                    'asId' => $asId,
                     'asStart' => $asStart,
                     'asEnd' => $asEnd,
                 ];
@@ -5343,6 +5359,10 @@ final class Transpiler
 
         foreach ($entries as $entry) {
             $localName = $entry['as'] ?? $entry['imported'];
+            $localId = $entry['asId'] ?? $entry['importedId'];
+            if ($localId !== \T_STRING || isset(self::RESERVED_TYPE_NAMES[strtolower($localName)])) {
+                continue;
+            }
             $this->aliasNativeTypes[$localName] = 'mixed';
 
             $prefix = '@phpstan-import-type ';
@@ -5886,11 +5906,12 @@ final class Transpiler
         $stream->advance();
         $stream->skipTrivia();
 
-        /** @var list<array{imported: string, importedStart: int, importedEnd: int, importedLine: int, as: ?string, asStart: ?int, asEnd: ?int, asLine: ?int}> $entries */
+        /** @var list<array{imported: string, importedId: int, importedStart: int, importedEnd: int, importedLine: int, as: ?string, asId: ?int, asStart: ?int, asEnd: ?int, asLine: ?int}> $entries */
         $entries = [];
 
         if ($stream->currentText() === '{') {
-            $stream->advance();
+            /** @var PhpToken $openBraceTok */
+            $openBraceTok = $stream->advance();
             while (! $stream->eof()) {
                 $stream->skipTrivia();
                 if ($stream->currentText() === '}') {
@@ -5926,10 +5947,12 @@ final class Transpiler
 
                 $entries[] = [
                     'imported' => $importedName,
+                    'importedId' => $aTok->id,
                     'importedStart' => $importedStart,
                     'importedEnd' => $importedEnd,
                     'importedLine' => $aTok->line,
                     'as' => $asName,
+                    'asId' => $asTok?->id,
                     'asStart' => $asStart,
                     'asEnd' => $asEnd,
                     'asLine' => $asTok?->line,
@@ -5944,10 +5967,22 @@ final class Transpiler
                 break;
             }
 
-            if ($stream->currentText() !== '}') {
+            $closeBraceTok = $stream->current();
+            if ($closeBraceTok === null || $closeBraceTok->text !== '}') {
                 throw new TranspileError('Unclosed `{` in `import type`', $stream->sourceFile(), $startLine);
             }
             $stream->advance();
+
+            if ($entries === []) {
+                throw new TranspileError(
+                    'Empty `import type {}` declaration must list at least one type alias',
+                    $stream->sourceFile(),
+                    $openBraceTok->line,
+                    'empty_import_type',
+                    $openBraceTok->pos,
+                    $closeBraceTok->pos + 1,
+                );
+            }
         } else {
             $aTok = $stream->current();
             if ($aTok === null || ! TokenStream::isIdentifierLike($aTok)) {
@@ -5978,10 +6013,12 @@ final class Transpiler
 
             $entries[] = [
                 'imported' => $importedName,
+                'importedId' => $aTok->id,
                 'importedStart' => $importedStart,
                 'importedEnd' => $importedEnd,
                 'importedLine' => $aTok->line,
                 'as' => $asName,
+                'asId' => $asTok?->id,
                 'asStart' => $asStart,
                 'asEnd' => $asEnd,
                 'asLine' => $asTok?->line,
@@ -6047,6 +6084,20 @@ final class Transpiler
             $localStart = $entry['asStart'] ?? $entry['importedStart'];
             $localEnd = $entry['asEnd'] ?? $entry['importedEnd'];
             $localLine = $entry['asLine'] ?? $entry['importedLine'];
+
+            $localId = $entry['asId'] ?? $entry['importedId'];
+            if ($localId !== \T_STRING || isset(self::RESERVED_TYPE_NAMES[strtolower($localName)])) {
+                $this->reportOrThrow(new TranspileError(
+                    "Invalid type alias name '{$localName}': cannot shadow a PHP keyword or built-in type",
+                    $stream->sourceFile(),
+                    $localLine,
+                    'invalid_type_alias_name',
+                    $localStart,
+                    $localEnd,
+                ));
+
+                continue;
+            }
 
             if (isset($this->declaredScopeAliases[$localName])) {
                 $this->reportOrThrow(new TranspileError(
@@ -6772,6 +6823,7 @@ final class Transpiler
                             $t = $stream->current();
                             if ($t !== null && TokenStream::isIdentifierLike($t)) {
                                 $name = $t->text;
+                                $effectiveTok = $t;
                                 $stream->advance();
                                 $stream->skipTrivia();
                                 if ($stream->currentId() === \T_AS) {
@@ -6780,11 +6832,14 @@ final class Transpiler
                                     $as = $stream->current();
                                     if ($as !== null && TokenStream::isIdentifierLike($as)) {
                                         $name = $as->text;
+                                        $effectiveTok = $as;
                                         $stream->advance();
                                     }
                                 }
-                                $aliases[$name] = 'mixed';
-                                $declaredNames[$name] = true;
+                                if ($effectiveTok->id === \T_STRING && ! isset(self::RESERVED_TYPE_NAMES[strtolower($name)])) {
+                                    $aliases[$name] = 'mixed';
+                                    $declaredNames[$name] = true;
+                                }
 
                                 continue;
                             }
@@ -6794,6 +6849,7 @@ final class Transpiler
                         $t = $stream->current();
                         if ($t !== null && TokenStream::isIdentifierLike($t)) {
                             $name = $t->text;
+                            $effectiveTok = $t;
                             $stream->advance();
                             $stream->skipTrivia();
                             if ($stream->currentId() === \T_AS) {
@@ -6802,11 +6858,14 @@ final class Transpiler
                                 $as = $stream->current();
                                 if ($as !== null && TokenStream::isIdentifierLike($as)) {
                                     $name = $as->text;
+                                    $effectiveTok = $as;
                                     $stream->advance();
                                 }
                             }
-                            $aliases[$name] = 'mixed';
-                            $declaredNames[$name] = true;
+                            if ($effectiveTok->id === \T_STRING && ! isset(self::RESERVED_TYPE_NAMES[strtolower($name)])) {
+                                $aliases[$name] = 'mixed';
+                                $declaredNames[$name] = true;
+                            }
                         }
                     }
 
@@ -6997,6 +7056,27 @@ final class Transpiler
      *
      * @throws TranspileError
      */
+    /**
+     * @throws TranspileError
+     */
+    private function assertNotReturnOnlyType(TypeExpression $type, string $slotLabel): void
+    {
+        if (! TypeParser::isReturnOnlyType($type->phpDocType, $this->templates, $this->aliasNativeTypes)) {
+            return;
+        }
+
+        $name = TphpSyntax::unwrapOuterParens(trim($type->phpDocType));
+
+        throw new TranspileError(
+            "Type '{$name}' can only be used as a return type and cannot be used as {$slotLabel}",
+            $this->stream->sourceFile(),
+            $type->startLine,
+            'invalid_return_only_type',
+            $type->startOffset,
+            $type->endOffset,
+        );
+    }
+
     private function throwForbiddenGenericSpan(string $errorCode, string $message): never
     {
         $stream = $this->stream;

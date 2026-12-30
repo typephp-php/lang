@@ -88,6 +88,34 @@ final class TypeParser
         \T_STATIC => true,
     ];
 
+    private const RETURN_ONLY_TYPES = [
+        'void' => true,
+        'never' => true,
+        'never-return' => true,
+        'never-returns' => true,
+        'no-return' => true,
+    ];
+
+    /**
+     * Returns true when `$type` (ignoring outer parentheses) is a standalone return-only
+     * type (`void`, `never`, `never-return`, `never-returns`, or `no-return`).
+     *
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     */
+    public static function isReturnOnlyType(
+        string $type,
+        array $templates = [],
+        array $aliasNativeTypes = [],
+    ): bool {
+        $unwrapped = TphpSyntax::unwrapOuterParens(trim($type));
+        if ($unwrapped === '' || isset($templates[$unwrapped]) || isset($aliasNativeTypes[$unwrapped])) {
+            return false;
+        }
+
+        return isset(self::RETURN_ONLY_TYPES[strtolower($unwrapped)]);
+    }
+
     /**
      * Parses a complete .tphp type expression starting at the current stream position.
      *
@@ -324,6 +352,8 @@ final class TypeParser
         ?TranspileError &$deferredError = null,
         bool $isBareReturn = false,
     ): ?array {
+        $firstStart = $stream->currentOffset();
+        $firstLine = $stream->currentLine();
         $first = self::parseIntersection($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn);
         if ($first === null) {
             return null;
@@ -331,6 +361,7 @@ final class TypeParser
 
         $phpDocs = [$first['phpDoc']];
         $natives = [$first['native']];
+        $memberSpans = [['phpDoc' => $first['phpDoc'], 'start' => $firstStart, 'end' => $first['endOffset'], 'line' => $firstLine]];
         $isRich = $first['isRich'];
         $endOffset = $first['endOffset'];
         $endLine = $first['endLine'];
@@ -346,6 +377,8 @@ final class TypeParser
 
             $stream->advance();
             $stream->skipTrivia();
+            $nextStart = $stream->currentOffset();
+            $nextLine = $stream->currentLine();
             $next = self::parseIntersection($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn);
             if ($next === null) {
                 throw new TranspileError('Expected type after `|`', $stream->sourceFile(), $stream->currentLine());
@@ -353,6 +386,7 @@ final class TypeParser
 
             $phpDocs[] = $next['phpDoc'];
             $natives[] = $next['native'];
+            $memberSpans[] = ['phpDoc' => $next['phpDoc'], 'start' => $nextStart, 'end' => $next['endOffset'], 'line' => $nextLine];
             $isRich = $isRich || $next['isRich'];
             $endOffset = $next['endOffset'];
             $endLine = $next['endLine'];
@@ -360,6 +394,26 @@ final class TypeParser
 
         if (\count($phpDocs) === 1) {
             return $first;
+        }
+
+        foreach ($memberSpans as $span) {
+            if (self::isReturnOnlyType($span['phpDoc'], $templates, $aliasNativeTypes)) {
+                $name = TphpSyntax::unwrapOuterParens(trim($span['phpDoc']));
+                $err = new TranspileError(
+                    "Type '{$name}' can only be used as a standalone return type and cannot appear in a union",
+                    $stream->sourceFile(),
+                    $span['line'],
+                    'invalid_return_only_type',
+                    $span['start'],
+                    $span['end'],
+                );
+                if (! $deferUnknownError) {
+                    throw $err;
+                }
+                $deferredError ??= $err;
+
+                break;
+            }
         }
 
         $loweredUnion = NativeTypeLowerer::lowerUnion($natives, preferQuestionMark: false);
@@ -389,6 +443,8 @@ final class TypeParser
         ?TranspileError &$deferredError = null,
         bool $isBareReturn = false,
     ): ?array {
+        $firstStart = $stream->currentOffset();
+        $firstLine = $stream->currentLine();
         $first = self::parsePrimary($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn);
         if ($first === null) {
             return null;
@@ -396,6 +452,7 @@ final class TypeParser
 
         $phpDocs = [$first['phpDoc']];
         $natives = [$first['native']];
+        $memberSpans = [['phpDoc' => $first['phpDoc'], 'start' => $firstStart, 'end' => $first['endOffset'], 'line' => $firstLine]];
         $isRich = $first['isRich'];
         $endOffset = $first['endOffset'];
         $endLine = $first['endLine'];
@@ -418,6 +475,8 @@ final class TypeParser
 
             $stream->advance();
             $stream->skipTrivia();
+            $nextStart = $stream->currentOffset();
+            $nextLine = $stream->currentLine();
             $next = self::parsePrimary($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn);
             if ($next === null) {
                 throw new TranspileError('Expected type after `&`', $stream->sourceFile(), $stream->currentLine());
@@ -425,6 +484,7 @@ final class TypeParser
 
             $phpDocs[] = $next['phpDoc'];
             $natives[] = $next['native'];
+            $memberSpans[] = ['phpDoc' => $next['phpDoc'], 'start' => $nextStart, 'end' => $next['endOffset'], 'line' => $nextLine];
             $isRich = $isRich || $next['isRich'];
             $endOffset = $next['endOffset'];
             $endLine = $next['endLine'];
@@ -432,6 +492,26 @@ final class TypeParser
 
         if (\count($phpDocs) === 1) {
             return $first;
+        }
+
+        foreach ($memberSpans as $span) {
+            if (self::isReturnOnlyType($span['phpDoc'], $templates, $aliasNativeTypes)) {
+                $name = TphpSyntax::unwrapOuterParens(trim($span['phpDoc']));
+                $err = new TranspileError(
+                    "Type '{$name}' can only be used as a standalone return type and cannot appear in an intersection",
+                    $stream->sourceFile(),
+                    $span['line'],
+                    'invalid_return_only_type',
+                    $span['start'],
+                    $span['end'],
+                );
+                if (! $deferUnknownError) {
+                    throw $err;
+                }
+                $deferredError ??= $err;
+
+                break;
+            }
         }
 
         $lowered = NativeTypeLowerer::lowerIntersection($natives);
@@ -474,6 +554,22 @@ final class TypeParser
                 throw new TranspileError('Expected type after `?`', $stream->sourceFile(), $tok->line);
             }
 
+            if (self::isReturnOnlyType($inner['phpDoc'], $templates, $aliasNativeTypes)) {
+                $name = TphpSyntax::unwrapOuterParens(trim($inner['phpDoc']));
+                $err = new TranspileError(
+                    "Type '{$name}' cannot be nullable (`?{$name}` is invalid)",
+                    $stream->sourceFile(),
+                    $tok->line,
+                    'invalid_return_only_type',
+                    $tok->pos,
+                    $inner['endOffset'],
+                );
+                if (! $deferUnknownError) {
+                    throw $err;
+                }
+                $deferredError ??= $err;
+            }
+
             $lowered = NativeTypeLowerer::lowerUnion([$inner['native'], 'null'], preferQuestionMark: true);
 
             return [
@@ -491,7 +587,7 @@ final class TypeParser
             return self::parsePostfixSuffixes($stream, $base, $templates, $aliasNativeTypes, $deferUnknownError, $deferredError);
         }
 
-        if (isset(TphpSyntax::CAST_TOKENS[$tok->id])) {
+        if (TphpSyntax::isCastToken($tok->id)) {
             $base = self::parseCastTokenType($stream, $tok, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn);
 
             return self::parsePostfixSuffixes($stream, $base, $templates, $aliasNativeTypes, $deferUnknownError, $deferredError);
@@ -601,6 +697,21 @@ final class TypeParser
         if ($stream->currentId() === \T_DOUBLE_ARROW) {
             $stream->advance();
             $stream->skipTrivia();
+
+            if (self::isReturnOnlyType($innerName, $templates, $aliasNativeTypes)) {
+                $err = new TranspileError(
+                    "Type '{$innerName}' can only be used as a return type and cannot be used as a callable parameter type",
+                    $stream->sourceFile(),
+                    $castTok->line,
+                    'invalid_return_only_type',
+                    $castTok->pos,
+                    $castTok->pos + \strlen($castTok->text),
+                );
+                if (! $deferUnknownError) {
+                    throw $err;
+                }
+                $deferredError ??= $err;
+            }
 
             $returnType = self::parseUnion($stream, $templates, $aliasNativeTypes, false, true, $deferUnknownError, $deferredError, $isBareReturn);
             if ($returnType === null) {
@@ -745,7 +856,7 @@ final class TypeParser
             && $rawNext !== null
             && (
                 $rawNext->text === '('
-                || isset(TphpSyntax::CAST_TOKENS[$rawNext->id])
+                || TphpSyntax::isCastToken($rawNext->id)
                 || $rawNext->text === '<'
                 || ($rawNext->id === \T_IS_NOT_EQUAL && $rawNext->text === '<>')
             )
@@ -843,6 +954,10 @@ final class TypeParser
 
         $stream->rollback($openCp);
 
+        if ($isArrowCallable && self::looksLikeConditionalTypeInParens($stream)) {
+            $isArrowCallable = false;
+        }
+
         if ($isArrowCallable) {
             return self::parseArrowCallableType($stream, $templates, $aliasNativeTypes, $deferUnknownError, $deferredError, $isBareReturn);
         }
@@ -885,6 +1000,68 @@ final class TypeParser
             'endOffset' => $closeTok->pos + 1,
             'endLine' => $closeTok->line,
         ];
+    }
+
+    private static function looksLikeConditionalTypeInParens(TokenStream $stream): bool
+    {
+        $cp = $stream->checkpoint();
+
+        try {
+            $stream->advance();
+            $paren = 0;
+            $bracket = 0;
+            $brace = 0;
+            $angle = 0;
+            $sawSubject = false;
+
+            while (! $stream->eof()) {
+                $stream->skipTrivia();
+                $tok = $stream->current();
+                if ($tok === null) {
+                    return false;
+                }
+
+                if ($paren === 0 && $bracket === 0 && $brace === 0 && $angle === 0) {
+                    if ($tok->text === ')' || $tok->text === ',') {
+                        return false;
+                    }
+                    if ($sawSubject && $tok->id === \T_STRING && strtolower($tok->text) === 'is') {
+                        $next = $stream->peekSignificant(1);
+                        if ($next !== null && $next->text !== ')' && $next->text !== ',') {
+                            return true;
+                        }
+                    }
+                    $sawSubject = true;
+                }
+
+                if ($tok->text === '(') {
+                    $paren++;
+                } elseif ($tok->text === ')' && $paren > 0) {
+                    $paren--;
+                } elseif ($tok->text === '[') {
+                    $bracket++;
+                } elseif ($tok->text === ']' && $bracket > 0) {
+                    $bracket--;
+                } elseif (TokenStream::isOpenBrace($tok)) {
+                    $brace++;
+                } elseif (TokenStream::isCloseBrace($tok) && $brace > 0) {
+                    $brace--;
+                } elseif ($tok->text === '<') {
+                    $angle++;
+                } elseif ($stream->isClosingAngle() && $angle > 0) {
+                    $stream->consumeClosingAngle();
+                    $angle--;
+
+                    continue;
+                }
+
+                $stream->advance();
+            }
+
+            return false;
+        } finally {
+            $stream->rollback($cp);
+        }
     }
 
     /**
@@ -1086,7 +1263,7 @@ final class TypeParser
             $stream->advance();
             $stream->skipTrivia();
             $next = $stream->current();
-            if ($next === null || ($next->text !== '(' && ! isset(TphpSyntax::CAST_TOKENS[$next->id]))) {
+            if ($next === null || ($next->text !== '(' && ! TphpSyntax::isCastToken($next->id))) {
                 $stream->rollback($cp);
 
                 return null;
@@ -1119,7 +1296,7 @@ final class TypeParser
             $stream->consumeClosingAngle();
             $stream->skipTrivia();
             $next = $stream->current();
-            if ($next === null || ($next->text !== '(' && ! isset(TphpSyntax::CAST_TOKENS[$next->id]))) {
+            if ($next === null || ($next->text !== '(' && ! TphpSyntax::isCastToken($next->id))) {
                 $stream->rollback($cp);
 
                 return null;
@@ -1212,7 +1389,7 @@ final class TypeParser
 
         $stream->skipTrivia();
         $next = $stream->current();
-        if ($next === null || ($next->text !== '(' && ! isset(TphpSyntax::CAST_TOKENS[$next->id]))) {
+        if ($next === null || ($next->text !== '(' && ! TphpSyntax::isCastToken($next->id))) {
             $stream->rollback($cp);
 
             return null;
@@ -1246,10 +1423,25 @@ final class TypeParser
         ?TranspileError &$deferredError = null,
     ): array {
         $openId = $stream->currentId();
-        if ($openId !== null && isset(TphpSyntax::CAST_TOKENS[$openId])) {
+        if ($openId !== null && TphpSyntax::isCastToken($openId)) {
             /** @var PhpToken $castTok */
             $castTok = $stream->advance();
             $innerParam = trim(substr($castTok->text, 1, -1));
+
+            if (self::isReturnOnlyType($innerParam, $templates, $aliasNativeTypes)) {
+                $err = new TranspileError(
+                    "Type '{$innerParam}' can only be used as a return type and cannot be used as a callable parameter type",
+                    $stream->sourceFile(),
+                    $castTok->line,
+                    'invalid_return_only_type',
+                    $castTok->pos,
+                    $castTok->pos + \strlen($castTok->text),
+                );
+                if (! $deferUnknownError) {
+                    throw $err;
+                }
+                $deferredError ??= $err;
+            }
 
             return [
                 'params' => [$innerParam],
@@ -1272,9 +1464,27 @@ final class TypeParser
                     throw new TranspileError('Unclosed `(` in callable type', $stream->sourceFile(), $openLine);
                 }
 
+                $pStart = $stream->currentOffset();
+                $pLine = $stream->currentLine();
                 $pType = self::parseUnion($stream, $templates, $aliasNativeTypes, false, false, $deferUnknownError, $deferredError);
                 if ($pType === null) {
                     throw new TranspileError('Expected parameter type in callable signature', $stream->sourceFile(), $stream->currentLine());
+                }
+
+                if (self::isReturnOnlyType($pType['phpDoc'], $templates, $aliasNativeTypes)) {
+                    $name = TphpSyntax::unwrapOuterParens(trim($pType['phpDoc']));
+                    $err = new TranspileError(
+                        "Type '{$name}' can only be used as a return type and cannot be used as a callable parameter type",
+                        $stream->sourceFile(),
+                        $pLine,
+                        'invalid_return_only_type',
+                        $pStart,
+                        $pType['endOffset'],
+                    );
+                    if (! $deferUnknownError) {
+                        throw $err;
+                    }
+                    $deferredError ??= $err;
                 }
 
                 $paramDoc = $pType['phpDoc'];

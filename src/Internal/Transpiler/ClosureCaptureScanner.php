@@ -1071,7 +1071,7 @@ final class ClosureCaptureScanner
         }
 
         if (
-            isset(TphpSyntax::CAST_TOKENS[$firstTok->id])
+            TphpSyntax::isCastToken($firstTok->id)
             && $localType->endOffset === $firstTok->pos + \strlen($firstTok->text)
         ) {
             $stream->rollback($startCp);

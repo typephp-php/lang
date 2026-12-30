@@ -1657,7 +1657,7 @@ abstract class TphpWalker
             $isPromoted = false;
             while (true) {
                 $curr = $stream->current();
-                if ($curr !== null && TphpSyntax::isModifierToken($curr)) {
+                if ($curr !== null && TphpSyntax::isModifierToken($curr) && ! TphpSyntax::startsHyphenatedType($stream)) {
                     $isPromoted = true;
                     $stream->advance();
                     $stream->skipTrivia();
@@ -2058,7 +2058,7 @@ abstract class TphpWalker
         }
 
         if (
-            isset(TphpSyntax::CAST_TOKENS[$firstTok->id])
+            TphpSyntax::isCastToken($firstTok->id)
             && $localType->endOffset === $firstTok->pos + \strlen($firstTok->text)
         ) {
             $stream->rollback($startCp);
