@@ -19,6 +19,7 @@ use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
  *     closePos: int,
  *     spanLen: int,
  *     isParamList: bool,
+ *     isPrimaryCtor: bool,
  *     closeTokenIdx: int
  * }
  *
@@ -63,8 +64,12 @@ final class LineWrapper
         \T_CLASS => true,
     ];
 
-    public static function wrap(string $source, int $maxLineLength, string $indentUnit): string
-    {
+    public static function wrap(
+        string $source,
+        int $maxLineLength,
+        string $indentUnit,
+        string $primaryConstructorBrace = 'auto',
+    ): string {
         if ($source === '' || $maxLineLength < 1 || ! str_contains($source, '(')) {
             return $source;
         }
@@ -72,7 +77,7 @@ final class LineWrapper
         $current = $source;
 
         for ($pass = 0; $pass < self::MAX_PASSES; $pass++) {
-            $next = self::wrapSinglePass($current, $maxLineLength, $indentUnit);
+            $next = self::wrapSinglePass($current, $maxLineLength, $indentUnit, $primaryConstructorBrace);
             if ($next === $current) {
                 break;
             }
@@ -82,8 +87,12 @@ final class LineWrapper
         return $current;
     }
 
-    private static function wrapSinglePass(string $source, int $maxLineLength, string $indentUnit): string
-    {
+    private static function wrapSinglePass(
+        string $source,
+        int $maxLineLength,
+        string $indentUnit,
+        string $primaryConstructorBrace = 'auto',
+    ): string {
         $lines = explode("\n", $source);
         /** @var array<int, true> $longLines 1-based line numbers exceeding $maxLineLength */
         $longLines = [];
@@ -149,8 +158,9 @@ final class LineWrapper
             $replacement = "\n" . $itemIndent . implode(",\n" . $itemIndent, $items) . ",\n" . $baseIndent;
             $patches->add($list['openPos'] + 1, $list['closePos'], $replacement);
 
-            if ($list['isParamList']) {
-                $bodyBracePull = self::findMethodHeaderNewlineBeforeBrace($stream, $list['closeTokenIdx']);
+            if ($list['isParamList'] && ! ($list['isPrimaryCtor'] && $primaryConstructorBrace === 'new_line')) {
+                $stopAtInheritance = $list['isPrimaryCtor'] && $primaryConstructorBrace === 'auto';
+                $bodyBracePull = self::findMethodHeaderNewlineBeforeBrace($stream, $list['closeTokenIdx'], $stopAtInheritance);
                 if ($bodyBracePull !== null) {
                     $patches->add($bodyBracePull['start'], $bodyBracePull['end'], ' ');
                 }
@@ -251,15 +261,16 @@ final class LineWrapper
             'openPos' => $openTok->pos,
             'closePos' => $closeTok->pos,
             'spanLen' => $closeTok->pos - $openTok->pos,
-            'isParamList' => $classification === 'param',
+            'isParamList' => $classification === 'param' || $classification === 'primary_param',
+            'isPrimaryCtor' => $classification === 'primary_param',
             'closeTokenIdx' => $closeIdx,
         ];
     }
 
     /**
-     * Returns `'param'`, `'arg'`, or `null` for non-splittable `(` expressions.
+     * Returns `'param'`, `'primary_param'`, `'arg'`, or `null` for non-splittable `(` expressions.
      *
-     * @return 'param'|'arg'|null
+     * @return 'param'|'primary_param'|'arg'|null
      */
     private static function classifyParen(TokenStream $stream, int $openIdx): ?string
     {
@@ -292,9 +303,12 @@ final class LineWrapper
             $beforeTargetIdx = $beforeAngleIdx !== null ? TphpSyntax::previousSignificantIndex($stream, $beforeAngleIdx) : null;
             $beforeTarget = $beforeTargetIdx !== null ? $stream->tokenAt($beforeTargetIdx) : null;
 
+            if ($beforeTarget?->id === \T_CLASS) {
+                return 'primary_param';
+            }
+
             if (
                 $beforeTarget?->id === \T_FUNCTION
-                || $beforeTarget?->id === \T_CLASS
                 || ($beforeTarget?->text === '&' && $beforeTargetIdx !== null && TphpSyntax::previousSignificantToken($stream, $beforeTargetIdx)?->id === \T_FUNCTION)
             ) {
                 return 'param';
@@ -340,7 +354,11 @@ final class LineWrapper
         $prev2Idx = TphpSyntax::previousSignificantIndex($stream, $prevIdx);
         $prev2 = $prev2Idx !== null ? $stream->tokenAt($prev2Idx) : null;
 
-        if ($prev2?->id === \T_FUNCTION || $prev2?->id === \T_CLASS) {
+        if ($prev2?->id === \T_CLASS) {
+            return 'primary_param';
+        }
+
+        if ($prev2?->id === \T_FUNCTION) {
             return 'param';
         }
 
@@ -570,8 +588,11 @@ final class LineWrapper
      *
      * @return array{start: int, end: int}|null
      */
-    private static function findMethodHeaderNewlineBeforeBrace(TokenStream $stream, int $closeParenIdx): ?array
-    {
+    private static function findMethodHeaderNewlineBeforeBrace(
+        TokenStream $stream,
+        int $closeParenIdx,
+        bool $stopAtInheritance = false,
+    ): ?array {
         $count = $stream->count();
         $paren = 0;
         $brace = 0;
@@ -589,7 +610,11 @@ final class LineWrapper
             }
 
             if ($paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
-                if ($tok->text === ';' || $tok->id === \T_DOUBLE_ARROW) {
+                if (
+                    $tok->text === ';'
+                    || $tok->id === \T_DOUBLE_ARROW
+                    || ($stopAtInheritance && ($tok->id === \T_EXTENDS || $tok->id === \T_IMPLEMENTS))
+                ) {
                     return null;
                 }
 

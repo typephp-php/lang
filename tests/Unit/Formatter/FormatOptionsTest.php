@@ -78,6 +78,7 @@ PHP);
                 'sort_methods' => false,
                 'sort_properties' => false,
                 'exclude' => [],
+                'primary_constructor_brace' => 'auto',
             ]);
 
             $opts1 = Config::getFormatOptions();

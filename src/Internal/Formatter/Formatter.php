@@ -199,7 +199,12 @@ final class Formatter
 
         $formatted = $formatter->emit($items);
         if ($opts->maxLineLength !== false) {
-            $formatted = LineWrapper::wrap($formatted, $opts->maxLineLength, $opts->indentUnit());
+            $formatted = LineWrapper::wrap(
+                $formatted,
+                $opts->maxLineLength,
+                $opts->indentUnit(),
+                $opts->primaryConstructorBrace,
+            );
         }
 
         $transpiled = Lang::transpileWithMap($formatted, $filePath, tolerant: true);
@@ -1147,12 +1152,16 @@ final class Formatter
                             $justClosedCallableOnly = $popped['kind'] === 'callable_paren' || $popped['kind'] === 'use_paren';
                         }
                         if (($popped['kind'] === 'callable_paren' || $popped['kind'] === 'use_paren') && $popped['multiline'] && $inHeaderBeforeBrace) {
+                            if (! ($pendingClassLike && $this->options->primaryConstructorBrace === 'new_line')) {
+                                $inHeaderBeforeBrace = false;
+                                $forceSameLineBrace = true;
+                            }
+                        }
+                    } elseif ($popped['kind'] === 'paren' && $popped['multiline'] && $pendingClassLike && $inExtendsOrImplements && $inHeaderBeforeBrace) {
+                        if ($this->options->primaryConstructorBrace !== 'new_line') {
                             $inHeaderBeforeBrace = false;
                             $forceSameLineBrace = true;
                         }
-                    } elseif ($popped['kind'] === 'paren' && $popped['multiline'] && $pendingClassLike && $inExtendsOrImplements && $inHeaderBeforeBrace) {
-                        $inHeaderBeforeBrace = false;
-                        $forceSameLineBrace = true;
                     }
                 }
                 $atStatementStart = false;
@@ -1307,6 +1316,10 @@ final class Formatter
                 $atStatementStart = false;
             } elseif (! $isIdentName && ! $inTypeSlot && ($tok->id === \T_EXTENDS || $tok->id === \T_IMPLEMENTS)) {
                 $inExtendsOrImplements = true;
+                if ($pendingClassLike && $pendingDeclBlock && $this->options->primaryConstructorBrace !== 'same_line') {
+                    $inHeaderBeforeBrace = true;
+                    $forceSameLineBrace = false;
+                }
                 $justClosedCallableParen = false;
                 $justClosedCallableOnly = false;
                 $atStatementStart = false;

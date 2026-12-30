@@ -27,14 +27,15 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  *     new_without_parentheses: bool|'auto',
  *     sort_methods: false|list<MethodSortBucket>,
  *     sort_properties: false|list<PropertySortBucket>,
- *     exclude: list<string>
+ *     exclude: list<string>,
+ *     primary_constructor_brace: 'auto'|'new_line'|'same_line'
  * }
  *
  * @internal
  */
 final class FormatOptions
 {
-    public const FORMATTER_VERSION = '3';
+    public const FORMATTER_VERSION = '4';
 
     private const VALID_METHOD_SORT_BUCKETS = [
         'construct' => true,
@@ -97,6 +98,7 @@ final class FormatOptions
      * @param list<string> $exclude
      * @param array<string, true> $explicitKeys
      * @param 'same_line'|'new_line'|'preserve' $multilineSemicolon
+     * @param 'auto'|'new_line'|'same_line' $primaryConstructorBrace
      */
     public function __construct(
         public readonly int $tabSize = 4,
@@ -115,6 +117,7 @@ final class FormatOptions
         public readonly int|false $maxLineLength = 120,
         private readonly array $explicitKeys = [],
         public readonly string $multilineSemicolon = 'same_line',
+        public readonly string $primaryConstructorBrace = 'auto',
     ) {
     }
 
@@ -145,6 +148,7 @@ final class FormatOptions
             'sort_methods' => false,
             'sort_properties' => false,
             'exclude' => [],
+            'primary_constructor_brace' => 'auto',
         ];
     }
 
@@ -183,6 +187,14 @@ final class FormatOptions
             $lowerSemi = strtolower(trim($overrides['multiline_semicolon']));
             if ($lowerSemi === 'same_line' || $lowerSemi === 'new_line' || $lowerSemi === 'preserve') {
                 $multilineSemicolon = $lowerSemi;
+            }
+        }
+
+        $primaryConstructorBrace = $base['primary_constructor_brace'];
+        if (\array_key_exists('primary_constructor_brace', $overrides) && \is_string($overrides['primary_constructor_brace'])) {
+            $lowerBrace = strtolower(trim($overrides['primary_constructor_brace']));
+            if ($lowerBrace === 'auto' || $lowerBrace === 'new_line' || $lowerBrace === 'same_line') {
+                $primaryConstructorBrace = $lowerBrace;
             }
         }
 
@@ -319,6 +331,7 @@ final class FormatOptions
             'sort_methods' => $sortMethods,
             'sort_properties' => $sortProperties,
             'exclude' => $exclude,
+            'primary_constructor_brace' => $primaryConstructorBrace,
         ];
     }
 
@@ -345,6 +358,7 @@ final class FormatOptions
             maxLineLength: $config['max_line_length'],
             explicitKeys: $explicitKeys,
             multilineSemicolon: $config['multiline_semicolon'],
+            primaryConstructorBrace: $config['primary_constructor_brace'],
         );
     }
 
@@ -450,6 +464,7 @@ final class FormatOptions
             maxLineLength: $this->maxLineLength,
             explicitKeys: $explicit,
             multilineSemicolon: $this->multilineSemicolon,
+            primaryConstructorBrace: $this->primaryConstructorBrace,
         );
     }
 
@@ -499,6 +514,7 @@ final class FormatOptions
             maxLineLength: $nextMaxLineLength,
             explicitKeys: $this->explicitKeys,
             multilineSemicolon: $this->multilineSemicolon,
+            primaryConstructorBrace: $this->primaryConstructorBrace,
         );
     }
 
@@ -525,6 +541,7 @@ final class FormatOptions
             maxLineLength: $this->maxLineLength,
             explicitKeys: $this->explicitKeys,
             multilineSemicolon: $this->multilineSemicolon,
+            primaryConstructorBrace: $this->primaryConstructorBrace,
         );
     }
 
@@ -551,6 +568,7 @@ final class FormatOptions
             maxLineLength: $this->maxLineLength,
             explicitKeys: $this->explicitKeys,
             multilineSemicolon: $this->multilineSemicolon,
+            primaryConstructorBrace: $this->primaryConstructorBrace,
         );
     }
 
@@ -594,6 +612,7 @@ final class FormatOptions
             'insert_spaces' => $this->insertSpaces,
             'max_line_length' => $this->maxLineLength,
             'multiline_semicolon' => $this->multilineSemicolon,
+            'primary_constructor_brace' => $this->primaryConstructorBrace,
             'short_closure_space' => $this->shortClosureSpace,
             'not_operator_space' => $this->notOperatorSpace,
             'blank_line_between_enum_cases' => $this->blankLineBetweenEnumCases,

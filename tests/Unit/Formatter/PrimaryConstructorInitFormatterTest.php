@@ -106,7 +106,8 @@ final class EmptyInit(public positive-int $n)
 final class TightInit(
     positive-int $id,
     non-empty-string $rawName,
-) extends BaseUser {
+) extends BaseUser
+{
     public string $tag;
 
     init {
