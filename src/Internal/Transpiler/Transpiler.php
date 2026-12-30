@@ -8076,8 +8076,14 @@ final class Transpiler
 
         if ($this->lspMode) {
             $paramsCode = $pending['relocatedParams']['code'];
+            $ctorNameOffset = \strlen('public function ');
             /** @var list<array{srcStart: int, srcEnd: int, relGenStart: int, relGenEnd: int}> $paramRels */
-            $paramRels = [];
+            $paramRels = [[
+                'srcStart' => $initStart,
+                'srcEnd' => $initEnd,
+                'relGenStart' => $ctorNameOffset,
+                'relGenEnd' => $ctorNameOffset + \strlen('__construct'),
+            ]];
             $prefixLen = \strlen($ctorPrefix);
             foreach ($pending['relocatedParams']['relocations'] as $rel) {
                 $paramRels[] = [

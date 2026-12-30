@@ -5,9 +5,11 @@ declare(strict_types=1);
 use TypePHP\Lang\Internal\Lsp\CompletionEnricher;
 use TypePHP\Lang\Internal\Lsp\GenericArityChecker;
 use TypePHP\Lang\Internal\Lsp\HoverEnricher;
+use TypePHP\Lang\Internal\Lsp\ProxyServer;
 use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Lsp\TphpStructureChecker;
 use TypePHP\Lang\Internal\Lsp\UnusedTemplateChecker;
+use TypePHP\Lang\Internal\Lsp\UriMapper;
 use TypePHP\Lang\Lang;
 use TypePHP\Lang\Tests\Support\TempWorkspace;
 
@@ -328,5 +330,129 @@ TPHP;
             ->and($domainHover['value'])->not()->toContain('Normalizes whitespace')
             ->and($domainHover['value'])->not()->toContain('Unnormalized email input')
         ;
+    });
+
+    test('6. ProxyServer maps documentSymbol selectionRange inside fullRange for primary constructor init {} and relocated extends classes', function () {
+        $projectDir = TempWorkspace::create('tphp-doc-sym-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-doc-sym-shadow')->root;
+
+        try {
+            $file = $projectDir . '/index.tphp';
+            $src = <<<'TPHP'
+<?php
+
+final readonly class DateRange(
+    public DateTimeImmutable $start,
+    public DateTimeImmutable $end,
+) {
+    init {
+        if ($this->start > $this->end) {
+            throw new InvalidArgumentException('Start date must be before or equal to end date.');
+        }
+    }
+}
+TPHP;
+            file_put_contents($file, $src);
+
+            /** @var list<array<string, mixed>> $clientInbox */
+            $clientInbox = [];
+            $proxy = new ProxyServer(
+                sendToClient: static function (array $msg) use (&$clientInbox): void {
+                    $clientInbox[] = $msg;
+                },
+                sendToUpstream: static function (array $msg): void {
+                },
+                workspace: new ShadowWorkspace($projectDir, $shadowDir),
+            );
+
+            $uri = UriMapper::pathToUri($file);
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => ['rootUri' => UriMapper::pathToUri($projectDir)],
+            ]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['capabilities' => []]]);
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => ['textDocument' => ['uri' => $uri, 'languageId' => 'tphp', 'version' => 1, 'text' => $src]],
+            ]);
+
+            $genLines = explode("\n", (string) file_get_contents($shadowDir . '/index.php'));
+            $ctorLine = 0;
+            $ctorEndLine = 0;
+            foreach ($genLines as $idx => $lineText) {
+                if (str_contains($lineText, 'public function __construct(')) {
+                    $ctorLine = $idx;
+
+                    break;
+                }
+            }
+            $ctorNameStart = (int) strpos($genLines[$ctorLine], '__construct');
+            $ctorEndLine = \count($genLines) - 2;
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 10,
+                'method' => 'textDocument/documentSymbol',
+                'params' => ['textDocument' => ['uri' => $uri]],
+            ]);
+            $proxy->handleUpstreamMessage([
+                'jsonrpc' => '2.0',
+                'id' => 10,
+                'result' => [
+                    [
+                        'name' => 'DateRange',
+                        'kind' => 5,
+                        'range' => ['start' => ['line' => 2, 'character' => 0], 'end' => ['line' => \count($genLines) - 1, 'character' => 1]],
+                        'selectionRange' => ['start' => ['line' => 2, 'character' => 21], 'end' => ['line' => 2, 'character' => 30]],
+                        'children' => [
+                            [
+                                'name' => '__construct',
+                                'kind' => 9,
+                                'range' => ['start' => ['line' => $ctorLine, 'character' => 4], 'end' => ['line' => $ctorEndLine, 'character' => 5]],
+                                'selectionRange' => [
+                                    'start' => ['line' => $ctorLine, 'character' => $ctorNameStart],
+                                    'end' => ['line' => $ctorLine, 'character' => $ctorNameStart + \strlen('__construct')],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ]);
+
+            $ctorSym = end($clientInbox)['result'][0]['children'][0];
+            expect($ctorSym['range'])->toBe([
+                'start' => ['line' => 6, 'character' => 4],
+                'end' => ['line' => 10, 'character' => 5],
+            ])->and($ctorSym['selectionRange'])->toBe([
+                'start' => ['line' => 6, 'character' => 4],
+                'end' => ['line' => 6, 'character' => 8],
+            ]);
+
+            // Also verify Case B (extends Base(...) without init {}) stays contained
+            $caseB = "<?php\n\nclass Admin(int \$id) extends Base(\$id) {}\n";
+            $resB = Lang::transpileWithMap($caseB, 'src/Admin.tphp', tolerant: true, lspMode: true);
+            $genB = explode("\n", $resB->code);
+            $genBCtorLine = 0;
+            foreach ($genB as $idx => $lineText) {
+                if (str_contains($lineText, 'public function __construct(')) {
+                    $genBCtorLine = $idx;
+
+                    break;
+                }
+            }
+            $bStartCol = (int) strpos($genB[$genBCtorLine], '__construct');
+            $bMappedStart = $resB->sourceMap->toSourcePosition($genBCtorLine, $bStartCol, utf16: true);
+            $bMappedEnd = $resB->sourceMap->toSourcePosition($genBCtorLine, $bStartCol + \strlen('__construct'), utf16: true, isRangeEnd: true);
+
+            expect($bMappedEnd['line'])->toBe($bMappedStart['line'])
+                ->and($bMappedEnd['column'])->toBeGreaterThanOrEqual($bMappedStart['column'])
+            ;
+        } finally {
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
+        }
     });
 });
