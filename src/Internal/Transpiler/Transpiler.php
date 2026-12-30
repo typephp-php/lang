@@ -1053,6 +1053,54 @@ final class Transpiler
             return false;
         }
 
+        if ($hasModifiers && TphpSyntax::isGenericOpenToken($targetTok)) {
+            $span = $this->measureGenericAngleSpan($stream);
+            $afterTok = null;
+            if ($span !== null) {
+                $afterCp = $stream->checkpoint();
+                $stream->rollback($span['afterCheckpoint']);
+                $stream->skipTrivia();
+                $afterTok = $stream->current();
+                $stream->rollback($afterCp);
+            }
+
+            if ($afterTok !== null && $afterTok->id === \T_FUNCTION) {
+                $this->throwForbiddenGenericSpan(
+                    'invalid_template_placement',
+                    'Generic type parameters must be placed after the method name (e.g. `function name<T>(...)`)',
+                );
+            }
+
+            if ($afterTok !== null && isset(TphpSyntax::CLASSLIKE_TOKENS[$afterTok->id])) {
+                if ($afterTok->id === \T_ENUM) {
+                    $this->throwForbiddenGenericSpan(
+                        'invalid_template_placement',
+                        'Enums cannot declare generic type parameters',
+                    );
+                }
+
+                $kindWord = strtolower($afterTok->text);
+                $this->throwForbiddenGenericSpan(
+                    'invalid_template_placement',
+                    "Generic type parameters must be placed after the {$kindWord} name (e.g. `{$kindWord} Name<T>`)",
+                );
+            }
+
+            if ($this->scopeKind === 'classlike' && $afterTok !== null && $afterTok->id === \T_CONST) {
+                $this->throwForbiddenGenericSpan(
+                    'invalid_generic_constant',
+                    'Constants cannot declare generic type parameters',
+                );
+            }
+
+            if ($this->scopeKind === 'classlike') {
+                $this->throwForbiddenGenericSpan(
+                    'invalid_generic_property',
+                    'Properties cannot declare generic type parameters; declare `<T>` on the enclosing class instead (e.g. `class Box<T> { public T $value; }`)',
+                );
+            }
+        }
+
         $docSearchIdx = $pendingAttrStartIdx ?? $firstTokenIdx;
         $declStartOffset = $pendingAttrStartOffset ?? $firstTok->pos;
 
@@ -1602,8 +1650,22 @@ final class Transpiler
         $stream->advance();
         $stream->skipTrivia();
 
+        if (TphpSyntax::isGenericOpenToken($stream->current())) {
+            $this->throwForbiddenGenericSpan(
+                'invalid_generic_anonymous_class',
+                'Anonymous classes cannot declare generic type parameters; pass concrete types in `extends Base<int>` or `implements Contract<int>`',
+            );
+        }
+
         if ($stream->currentText() === '(') {
             $this->scanAnonymousClassCtorArgs();
+            $stream->skipTrivia();
+            if (TphpSyntax::isGenericOpenToken($stream->current())) {
+                $this->throwForbiddenGenericSpan(
+                    'invalid_generic_anonymous_class',
+                    'Anonymous classes cannot declare generic type parameters; pass concrete types in `extends Base<int>` or `implements Contract<int>`',
+                );
+            }
         }
 
         $prevScopeKind = $this->scopeKind;
@@ -3065,6 +3127,12 @@ final class Transpiler
 
             $paramType = null;
             $curr = $stream->current();
+            if ($isPromoted && TphpSyntax::isGenericOpenToken($curr)) {
+                $this->throwForbiddenGenericSpan(
+                    'invalid_generic_property',
+                    'Properties cannot declare generic type parameters; declare `<T>` on the enclosing class instead (e.g. `class Box<T> { public T $value; }`)',
+                );
+            }
             if ($curr !== null && $curr->id !== \T_VARIABLE && $curr->text !== '&' && $curr->id !== \T_ELLIPSIS) {
                 $paramType = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes, isProperty: $isPromoted, isReturn: false);
                 $stream->skipTrivia();
@@ -3097,6 +3165,14 @@ final class Transpiler
                 $varName = $varTok->text;
                 $paramNames[] = $varName;
                 $stream->advance();
+            }
+
+            if ($isPromoted && $varTok !== null && TphpSyntax::isGenericOpenToken($stream->peekSignificant(0))) {
+                $stream->skipTrivia();
+                $this->throwForbiddenGenericSpan(
+                    'invalid_generic_property',
+                    'Properties cannot declare generic type parameters; declare `<T>` on the enclosing class instead (e.g. `class Box<T> { public T $value; }`)',
+                );
             }
 
             if ($isPrimaryConstructor && $isVariadic && $isPromoted && $ellipsisTok !== null) {
@@ -3356,6 +3432,14 @@ final class Transpiler
         $this->classPropMap[ltrim($firstVar->text, '$')] = 'untyped';
         $stream->advance();
 
+        if (TphpSyntax::isGenericOpenToken($stream->peekSignificant(0))) {
+            $stream->skipTrivia();
+            $this->throwForbiddenGenericSpan(
+                'invalid_generic_property',
+                'Properties cannot declare generic type parameters; declare `<T>` on the enclosing class instead (e.g. `class Box<T> { public T $value; }`)',
+            );
+        }
+
         $seenEquals = false;
         $parenDepth = 0;
         $bracketDepth = 0;
@@ -3389,6 +3473,14 @@ final class Transpiler
                 if ($nextVar !== null && $nextVar->id === \T_VARIABLE) {
                     $this->classPropMap[ltrim($nextVar->text, '$')] = 'untyped';
                     $stream->advance();
+
+                    if (TphpSyntax::isGenericOpenToken($stream->peekSignificant(0))) {
+                        $stream->skipTrivia();
+                        $this->throwForbiddenGenericSpan(
+                            'invalid_generic_property',
+                            'Properties cannot declare generic type parameters; declare `<T>` on the enclosing class instead (e.g. `class Box<T> { public T $value; }`)',
+                        );
+                    }
                 }
 
                 continue;
@@ -3478,6 +3570,15 @@ final class Transpiler
             return false;
         }
 
+        if (TphpSyntax::isGenericOpenToken($stream->peekSignificant(1))) {
+            $stream->advance();
+            $stream->skipTrivia();
+            $this->throwForbiddenGenericSpan(
+                'invalid_generic_property',
+                'Properties cannot declare generic type parameters; declare `<T>` on the enclosing class instead (e.g. `class Box<T> { public T $value; }`)',
+            );
+        }
+
         /** @var list<string> $propNames */
         $propNames = [ltrim($firstVarTok->text, '$')];
 
@@ -3561,6 +3662,14 @@ final class Transpiler
                 if ($nextVar !== null && $nextVar->id === \T_VARIABLE) {
                     $propNames[] = ltrim($nextVar->text, '$');
                     $stream->advance();
+
+                    if (TphpSyntax::isGenericOpenToken($stream->peekSignificant(0))) {
+                        $stream->skipTrivia();
+                        $this->throwForbiddenGenericSpan(
+                            'invalid_generic_property',
+                            'Properties cannot declare generic type parameters; declare `<T>` on the enclosing class instead (e.g. `class Box<T> { public T $value; }`)',
+                        );
+                    }
                 }
 
                 continue;
@@ -3861,14 +3970,28 @@ final class Transpiler
         $stream->advance();
         $stream->skipTrivia();
 
+        if (TphpSyntax::isGenericOpenToken($stream->current())) {
+            $this->throwForbiddenGenericSpan(
+                'invalid_generic_constant',
+                'Constants cannot declare generic type parameters',
+            );
+        }
+
         $cp = $stream->checkpoint();
         $afterConst = $stream->current();
         $secondSig = $stream->peekSignificant(1);
 
+        if ($afterConst !== null && TokenStream::isIdentifierLike($afterConst) && TphpSyntax::isGenericOpenToken($secondSig)) {
+            $stream->advance();
+            $stream->skipTrivia();
+            $this->throwForbiddenGenericSpan(
+                'invalid_generic_constant',
+                'Constants cannot declare generic type parameters',
+            );
+        }
+
         if ($afterConst !== null && TokenStream::isIdentifierLike($afterConst) && $secondSig !== null && $secondSig->text === '=') {
-            while (! $stream->eof() && $stream->currentText() !== ';') {
-                $stream->advance();
-            }
+            $this->scanConstTail();
 
             return;
         }
@@ -3878,6 +4001,15 @@ final class Transpiler
         $nameTok = $stream->current();
 
         if ($constType !== null && $nameTok !== null && TokenStream::isIdentifierLike($nameTok)) {
+            if (TphpSyntax::isGenericOpenToken($stream->peekSignificant(1))) {
+                $stream->advance();
+                $stream->skipTrivia();
+                $this->throwForbiddenGenericSpan(
+                    'invalid_generic_constant',
+                    'Constants cannot declare generic type parameters',
+                );
+            }
+
             $resolvedConstDoc = $this->resolvePhpDocForCurrentScope($constType->phpDocType, $constType->startLine);
             $varTag = new DocblockTag('@var ' . $resolvedConstDoc, [[
                 'srcStart' => $constType->startOffset,
@@ -3899,6 +4031,14 @@ final class Transpiler
             $stream->rollback($cp);
         }
 
+        $this->scanConstTail();
+    }
+
+    private function scanConstTail(): void
+    {
+        $stream = $this->stream;
+        $expectConstName = false;
+
         while (! $stream->eof()) {
             $t = $stream->current();
             if ($t === null || $t->text === ';') {
@@ -3917,6 +4057,23 @@ final class Transpiler
                 $stream->skipBalanced('(', ')');
 
                 continue;
+            }
+            if ($t->text === ',') {
+                $expectConstName = true;
+                $stream->advance();
+
+                continue;
+            }
+            if ($expectConstName && ! TokenStream::isTrivia($t)) {
+                $expectConstName = false;
+                if (TokenStream::isIdentifierLike($t) && TphpSyntax::isGenericOpenToken($stream->peekSignificant(1))) {
+                    $stream->advance();
+                    $stream->skipTrivia();
+                    $this->throwForbiddenGenericSpan(
+                        'invalid_generic_constant',
+                        'Constants cannot declare generic type parameters',
+                    );
+                }
             }
             $stream->advance();
         }
@@ -6769,6 +6926,87 @@ final class Transpiler
             $endOffset,
             $replacement . ($lineCount > 0 ? str_repeat($this->nl, $lineCount) : ''),
         );
+    }
+
+    /**
+     * Measures a `<...>` or `<>` angle list starting at the current stream position
+     * without moving the caller's stream cursor.
+     *
+     * @return array{start: int, end: int, line: int, afterCheckpoint: array{0: int, 1: bool}}|null
+     */
+    private function measureGenericAngleSpan(TokenStream $stream): ?array
+    {
+        $openTok = $stream->current();
+        if (! TphpSyntax::isGenericOpenToken($openTok)) {
+            return null;
+        }
+        /** @var PhpToken $openTok */
+        $cp = $stream->checkpoint();
+
+        try {
+            $start = $openTok->pos;
+            $line = $openTok->line;
+
+            if ($openTok->id === \T_IS_NOT_EQUAL && $openTok->text === '<>') {
+                $stream->advance();
+
+                return [
+                    'start' => $start,
+                    'end' => $start + 2,
+                    'line' => $line,
+                    'afterCheckpoint' => $stream->checkpoint(),
+                ];
+            }
+
+            $stream->advance();
+            $depth = 1;
+
+            while (! $stream->eof() && $depth > 0) {
+                $tok = $stream->current();
+                if ($tok === null || $tok->text === ';' || TokenStream::isOpenBrace($tok) || TokenStream::isCloseBrace($tok)) {
+                    return null;
+                }
+                if ($tok->text === '<') {
+                    $depth++;
+                    $stream->advance();
+                } elseif ($stream->isClosingAngle()) {
+                    $close = $stream->consumeClosingAngle();
+                    $depth--;
+                    if ($depth === 0 && $close !== null) {
+                        return [
+                            'start' => $start,
+                            'end' => $close->pos + 1,
+                            'line' => $line,
+                            'afterCheckpoint' => $stream->checkpoint(),
+                        ];
+                    }
+                } else {
+                    $stream->advance();
+                }
+            }
+
+            return null;
+        } finally {
+            $stream->rollback($cp);
+        }
+    }
+
+    /**
+     * Throws a `TranspileError` for a forbidden `<...>` / `<>` generic template declaration
+     * positioned at the current stream cursor.
+     *
+     * @throws TranspileError
+     */
+    private function throwForbiddenGenericSpan(string $errorCode, string $message): never
+    {
+        $stream = $this->stream;
+        $tok = $stream->current();
+        $span = $this->measureGenericAngleSpan($stream);
+        $start = $span !== null ? $span['start'] : ($tok !== null ? $tok->pos : $stream->currentOffset());
+        $end = $span !== null ? $span['end'] : ($tok !== null ? $tok->pos + \strlen($tok->text) : $start);
+        $line = $span !== null ? $span['line'] : ($tok !== null ? $tok->line : $stream->currentLine());
+
+        throw new TranspileError($message, $stream->sourceFile(), $line, $errorCode, $start, $end);
     }
 
     private static function mayContainClassLike(string $source): bool
