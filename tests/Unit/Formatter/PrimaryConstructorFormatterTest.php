@@ -84,7 +84,8 @@ final class AdminUser<T>(
     positive-int $id,
     public T $role,
     public positive-int|null $level = null,
-) extends BaseUser<T>(id: $id, flags: $a | $b) implements Auditable<T>, \Countable {
+) extends BaseUser<T>(id: $id, flags: $a | $b) implements Auditable<T>, \Countable
+{
     public function count(): int
     {
         return 1;
@@ -238,6 +239,146 @@ TPHP;
             ->and((int) strpos($formatted, 'public function run(): void {}'))
             ->toBeLessThan((int) strpos($formatted, 'private function helper(): void {}'))
             ->and(Formatter::format($formatted, 'src/PrimarySort.tphp', options: $options))->toBe($formatted)
+        ;
+    });
+
+    test('primary_constructor_brace defaults to auto (new line after extends/implements) and supports new_line and same_line overrides', function () {
+        $controller = <<<'TPHP'
+<?php
+
+final class BlogController(
+    private readonly PostRepository $postRepository,
+    private readonly PostExporter $postExporter,
+) extends AbstractController
+{
+    #[Route('/', name: 'blog_index', methods: ['GET'])]
+    public function index(): Response
+    {
+        return new Response();
+    }
+}
+TPHP;
+
+        // Default ('auto'): keeps `{` on a new line after extends/implements
+        assertPrimaryCtorFormatted($controller, $controller . "\n", file: 'src/BlogController.tphp');
+
+        // Default ('auto') also moves same-line `extends AbstractController {` onto a new line
+        $controllerSameLine = str_replace("extends AbstractController\n{", 'extends AbstractController {', $controller);
+        assertPrimaryCtorFormatted($controllerSameLine, $controller . "\n", file: 'src/BlogControllerSame.tphp');
+
+        // Override ('same_line'): preserves the old behavior (`extends AbstractController {`)
+        assertPrimaryCtorFormatted(
+            $controller,
+            $controllerSameLine . "\n",
+            new FormatOptions(primaryConstructorBrace: 'same_line'),
+            'src/BlogControllerLegacy.tphp',
+        );
+
+        // Long single-line primary ctor + extends wrapped by LineWrapper under 'auto' keeps `{` on a new line
+        $longExtends = <<<'TPHP'
+<?php
+
+final class LongBlogController(private readonly PostRepository $postRepository, private readonly PostExporter $postExporter) extends AbstractController
+{
+    public function index(): void {}
+}
+TPHP;
+        $longExtendsExpected = <<<'TPHP'
+<?php
+
+final class LongBlogController(
+    private readonly PostRepository $postRepository,
+    private readonly PostExporter $postExporter,
+) extends AbstractController
+{
+    public function index(): void {}
+}
+
+TPHP;
+        assertPrimaryCtorFormatted(
+            $longExtends,
+            $longExtendsExpected,
+            new FormatOptions(maxLineLength: 100),
+            'src/LongBlogController.tphp',
+        );
+
+        // Override ('new_line'): puts `{` on a new line even without extends/implements, keeps empty `{}` inline
+        $plain = <<<'TPHP'
+<?php
+
+final readonly class Account(
+    public positive-int $id,
+    public non-empty-string $name,
+) {
+    public function id(): positive-int
+    {
+        return $this->id;
+    }
+}
+
+final readonly class EmptyPair(
+    public positive-int $a,
+    public positive-int $b,
+) {}
+
+final readonly class LongPlain(public positive-int $id, public non-empty-string $name, public array<string, positive-int> $scores) {
+    public function ok(): bool
+    {
+        return true;
+    }
+}
+TPHP;
+        $plainNewLine = <<<'TPHP'
+<?php
+
+final readonly class Account(
+    public positive-int $id,
+    public non-empty-string $name,
+)
+{
+    public function id(): positive-int
+    {
+        return $this->id;
+    }
+}
+
+final readonly class EmptyPair(
+    public positive-int $a,
+    public positive-int $b,
+) {}
+
+final readonly class LongPlain(
+    public positive-int $id,
+    public non-empty-string $name,
+    public array<string, positive-int> $scores,
+)
+{
+    public function ok(): bool
+    {
+        return true;
+    }
+}
+
+TPHP;
+        assertPrimaryCtorFormatted(
+            $plain,
+            $plainNewLine,
+            new FormatOptions(maxLineLength: 100, primaryConstructorBrace: 'new_line'),
+            'src/PlainNewLine.tphp',
+        );
+
+        // Config normalization & cacheHash differentiation
+        $defaults = FormatOptions::defaultConfigArray();
+        expect(FormatOptions::normalizeConfigArray($defaults, ['primary_constructor_brace' => ' SAME_LINE '])['primary_constructor_brace'])
+            ->toBe('same_line')
+            ->and(FormatOptions::normalizeConfigArray($defaults, ['primary_constructor_brace' => 'new_line'])['primary_constructor_brace'])
+            ->toBe('new_line')
+            ->and(FormatOptions::normalizeConfigArray($defaults, ['primary_constructor_brace' => 'invalid'])['primary_constructor_brace'])
+            ->toBe('auto')
+            ->and((new FormatOptions(primaryConstructorBrace: 'auto'))->cacheHash())
+            ->not()->toBe((new FormatOptions(primaryConstructorBrace: 'same_line'))->cacheHash())
+            ->and((new FormatOptions(primaryConstructorBrace: 'auto'))->cacheHash())
+            ->not()->toBe((new FormatOptions(primaryConstructorBrace: 'new_line'))->cacheHash())
         ;
     });
 });
