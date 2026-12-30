@@ -181,4 +181,56 @@ TPHP;
             }
         }
     });
+
+    test('5. handles single-character T_ENCAPSED_AND_WHITESPACE delimiters inside interpolated strings, backticks, and anonymous short functions', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+function makeExporter(non-empty-string $format): object
+{
+    return new class($format) {
+        public function __construct(
+            private readonly non-empty-string $format,
+        ) {}
+
+        public function getFormat(): non-empty-string => $this->format;
+
+        public function export(list<object> $posts): non-empty-string => "{$this->format}:" . count($posts);
+
+        public function withSemi(string $a): string => "{$a};";
+
+        public function withBraces(string $a): string => "{$a}}{$a}{";
+
+        public function withDelims(string $a): string => "{$a},{$a}){$a}]{$a}?";
+
+        public function withGenericCall(string $x): string => "{$x}:" . emptyBox<int>();
+
+        public function withBacktick(string $a): string => `{$a};`;
+
+        public function anonShort(string $a): \Closure => function () use ($a): string => "{$a}:";
+
+        public function anonShortSemi(string $a): \Closure => function () use ($a): string => "{$a};";
+    };
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/PostExporterShortFn.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
+            ->and($php)->toContain('public function export(array $posts): string { return "{$this->format}:" . count($posts); }')
+            ->and($php)->toContain('public function withSemi(string $a): string { return "{$a};"; }')
+            ->and($php)->toContain('public function withBraces(string $a): string { return "{$a}}{$a}{"; }')
+            ->and($php)->toContain('public function withDelims(string $a): string { return "{$a},{$a}){$a}]{$a}?"; }')
+            ->and($php)->toContain('public function withGenericCall(string $x): string { return "{$x}:" . /** @template-bind <int> */ emptyBox(); }')
+            ->and($php)->toContain('public function withBacktick(string $a): string { return `{$a};`; }')
+            ->and($php)->toContain('public function anonShort(string $a): \Closure { return function () use ($a): string { return "{$a}:"; }; }')
+            ->and($php)->toContain('public function anonShortSemi(string $a): \Closure { return function () use ($a): string { return "{$a};"; }; }')
+        ;
+
+        $lsp = Lang::transpileWithMap($tphp, 'src/PostExporterShortFn.tphp', tolerant: true, lspMode: true);
+        expect($lsp->diagnostics)->toBe([])
+            ->and(StreamWrapper::getParser()->parse($lsp->code))->not()->toBeNull()
+        ;
+    });
 });

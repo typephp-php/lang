@@ -134,4 +134,39 @@ TPHP;
             ->and($srcPos['column'])->toBe(4)
         ;
     });
+
+    test('5. GenericArityChecker and HoverEnricher handle short methods containing single-character interpolated string delimiters', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+namespace InterpShort;
+
+class Plain {}
+
+class Exporter
+{
+    /**
+     * Exports items.
+     */
+    public function export(string $format, list<string> $posts): non-empty-string => "{$format}:" . count($posts) . (string) new Plain<int>();
+
+    public function after(): int => 1;
+}
+TPHP;
+
+        $warnings = GenericArityChecker::check($tphp, 'src/InterpShort.tphp');
+        expect($warnings)->toHaveCount(1)
+            ->and($warnings[0]['code'])->toBe('non_generic_type_arguments')
+            ->and($warnings[0]['range']['start']['line'])->toBe(11)
+        ;
+
+        $afterHover = HoverEnricher::enrich([
+            'kind' => 'markdown',
+            'value' => "```php\n<?php\nnamespace InterpShort;\nclass Exporter {\n    public function after(): int;\n}\n```",
+        ], $tphp, 'src/InterpShort.tphp');
+
+        expect($afterHover['value'])->toContain('public function after(): int;')
+            ->and($afterHover['value'])->not()->toContain('Exports items.')
+        ;
+    });
 });
