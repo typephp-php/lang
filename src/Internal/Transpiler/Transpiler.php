@@ -844,6 +844,15 @@ final class Transpiler
                 return;
             }
 
+            if ($tok->id === \T_ENCAPSED_AND_WHITESPACE) {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+                $stream->advance();
+                $lastExprEndOffset = $tok->pos + \strlen($tok->text);
+
+                continue;
+            }
+
             if (
                 $parenDepth === 0
                 && $bracketDepth === 0

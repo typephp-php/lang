@@ -112,4 +112,32 @@ TPHP;
             ->and($sorted)->toContain('public function shortWithMatch(int $x): string => match ($x) {')
         ;
     });
+
+    test('5. ClassMethodSorter sorts short methods containing single-character interpolated string delimiters', function () {
+        $src = <<<'TPHP'
+<?php
+
+class Exporter
+{
+    private function formatColon(string $x): string => "{$x}:";
+
+    private function formatSemi(string $x): string => "{$x};";
+
+    public function ok(): int => 1;
+}
+TPHP;
+
+        $sorted = ClassMethodSorter::sort($src, ['public', 'private']);
+
+        $pubOk = strpos($sorted, 'public function ok()');
+        $privColon = strpos($sorted, 'private function formatColon(');
+        $privSemi = strpos($sorted, 'private function formatSemi(');
+
+        expect($pubOk)->toBeInt()
+            ->and($privColon)->toBeInt()
+            ->and($privSemi)->toBeInt()
+            ->and($pubOk)->toBeLessThan($privColon)
+            ->and($privColon)->toBeLessThan($privSemi)
+        ;
+    });
 });

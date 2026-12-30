@@ -692,6 +692,12 @@ abstract class TphpWalker
                 return;
             }
 
+            if ($tok->id === \T_ENCAPSED_AND_WHITESPACE) {
+                $stream->advance();
+
+                continue;
+            }
+
             if (
                 $parenDepth === 0
                 && $bracketDepth === 0

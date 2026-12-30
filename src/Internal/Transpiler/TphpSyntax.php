@@ -325,6 +325,13 @@ final class TphpSyntax
                 return $consumeTrailingSemicolon ? null : $lastEnd;
             }
 
+            if ($tok->id === \T_ENCAPSED_AND_WHITESPACE) {
+                $stream->advance();
+                $lastEnd = $tok->pos + \strlen($tok->text);
+
+                continue;
+            }
+
             if ($tok->id === \T_ATTRIBUTE) {
                 $stream->skipAttributeGroups();
                 $lastEnd = $stream->currentOffset();
