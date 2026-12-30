@@ -582,6 +582,12 @@ final class ClosureCaptureScanner
                 continue;
             }
 
+            if ($tok->id === \T_ENCAPSED_AND_WHITESPACE) {
+                $stream->advance();
+
+                continue;
+            }
+
             if ($tok->id === \T_FN) {
                 if (self::hasDynamicVarAccessInFn($stream)) {
                     return true;
@@ -1613,6 +1619,12 @@ final class ClosureCaptureScanner
                 return;
             }
 
+            if ($tok->id === \T_ENCAPSED_AND_WHITESPACE) {
+                $stream->advance();
+
+                continue;
+            }
+
             if ($tok->id === \T_ATTRIBUTE) {
                 $stream->skipAttributeGroups();
 
@@ -1706,6 +1718,12 @@ final class ClosureCaptureScanner
                 )
             ) {
                 return;
+            }
+
+            if ($tok->id === \T_ENCAPSED_AND_WHITESPACE) {
+                $stream->advance();
+
+                continue;
             }
 
             if ($tok->id === \T_ATTRIBUTE) {
@@ -2078,6 +2096,11 @@ final class ClosureCaptureScanner
             $tok = $stream->current();
             if ($tok === null) {
                 return;
+            }
+            if ($tok->id === \T_ENCAPSED_AND_WHITESPACE) {
+                $stream->advance();
+
+                continue;
             }
             if ($tok->id === \T_ATTRIBUTE) {
                 $stream->skipAttributeGroups();

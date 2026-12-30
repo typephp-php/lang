@@ -494,14 +494,14 @@ final class TokenStream
 
     public static function isOpenBrace(PhpToken $tok): bool
     {
-        return $tok->text === '{'
+        return $tok->id === \ord('{')
             || $tok->id === \T_CURLY_OPEN
             || $tok->id === \T_DOLLAR_OPEN_CURLY_BRACES;
     }
 
     public static function isCloseBrace(PhpToken $tok): bool
     {
-        return $tok->text === '}';
+        return $tok->id === \ord('}');
     }
 
     public static function isIdentifierLike(?PhpToken $tok): bool
