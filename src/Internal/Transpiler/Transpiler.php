@@ -634,7 +634,6 @@ final class Transpiler
 
                 if (
                     $atStatementStart
-                    && $this->scopeKind === 'classlike'
                     && $tok->id === \T_STRING
                     && strtolower($tok->text) === 'init'
                 ) {
@@ -644,13 +643,30 @@ final class Transpiler
                         $attrOffset = $pendingAttrStartOffset;
                         $pendingAttrStartIdx = null;
                         $pendingAttrStartOffset = null;
-                        $this->processInitBlock($attrIdx, $attrOffset);
+
+                        if ($this->scopeKind === 'classlike') {
+                            $this->processInitBlock($attrIdx, $attrOffset);
+                        } else {
+                            $this->reportOrThrow(new TranspileError(
+                                'Initialization block `init {}` is only allowed in a named class with a primary constructor',
+                                $stream->sourceFile(),
+                                $tok->line,
+                                'invalid_init_block',
+                                $tok->pos,
+                                $tok->pos + \strlen($tok->text),
+                            ));
+                            $stream->advance();
+                            $stream->skipTrivia();
+                            if ($stream->current()?->id === \ord('{')) {
+                                $stream->skipBalanced('{', '}');
+                            }
+                        }
                         $atStatementStart = true;
 
                         continue;
                     }
 
-                    if ($nextAfterInit !== null && $nextAfterInit->text === '(') {
+                    if ($this->scopeKind === 'classlike' && $nextAfterInit !== null && $nextAfterInit->text === '(') {
                         $pendingAttrStartIdx = null;
                         $pendingAttrStartOffset = null;
 
