@@ -333,6 +333,10 @@ final class SourceMap
 
         $rel = $rels[$idx];
         if ($generatedOffset < $rel['genEnd']) {
+            if ($isRangeEnd && $generatedOffset === $rel['genStart']) {
+                return null;
+            }
+
             $relative = $generatedOffset - $rel['genStart'];
             $maxSrc = max($rel['srcStart'], $rel['srcEnd'] - 1);
 

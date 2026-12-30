@@ -98,11 +98,34 @@ final class ProxyServer
     private array $lastCodeLenses = [];
 
     /**
-     * Tracks whether the latest merged diagnostics for an open `.tphp` URI contained a severity-1 error.
+     * Tracks whether the latest merged diagnostics for an open `.tphp` URI contained a syntax error.
      *
      * @var array<string, bool>
      */
     private array $docHasSyntaxError = [];
+
+    /**
+     * Latest `upstreamVersion` confirmed by diagnostics for an open `.tphp` URI.
+     *
+     * @var array<string, int>
+     */
+    private array $docSyntaxCheckedVersion = [];
+
+    /**
+     * Tracks URIs whose latest CodeLens response was held back while syntax state was unconfirmed.
+     *
+     * @var array<string, bool>
+     */
+    private array $codeLensRefreshNeeded = [];
+
+    private bool $clientCodeLensRefreshSupport = false;
+
+    private int $localRequestSeq = 0;
+
+    /**
+     * @var array<string, true>
+     */
+    private array $localClientRequestIds = [];
 
     private const COMPOSER_WATCH_FILES = [
         'composer.json',
@@ -155,6 +178,11 @@ final class ProxyServer
         $id = self::asId($msg['id'] ?? null);
 
         if ($method === null) {
+            if ($id !== null && \is_string($id) && isset($this->localClientRequestIds[$id])) {
+                unset($this->localClientRequestIds[$id]);
+
+                return;
+            }
             ($this->sendToUpstream)($msg);
 
             return;
@@ -670,6 +698,9 @@ final class ProxyServer
         $textDocCaps = $clientCaps !== null ? self::asArray($clientCaps['textDocument'] ?? null) : null;
         $defCaps = $textDocCaps !== null ? self::asArray($textDocCaps['definition'] ?? null) : null;
         $this->clientDefinitionLinkSupport = ($defCaps['linkSupport'] ?? false) === true;
+        $workspaceCaps = $clientCaps !== null ? self::asArray($clientCaps['workspace'] ?? null) : null;
+        $codeLensCaps = $workspaceCaps !== null ? self::asArray($workspaceCaps['codeLens'] ?? null) : null;
+        $this->clientCodeLensRefreshSupport = ($codeLensCaps['refreshSupport'] ?? false) === true;
 
         $rootUri = self::asString($params['rootUri'] ?? null);
         $wslPrefix = $rootUri !== null ? UriMapper::extractWslUriPrefix($rootUri) : '';
@@ -767,6 +798,13 @@ final class ProxyServer
             'clientVersion' => self::asInt($textDoc['version'] ?? null),
         ];
         $this->shadowToReal[$shadowUri] = $realUri;
+        $this->docHasSyntaxError[$realUri] = $result->diagnostics !== [];
+        if ($result->diagnostics !== []) {
+            $this->docSyntaxCheckedVersion[$realUri] = 1;
+        } else {
+            unset($this->docSyntaxCheckedVersion[$realUri]);
+        }
+        unset($this->codeLensRefreshNeeded[$realUri]);
 
         $textDoc['uri'] = $shadowUri;
         $textDoc['languageId'] = 'php';
@@ -824,7 +862,10 @@ final class ProxyServer
             $doc['clientVersion'] = self::asInt($textDoc['version'] ?? null);
         }
         $this->documents[$realUri] = $doc;
-        $this->docHasSyntaxError[$realUri] = $result->diagnostics !== [];
+        if ($result->diagnostics !== []) {
+            $this->docHasSyntaxError[$realUri] = true;
+            $this->docSyntaxCheckedVersion[$realUri] = $nextVersion;
+        }
 
         ($this->sendToUpstream)([
             'jsonrpc' => '2.0',
@@ -901,6 +942,8 @@ final class ProxyServer
             $this->shadowToReal[$doc['shadowUri']],
             $this->lastCodeLenses[$realUri],
             $this->docHasSyntaxError[$realUri],
+            $this->docSyntaxCheckedVersion[$realUri],
+            $this->codeLensRefreshNeeded[$realUri],
         );
 
         $textDoc['uri'] = $doc['shadowUri'];
@@ -1195,7 +1238,10 @@ final class ProxyServer
             $this->projectRoot(),
             $this->collectOpenBuffers(),
         );
-        $this->docHasSyntaxError[$realUri] = self::hasErrorSeverity($merged);
+        $diagVersion = self::asInt($params['version'] ?? null);
+        if ($diagVersion === null || $diagVersion === $doc['upstreamVersion']) {
+            $this->recordSyntaxStateFromDiagnostics($realUri, $doc['upstreamVersion'], $merged);
+        }
 
         ($this->sendToClient)([
             'jsonrpc' => '2.0',
@@ -1402,19 +1448,25 @@ final class ProxyServer
         $cached = $this->lastCodeLenses[$realUri] ?? null;
         $isStale = $pending['docVersion'] !== null && $doc['upstreamVersion'] !== $pending['docVersion'];
         $hasErrors = $doc['result']->diagnostics !== [] || ($this->docHasSyntaxError[$realUri] ?? false);
+        $isSyntaxUnconfirmed = $this->pullDiagnosticsActive
+            && ($this->docSyntaxCheckedVersion[$realUri] ?? -1) !== $doc['upstreamVersion'];
         $isEmpty = $rewritten === null || (\is_array($rewritten) && $rewritten === []);
+        $isDropped = $isEmpty
+            || ($cached !== null && \is_array($rewritten) && \count($rewritten) < \count($cached));
 
-        if (($this->activeProbeCount > 0 || $isStale || $hasErrors) && $isEmpty && $cached !== null) {
+        if ($cached !== null && $isDropped && ($this->activeProbeCount > 0 || $isStale || $hasErrors || $isSyntaxUnconfirmed)) {
+            if (! $isStale && $this->activeProbeCount === 0) {
+                $this->codeLensRefreshNeeded[$realUri] = true;
+            }
+
             return $cached;
         }
 
-        if (
-            $this->activeProbeCount === 0
-            && ! $isStale
-            && ! $hasErrors
-            && \is_array($rewritten)
-        ) {
-            $this->lastCodeLenses[$realUri] = $rewritten;
+        if ($this->activeProbeCount === 0 && ! $isStale && \is_array($rewritten)) {
+            if (! $isEmpty || (! $hasErrors && ! $isSyntaxUnconfirmed)) {
+                $this->lastCodeLenses[$realUri] = $rewritten;
+                unset($this->codeLensRefreshNeeded[$realUri]);
+            }
         }
 
         return $rewritten;
@@ -1433,12 +1485,40 @@ final class ProxyServer
     }
 
     /**
+     * @param list<array<string, mixed>> $merged
+     */
+    private function recordSyntaxStateFromDiagnostics(string $realUri, int $docVersion, array $merged): void
+    {
+        $hasSyntaxError = self::hasSyntaxErrorSeverity($merged);
+        $this->docHasSyntaxError[$realUri] = $hasSyntaxError;
+        $this->docSyntaxCheckedVersion[$realUri] = $docVersion;
+
+        if (! $hasSyntaxError && ($this->codeLensRefreshNeeded[$realUri] ?? false)) {
+            unset($this->codeLensRefreshNeeded[$realUri]);
+            if ($this->clientCodeLensRefreshSupport) {
+                $reqId = '__tphp_cl_refresh_' . (++$this->localRequestSeq);
+                $this->localClientRequestIds[$reqId] = true;
+                ($this->sendToClient)([
+                    'jsonrpc' => '2.0',
+                    'id' => $reqId,
+                    'method' => 'workspace/codeLens/refresh',
+                    'params' => null,
+                ]);
+            }
+        }
+    }
+
+    /**
      * @param list<array<string, mixed>> $diagnostics
      */
-    private static function hasErrorSeverity(array $diagnostics): bool
+    private static function hasSyntaxErrorSeverity(array $diagnostics): bool
     {
         foreach ($diagnostics as $diag) {
-            if (($diag['severity'] ?? null) === 1) {
+            if (($diag['severity'] ?? null) !== 1) {
+                continue;
+            }
+            $source = $diag['source'] ?? null;
+            if ($source === 'tphp' || $source === 'tphp-php-syntax') {
                 return true;
             }
         }
@@ -1538,7 +1618,7 @@ final class ProxyServer
                 'cursorOffset' => 0,
                 'probeLine' => null,
                 'probeVersion' => null,
-                'docVersion' => null,
+                'docVersion' => $doc['upstreamVersion'],
                 'realLine' => 0,
                 'realPrefixStartCol' => 0,
                 'realCursorCol' => 0,
@@ -1580,7 +1660,9 @@ final class ProxyServer
             $this->projectRoot(),
             $this->collectOpenBuffers(),
         );
-        $this->docHasSyntaxError[$realUri] = self::hasErrorSeverity($merged);
+        if ($pending['docVersion'] === null || $pending['docVersion'] === $doc['upstreamVersion']) {
+            $this->recordSyntaxStateFromDiagnostics($realUri, $doc['upstreamVersion'], $merged);
+        }
 
         return [
             'kind' => 'full',
