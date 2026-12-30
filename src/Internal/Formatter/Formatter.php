@@ -313,6 +313,7 @@ final class Formatter
         $pendingClassLike = false;
         $pendingDeclBlock = false;
         $pendingNamedCallable = false;
+        $pendingShortNamedDecl = false;
         $pendingClosureOrFn = false;
         $pendingPropertyHook = false;
         $pendingDeclare = false;
@@ -901,6 +902,9 @@ final class Formatter
                 } elseif ($pendingFileUseStmt && $topKind === null) {
                     $prevWasFileUseStmt = true;
                     $pendingFileUseStmt = false;
+                } elseif ($pendingShortNamedDecl && $topKind === null) {
+                    $prevWasDeclBlockClose = true;
+                    $pendingShortNamedDecl = false;
                 } else {
                     $prevWasAliasStmt = $currentStmtKind === 'use_or_alias';
                 }
@@ -1435,9 +1439,29 @@ final class Formatter
                 }
                 $atStatementStart = false;
             } elseif ($tok->id === \T_DOUBLE_ARROW) {
-                $inReturnType = false;
-                $inMutates = false;
-                $justSawCaseOrDefault = false;
+                if ($inReturnType && $justClosedCallableParen) {
+                    $justClosedCallableParen = false;
+                    $justClosedCallableOnly = false;
+                } else {
+                    if (
+                        ! $pendingClassLike
+                        && $pendingDeclBlock
+                        && ($inHeaderBeforeBrace || $forceSameLineBrace)
+                        && $topKind !== 'paren'
+                        && $topKind !== 'bracket'
+                        && $topKind !== 'callable_paren'
+                    ) {
+                        $pendingDeclBlock = false;
+                        $inHeaderBeforeBrace = false;
+                        $forceSameLineBrace = false;
+                        if ($topKind === null) {
+                            $pendingShortNamedDecl = true;
+                        }
+                    }
+                    $inReturnType = false;
+                    $inMutates = false;
+                    $justSawCaseOrDefault = false;
+                }
                 $atStatementStart = false;
             } elseif (! $isIdentName && strtolower($tok->text) === 'mutates') {
                 $inMutates = true;
