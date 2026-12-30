@@ -386,12 +386,15 @@ final class ClassPropertySorter
                 if ($tok->id === \T_FUNCTION || $tok->id === \T_MATCH) {
                     $prev = TphpSyntax::previousSignificantToken($stream, $stream->index());
                     if (
-                        $prev === null
-                        || (
-                            $prev->id !== \T_OBJECT_OPERATOR
-                            && $prev->id !== \T_NULLSAFE_OBJECT_OPERATOR
-                            && $prev->id !== \T_DOUBLE_COLON
+                        (
+                            $prev === null
+                            || (
+                                $prev->id !== \T_OBJECT_OPERATOR
+                                && $prev->id !== \T_NULLSAFE_OBJECT_OPERATOR
+                                && $prev->id !== \T_DOUBLE_COLON
+                            )
                         )
+                        && ($tok->id === \T_MATCH || self::hasBraceAfterCallableHeader($stream, allowNameAndUse: true))
                     ) {
                         $pendingExprBraces++;
                     }
@@ -411,7 +414,7 @@ final class ClassPropertySorter
                                 && $prev->id !== \T_DOUBLE_COLON
                             )
                         )
-                        && self::hasBraceAfterShortClosureHeader($stream)
+                        && self::hasBraceAfterCallableHeader($stream, allowNameAndUse: false)
                     ) {
                         $pendingExprBraces++;
                     }
@@ -472,7 +475,7 @@ final class ClassPropertySorter
         ];
     }
 
-    private static function hasBraceAfterShortClosureHeader(TokenStream $stream): bool
+    private static function hasBraceAfterCallableHeader(TokenStream $stream, bool $allowNameAndUse): bool
     {
         $cp = $stream->checkpoint();
 
@@ -485,6 +488,11 @@ final class ClassPropertySorter
                 $stream->skipTrivia();
             }
 
+            if ($allowNameAndUse && TokenStream::isIdentifierLike($stream->current())) {
+                $stream->advance();
+                $stream->skipTrivia();
+            }
+
             if (TphpSyntax::isGenericOpenToken($stream->current())) {
                 TphpSyntax::skipAngles($stream);
                 $stream->skipTrivia();
@@ -492,6 +500,15 @@ final class ClassPropertySorter
 
             if ($stream->currentText() === '(') {
                 if (! $stream->skipBalanced('(', ')')) {
+                    return false;
+                }
+                $stream->skipTrivia();
+            }
+
+            if ($allowNameAndUse && $stream->currentId() === \T_USE) {
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($stream->currentText() === '(' && ! $stream->skipBalanced('(', ')')) {
                     return false;
                 }
                 $stream->skipTrivia();
@@ -581,6 +598,10 @@ final class ClassPropertySorter
                 }
 
                 continue;
+            }
+
+            if ($isMethod && $tok->id === \T_DOUBLE_ARROW) {
+                return TphpSyntax::skipArrowExpression($stream, consumeTrailingSemicolon: true);
             }
 
             if ($tok->id === \ord('{')) {

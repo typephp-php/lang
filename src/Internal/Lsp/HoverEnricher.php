@@ -2399,7 +2399,7 @@ final class HoverEnricher
         if ($stream->currentText() === ':') {
             $stream->advance();
             $stream->skipTrivia();
-            $returnType = self::readTypeSliceUntil($stream, ['{', ';'], stopAtMutates: true);
+            $returnType = self::readTypeSliceUntil($stream, ['{', ';'], stopAtMutates: true, stopAtArrow: true);
         }
 
         $stream->skipTrivia();
@@ -2408,7 +2408,7 @@ final class HoverEnricher
         if ($mTok !== null && TokenStream::isIdentifierLike($mTok) && strtolower($mTok->text) === 'mutates') {
             $stream->advance();
             $stream->skipTrivia();
-            $mutates = self::readTypeSliceUntil($stream, ['{', ';'], stopAtMutates: false);
+            $mutates = self::readTypeSliceUntil($stream, ['{', ';'], stopAtMutates: false, stopAtArrow: true);
         }
 
         $stream->skipTrivia();
@@ -2417,6 +2417,8 @@ final class HoverEnricher
             $stream->skipBalanced('{', '}');
         } elseif ($body !== null && $body->text === ';') {
             $stream->advance();
+        } elseif ($body !== null && $body->id === \T_DOUBLE_ARROW) {
+            TphpSyntax::skipArrowExpression($stream, consumeTrailingSemicolon: true);
         }
 
         return [
@@ -2943,8 +2945,12 @@ final class HoverEnricher
     /**
      * @param list<string> $stopChars
      */
-    private static function readTypeSliceUntil(TokenStream $stream, array $stopChars, bool $stopAtMutates): ?string
-    {
+    private static function readTypeSliceUntil(
+        TokenStream $stream,
+        array $stopChars,
+        bool $stopAtMutates,
+        bool $stopAtArrow = false,
+    ): ?string {
         $startOffset = $stream->currentOffset();
         $endOffset = $startOffset;
         $paren = 0;
@@ -2952,6 +2958,7 @@ final class HoverEnricher
         $bracket = 0;
         $angle = 0;
         $prevNonTrivia = null;
+        $justClosedParen = false;
 
         while (! $stream->eof()) {
             $c = $stream->current();
@@ -2960,6 +2967,9 @@ final class HoverEnricher
             }
 
             if ($paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                if ($stopAtArrow && $c->id === \T_DOUBLE_ARROW && ! $justClosedParen) {
+                    break;
+                }
                 if ($c->text === '{' && \in_array('{', $stopChars, true)) {
                     $isShape = $prevNonTrivia !== null
                         && $prevNonTrivia->pos + \strlen($prevNonTrivia->text) === $c->pos
@@ -2977,24 +2987,34 @@ final class HoverEnricher
 
             if ($c->text === '(') {
                 $paren++;
+                $justClosedParen = false;
             } elseif ($c->text === ')' && $paren > 0) {
                 $paren--;
+                $justClosedParen = $paren === 0;
             } elseif (TokenStream::isOpenBrace($c)) {
                 $brace++;
+                $justClosedParen = false;
             } elseif (TokenStream::isCloseBrace($c) && $brace > 0) {
                 $brace--;
+                $justClosedParen = false;
             } elseif ($c->text === '[') {
                 $bracket++;
+                $justClosedParen = false;
             } elseif ($c->text === ']' && $bracket > 0) {
                 $bracket--;
+                $justClosedParen = false;
             } elseif ($c->text === '<') {
                 $angle++;
+                $justClosedParen = false;
             } elseif ($stream->isClosingAngle() && $angle > 0) {
                 $stream->consumeClosingAngle();
                 $angle--;
+                $justClosedParen = false;
                 $endOffset = $stream->currentOffset();
 
                 continue;
+            } elseif (! TokenStream::isTrivia($c)) {
+                $justClosedParen = $paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0 && TphpSyntax::isCastToken($c->id);
             }
 
             $stream->advance();

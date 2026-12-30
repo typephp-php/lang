@@ -340,6 +340,11 @@ final class ClassMethodSorter
                 return null;
             }
             $bodyEnd = $stream->currentOffset();
+        } elseif ($bodyStart->id === \T_DOUBLE_ARROW) {
+            $bodyEnd = TphpSyntax::skipArrowExpression($stream, consumeTrailingSemicolon: true);
+            if ($bodyEnd === null) {
+                return null;
+            }
         } else {
             return null;
         }
