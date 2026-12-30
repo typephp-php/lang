@@ -358,4 +358,114 @@ describe('ProxyServer: Formatting, CodeLens & Auto-Import Spacing', function () 
             ShadowWorkspace::deleteDirectorySafe($projectDir);
         }
     });
+
+    test('ProxyServer keeps cached CodeLenses steady across mid-typing empty/partial responses and refreshes once diagnostics confirm a clean deletion', function () {
+        $projectDir = TempWorkspace::create('tphp-codelens-stable-proj')->root;
+        $shadowDir = TempWorkspace::create('tphp-codelens-stable-shadow')->root;
+
+        try {
+            mkdir($projectDir . '/src', 0777, true);
+            $file = $projectDir . '/src/DateRange.tphp';
+            $validSrc = "<?php\n\nfinal readonly class DateRange(\n    public DateTimeImmutable \$start,\n    public DateTimeImmutable \$end,\n) {}\n";
+            file_put_contents($file, $validSrc);
+
+            /** @var list<array<string, mixed>> $clientInbox */
+            $clientInbox = [];
+            /** @var list<array<string, mixed>> $upstreamInbox */
+            $upstreamInbox = [];
+
+            $proxy = new ProxyServer(
+                sendToClient: static function (array $msg) use (&$clientInbox): void {
+                    $clientInbox[] = $msg;
+                },
+                sendToUpstream: static function (array $msg) use (&$upstreamInbox): void {
+                    $upstreamInbox[] = $msg;
+                },
+                workspace: new ShadowWorkspace($projectDir, $shadowDir),
+            );
+
+            $uri = UriMapper::pathToUri($file);
+            $shadowUri = UriMapper::pathToUri($shadowDir . '/src/DateRange.php');
+
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => [
+                    'rootUri' => UriMapper::pathToUri($projectDir),
+                    'capabilities' => ['workspace' => ['codeLens' => ['refreshSupport' => true]]],
+                ],
+            ]);
+            $proxy->handleUpstreamMessage([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'result' => ['capabilities' => ['diagnosticProvider' => ['interFileDependencies' => false]]],
+            ]);
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didOpen',
+                'params' => ['textDocument' => ['uri' => $uri, 'languageId' => 'tphp', 'version' => 1, 'text' => $validSrc]],
+            ]);
+
+            $lens = static fn (int $line, string $title): array => [
+                'range' => ['start' => ['line' => $line, 'character' => 0], 'end' => ['line' => $line, 'character' => 5]],
+                'command' => ['title' => $title, 'command' => 'editor.action.showReferences', 'arguments' => [$shadowUri, ['line' => $line, 'character' => 0], []]],
+            ];
+
+            $proxy->handleClientMessage(['jsonrpc' => '2.0', 'id' => 2, 'method' => 'textDocument/codeLens', 'params' => ['textDocument' => ['uri' => $uri]]]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 2, 'result' => [$lens(2, '0 references'), $lens(3, '1 reference'), $lens(4, '1 reference')]]);
+            expect(end($clientInbox)['result'])->toHaveCount(3);
+
+            $brokenSrc = str_replace(') {}', ") {\n    init {\n        \$this->\n    }\n}", $validSrc);
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didChange',
+                'params' => ['textDocument' => ['uri' => $uri, 'version' => 2], 'contentChanges' => [['text' => $brokenSrc]]],
+            ]);
+
+            $proxy->handleClientMessage(['jsonrpc' => '2.0', 'id' => 3, 'method' => 'textDocument/codeLens', 'params' => ['textDocument' => ['uri' => $uri]]]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 3, 'result' => []]);
+            expect(end($clientInbox)['result'])->toHaveCount(3);
+
+            $proxy->handleClientMessage(['jsonrpc' => '2.0', 'id' => 4, 'method' => 'textDocument/codeLens', 'params' => ['textDocument' => ['uri' => $uri]]]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 4, 'result' => [$lens(2, '0 references')]]);
+            expect(end($clientInbox)['result'])->toHaveCount(3);
+
+            $clientInbox = [];
+            $proxy->handleClientMessage(['jsonrpc' => '2.0', 'id' => 5, 'method' => 'textDocument/diagnostic', 'params' => ['textDocument' => ['uri' => $uri]]]);
+            $proxy->handleUpstreamMessage([
+                'jsonrpc' => '2.0',
+                'id' => 5,
+                'result' => ['kind' => 'full', 'items' => [['range' => ['start' => ['line' => 6, 'character' => 8], 'end' => ['line' => 6, 'character' => 15]], 'severity' => 1, 'code' => 'syntax_error', 'message' => 'Unexpected `}`']]],
+            ]);
+            expect(array_column($clientInbox, 'method'))->not()->toContain('workspace/codeLens/refresh');
+
+            $reducedSrc = str_replace("    public DateTimeImmutable \$end,\n", '', $validSrc);
+            $proxy->handleClientMessage([
+                'jsonrpc' => '2.0',
+                'method' => 'textDocument/didChange',
+                'params' => ['textDocument' => ['uri' => $uri, 'version' => 3], 'contentChanges' => [['text' => $reducedSrc]]],
+            ]);
+            $proxy->handleClientMessage(['jsonrpc' => '2.0', 'id' => 6, 'method' => 'textDocument/codeLens', 'params' => ['textDocument' => ['uri' => $uri]]]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 6, 'result' => [$lens(2, '0 references'), $lens(3, '1 reference')]]);
+            expect(end($clientInbox)['result'])->toHaveCount(3);
+
+            $clientInbox = [];
+            $proxy->handleClientMessage(['jsonrpc' => '2.0', 'id' => 7, 'method' => 'textDocument/diagnostic', 'params' => ['textDocument' => ['uri' => $uri]]]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 7, 'result' => ['kind' => 'full', 'items' => []]]);
+            $refreshMsg = array_values(array_filter($clientInbox, static fn (array $m): bool => ($m['method'] ?? null) === 'workspace/codeLens/refresh'));
+            expect($refreshMsg)->toHaveCount(1);
+
+            $upstreamInbox = [];
+            $proxy->handleClientMessage(['jsonrpc' => '2.0', 'id' => $refreshMsg[0]['id'], 'result' => null]);
+            expect($upstreamInbox)->toBe([]);
+
+            $proxy->handleClientMessage(['jsonrpc' => '2.0', 'id' => 8, 'method' => 'textDocument/codeLens', 'params' => ['textDocument' => ['uri' => $uri]]]);
+            $proxy->handleUpstreamMessage(['jsonrpc' => '2.0', 'id' => 8, 'result' => [$lens(2, '0 references'), $lens(3, '1 reference')]]);
+            expect(end($clientInbox)['result'])->toHaveCount(2);
+        } finally {
+            ShadowWorkspace::deleteDirectorySafe($shadowDir);
+            ShadowWorkspace::deleteDirectorySafe($projectDir);
+        }
+    });
 });
