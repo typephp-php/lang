@@ -206,6 +206,11 @@ final class Transpiler
      */
     private array $classPropMap = [];
 
+    /**
+     * @var 'class'|'interface'|'trait'|'enum'|null
+     */
+    private ?string $currentClassKind = null;
+
     private bool $hasThisScope = false;
 
     private int $enclosingScopeStartIdx = 0;
@@ -800,8 +805,9 @@ final class Transpiler
      * Scans the expression body of an arrow function (`=> expr`) using active template and alias scopes,
      * stopping before any unmatched `,`, `;`, `)`, `]`, or `}`.
      */
-    private function scanArrowBody(): void
+    private function scanArrowBody(?int &$lastExprEndOffset = null): void
     {
+        $lastExprEndOffset = null;
         $stream = $this->stream;
         $stream->skipTrivia();
         if ($stream->currentId() !== \T_DOUBLE_ARROW) {
@@ -844,6 +850,7 @@ final class Transpiler
                     $pendingAttrStartOffset = $tok->pos;
                 }
                 $stream->skipAttributeGroups();
+                $lastExprEndOffset = $stream->currentOffset();
 
                 continue;
             }
@@ -853,6 +860,7 @@ final class Transpiler
                 $pendingAttrStartOffset = null;
                 $parenDepth++;
                 $stream->advance();
+                $lastExprEndOffset = $tok->pos + 1;
 
                 continue;
             }
@@ -862,6 +870,7 @@ final class Transpiler
                 $pendingAttrStartOffset = null;
                 $parenDepth--;
                 $stream->advance();
+                $lastExprEndOffset = $tok->pos + 1;
 
                 continue;
             }
@@ -871,6 +880,7 @@ final class Transpiler
                 $pendingAttrStartOffset = null;
                 $bracketDepth++;
                 $stream->advance();
+                $lastExprEndOffset = $tok->pos + 1;
 
                 continue;
             }
@@ -880,6 +890,7 @@ final class Transpiler
                 $pendingAttrStartOffset = null;
                 $bracketDepth--;
                 $stream->advance();
+                $lastExprEndOffset = $tok->pos + 1;
 
                 continue;
             }
@@ -889,6 +900,7 @@ final class Transpiler
                 $pendingAttrStartOffset = null;
                 $ternaryDepth++;
                 $stream->advance();
+                $lastExprEndOffset = $tok->pos + 1;
 
                 continue;
             }
@@ -898,6 +910,7 @@ final class Transpiler
                 $pendingAttrStartOffset = null;
                 $ternaryDepth--;
                 $stream->advance();
+                $lastExprEndOffset = $tok->pos + 1;
 
                 continue;
             }
@@ -915,6 +928,7 @@ final class Transpiler
                 } finally {
                     $this->scopeKind = $prevScope;
                 }
+                $lastExprEndOffset = $stream->currentOffset();
 
                 continue;
             }
@@ -923,6 +937,7 @@ final class Transpiler
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
                 $this->processAnonymousClass();
+                $lastExprEndOffset = $stream->currentOffset();
 
                 continue;
             }
@@ -940,6 +955,7 @@ final class Transpiler
             ) {
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
+                $lastExprEndOffset = $stream->currentOffset();
 
                 continue;
             }
@@ -964,6 +980,7 @@ final class Transpiler
                 )) {
                     $pendingAttrStartIdx = null;
                     $pendingAttrStartOffset = null;
+                    $lastExprEndOffset = $stream->currentOffset();
 
                     continue;
                 }
@@ -981,6 +998,8 @@ final class Transpiler
 
                 try {
                     if ($this->tryProcessDeclaration($attrIdx, $attrOffset)) {
+                        $lastExprEndOffset = $stream->currentOffset();
+
                         continue;
                     }
                 } finally {
@@ -991,6 +1010,7 @@ final class Transpiler
             if ($this->tryProcessExpressionToken()) {
                 $pendingAttrStartIdx = null;
                 $pendingAttrStartOffset = null;
+                $lastExprEndOffset = $stream->currentOffset();
 
                 continue;
             }
@@ -998,6 +1018,7 @@ final class Transpiler
             $pendingAttrStartIdx = null;
             $pendingAttrStartOffset = null;
             $stream->advance();
+            $lastExprEndOffset = $tok->pos + \strlen($tok->text);
         }
     }
 
@@ -1022,6 +1043,7 @@ final class Transpiler
         }
 
         $isStatic = false;
+        $isAbstract = false;
         $hasModifiers = false;
 
         while (true) {
@@ -1034,6 +1056,8 @@ final class Transpiler
                 $hasModifiers = true;
                 if ($curr->id === \T_STATIC) {
                     $isStatic = true;
+                } elseif ($curr->id === \T_ABSTRACT) {
+                    $isAbstract = true;
                 }
                 $stream->advance();
                 $stream->skipTrivia();
@@ -1125,6 +1149,7 @@ final class Transpiler
                     $existingDoc,
                     $this->scopeKind === 'classlike',
                     $isStatic,
+                    $isAbstract,
                 );
             }
 
@@ -1207,6 +1232,7 @@ final class Transpiler
         $prevClassParents = $this->classParents;
         $prevClassMethods = $this->classMethodMap;
         $prevClassProps = $this->classPropMap;
+        $prevClassKind = $this->currentClassKind;
         $prevHasThis = $this->hasThisScope;
         $prevReferenced = $this->referencedFileAliases;
         $prevLocalDeclared = $this->localDeclaredAliases;
@@ -1226,6 +1252,12 @@ final class Transpiler
         $this->classParents = [];
         $this->classMethodMap = [];
         $this->classPropMap = [];
+        $this->currentClassKind = match ($kindTok?->id) {
+            \T_INTERFACE => 'interface',
+            \T_TRAIT => 'trait',
+            \T_ENUM => 'enum',
+            default => 'class',
+        };
         $this->hasThisScope = false;
         $this->typedVars = [];
         $this->inAnonymousClass = false;
@@ -1604,6 +1636,7 @@ final class Transpiler
             $this->classParents = $prevClassParents;
             $this->classMethodMap = $prevClassMethods;
             $this->classPropMap = $prevClassProps;
+            $this->currentClassKind = $prevClassKind;
             $this->hasThisScope = $prevHasThis;
             $this->localDeclaredAliases = $prevLocalDeclared;
             $this->enclosingScopeStartIdx = $prevScopeStartIdx;
@@ -1675,6 +1708,7 @@ final class Transpiler
         $prevClassParents = $this->classParents;
         $prevClassMethods = $this->classMethodMap;
         $prevClassProps = $this->classPropMap;
+        $prevClassKind = $this->currentClassKind;
         $prevHasThis = $this->hasThisScope;
         $prevReferenced = $this->referencedFileAliases;
         $prevLocalDeclared = $this->localDeclaredAliases;
@@ -1694,6 +1728,7 @@ final class Transpiler
         $this->classParents = [];
         $this->classMethodMap = [];
         $this->classPropMap = [];
+        $this->currentClassKind = 'class';
         $this->hasThisScope = false;
         $this->typedVars = [];
         $this->inAnonymousClass = true;
@@ -1789,6 +1824,7 @@ final class Transpiler
             $this->classParents = $prevClassParents;
             $this->classMethodMap = $prevClassMethods;
             $this->classPropMap = $prevClassProps;
+            $this->currentClassKind = $prevClassKind;
             $this->hasThisScope = $prevHasThis;
             $this->localDeclaredAliases = $prevLocalDeclared;
             $this->enclosingScopeStartIdx = $prevScopeStartIdx;
@@ -2002,6 +2038,7 @@ final class Transpiler
         ?PhpToken $existingDoc,
         bool $isMethod,
         bool $isStatic,
+        bool $isAbstract = false,
     ): void {
         $stream = $this->stream;
         $stream->advance();
@@ -2103,9 +2140,11 @@ final class Transpiler
                 $this->classMethodMap[strtolower($methodName)] = $paramMixedFlags;
             }
 
+            /** @var TypeExpression|null $parsedReturnType */
+            $parsedReturnType = null;
             $stream->skipTrivia();
             if ($stream->currentText() === ':') {
-                $retTag = $this->processReturnType();
+                $retTag = $this->processReturnType($parsedReturnType);
                 if ($retTag !== null) {
                     $this->headerTags[] = $retTag;
                 }
@@ -2124,6 +2163,14 @@ final class Transpiler
                 $this->scanBlock(stopAtCloseBrace: true);
             } elseif ($afterSig !== null && $afterSig->text === ';') {
                 $stream->advance();
+            } elseif ($afterSig !== null && $afterSig->id === \T_DOUBLE_ARROW) {
+                $this->processShortFunctionBody(
+                    $afterSig,
+                    $parsedReturnType,
+                    isNamed: true,
+                    methodName: $isMethod ? $methodName : null,
+                    isAbstract: $isAbstract,
+                );
             }
 
             if ($isTopLevelDecl) {
@@ -2146,6 +2193,134 @@ final class Transpiler
             if ($isTopLevelDecl) {
                 $this->referencedFileAliases = $prevReferenced;
             }
+        }
+    }
+
+    /**
+     * Lowers a short function or closure body (`=> expr;` or `=> expr`) to `{ return expr; }`
+     * while preserving exact 1:1 line numbers.
+     *
+     * @throws TranspileError
+     */
+    private function processShortFunctionBody(
+        PhpToken $arrowTok,
+        ?TypeExpression $parsedReturnType,
+        bool $isNamed,
+        ?string $methodName = null,
+        bool $isAbstract = false,
+    ): void {
+        $stream = $this->stream;
+        $arrowStart = $arrowTok->pos;
+        $arrowEnd = $arrowStart + \strlen($arrowTok->text);
+        $hasError = false;
+
+        if ($isNamed && $methodName !== null) {
+            $lowerMethod = strtolower($methodName);
+            if ($isAbstract) {
+                $hasError = true;
+                $this->reportOrThrow(new TranspileError(
+                    "Abstract method '{$methodName}()' cannot declare a short function body (`=>`)",
+                    $stream->sourceFile(),
+                    $arrowTok->line,
+                    'invalid_short_function',
+                    $arrowStart,
+                    $arrowEnd,
+                ));
+            } elseif ($this->currentClassKind === 'interface') {
+                $hasError = true;
+                $this->reportOrThrow(new TranspileError(
+                    "Interface method '{$methodName}()' cannot declare a short function body (`=>`)",
+                    $stream->sourceFile(),
+                    $arrowTok->line,
+                    'invalid_short_function',
+                    $arrowStart,
+                    $arrowEnd,
+                ));
+            } elseif ($lowerMethod === '__construct' || $lowerMethod === '__destruct') {
+                $hasError = true;
+                $this->reportOrThrow(new TranspileError(
+                    "Method '{$methodName}()' cannot use short function syntax (`=>`) because it cannot return a value",
+                    $stream->sourceFile(),
+                    $arrowTok->line,
+                    'invalid_short_function',
+                    $arrowStart,
+                    $arrowEnd,
+                ));
+            }
+        }
+
+        if (
+            ! $hasError
+            && $parsedReturnType !== null
+            && TypeParser::isReturnOnlyType($parsedReturnType->phpDocType, $this->templates, $this->aliasNativeTypes)
+        ) {
+            $retName = TphpSyntax::unwrapOuterParens(trim($parsedReturnType->phpDocType));
+            $hasError = true;
+            $this->reportOrThrow(new TranspileError(
+                "Short function syntax (`=>`) cannot be used with return type '{$retName}'; use a block body `{ ... }` instead",
+                $stream->sourceFile(),
+                $parsedReturnType->startLine,
+                'invalid_short_function',
+                $parsedReturnType->startOffset,
+                $parsedReturnType->endOffset,
+            ));
+        }
+
+        $lastExprEndOffset = null;
+        $this->scanArrowBody($lastExprEndOffset);
+
+        if ($lastExprEndOffset === null) {
+            $this->reportOrThrow(new TranspileError(
+                'Expected expression after `=>` in short function body',
+                $stream->sourceFile(),
+                $arrowTok->line,
+                'missing_short_function_expression',
+                $arrowStart,
+                $arrowEnd,
+            ));
+
+            if ($isNamed && $stream->currentText() === ';') {
+                $stream->advance();
+            }
+
+            return;
+        }
+
+        if ($isNamed) {
+            $semiTok = $stream->current();
+            if ($semiTok === null || $semiTok->text !== ';') {
+                $this->reportOrThrow(new TranspileError(
+                    'Expected `;` at end of short function body',
+                    $stream->sourceFile(),
+                    $stream->currentLine(),
+                    'missing_semicolon',
+                    $lastExprEndOffset,
+                    $lastExprEndOffset,
+                ));
+
+                return;
+            }
+
+            if (! $hasError) {
+                $nextByte = $this->source[$arrowEnd] ?? '';
+                $arrowReplacement = ($nextByte === '' || $nextByte === ' ' || $nextByte === "\t" || $nextByte === "\n" || $nextByte === "\r")
+                    ? '{ return'
+                    : '{ return ';
+                $this->patches->add($arrowStart, $arrowEnd, $arrowReplacement);
+                $this->patches->add($semiTok->pos, $semiTok->pos + 1, '; }');
+            }
+            $stream->advance();
+
+            return;
+        }
+
+        if (! $hasError) {
+            $nextByte = $this->source[$arrowEnd] ?? '';
+            $arrowReplacement = ($nextByte === '' || $nextByte === ' ' || $nextByte === "\t" || $nextByte === "\n" || $nextByte === "\r")
+                ? '{ return'
+                : '{ return ';
+            $this->patches->add($arrowStart, $arrowEnd, $arrowReplacement);
+            $this->patches->add($lastExprEndOffset, $lastExprEndOffset, '; }');
         }
     }
 
@@ -2286,6 +2461,12 @@ final class Transpiler
             if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
                 $stream->advance();
                 $this->scanBlock(stopAtCloseBrace: true);
+            } elseif ($openBrace !== null && $openBrace->id === \T_DOUBLE_ARROW) {
+                $this->processShortFunctionBody(
+                    $openBrace,
+                    $parsedReturnType,
+                    isNamed: false,
+                );
             }
 
             if ($isTopLevelDecl) {

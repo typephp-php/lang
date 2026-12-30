@@ -1229,6 +1229,11 @@ abstract class TphpWalker
                 $this->scanBlock(stopAtCloseBrace: true);
             } elseif ($afterSig !== null && $afterSig->text === ';') {
                 $stream->advance();
+            } elseif ($afterSig !== null && $afterSig->id === \T_DOUBLE_ARROW) {
+                $this->scanArrowBody();
+                if ($stream->currentText() === ';') {
+                    $stream->advance();
+                }
             }
         } finally {
             $this->onExitCallable();
@@ -1292,6 +1297,8 @@ abstract class TphpWalker
             if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
                 $stream->advance();
                 $this->scanBlock(stopAtCloseBrace: true);
+            } elseif ($openBrace !== null && $openBrace->id === \T_DOUBLE_ARROW) {
+                $this->scanArrowBody();
             }
         } finally {
             $this->onExitCallable();

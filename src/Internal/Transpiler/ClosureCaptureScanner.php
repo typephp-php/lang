@@ -293,7 +293,7 @@ final class ClosureCaptureScanner
                     continue;
                 }
 
-                if ($isFn && $stream->index() < $beforeIdx && $stream->currentId() === \T_DOUBLE_ARROW) {
+                if ($stream->index() < $beforeIdx && $stream->currentId() === \T_DOUBLE_ARROW) {
                     self::skipArrowExpr($stream);
 
                     continue;
@@ -575,6 +575,8 @@ final class ClosureCaptureScanner
                 $bodyTok = $stream->current();
                 if ($bodyTok !== null && TokenStream::isOpenBrace($bodyTok)) {
                     $stream->skipBalanced('{', '}');
+                } elseif ($bodyTok !== null && $bodyTok->id === \T_DOUBLE_ARROW) {
+                    self::skipArrowExpr($stream);
                 }
 
                 continue;
@@ -1523,6 +1525,8 @@ final class ClosureCaptureScanner
         $bodyTok = $stream->current();
         if ($bodyTok !== null && TokenStream::isOpenBrace($bodyTok)) {
             $stream->skipBalanced('{', '}');
+        } elseif ($bodyTok !== null && $bodyTok->id === \T_DOUBLE_ARROW) {
+            self::skipArrowExpr($stream);
         }
     }
 
@@ -1991,6 +1995,7 @@ final class ClosureCaptureScanner
         $brace = 0;
         $angle = 0;
         $prevSig = null;
+        $justClosedParen = false;
 
         while (! $stream->eof()) {
             $stream->skipTrivia();
@@ -2000,7 +2005,18 @@ final class ClosureCaptureScanner
             }
 
             if ($paren === 0 && $bracket === 0 && $brace === 0 && $angle === 0) {
-                if ($t->id === \T_DOUBLE_ARROW || $t->text === ';' || $t->id === \T_USE) {
+                if ($t->id === \T_DOUBLE_ARROW) {
+                    if ($justClosedParen) {
+                        $justClosedParen = false;
+                        $prevSig = $t;
+                        $stream->advance();
+
+                        continue;
+                    }
+
+                    return;
+                }
+                if ($t->text === ';' || $t->id === \T_USE) {
                     return;
                 }
                 if ($t->text === '{') {
@@ -2015,23 +2031,33 @@ final class ClosureCaptureScanner
 
             if ($t->text === '(') {
                 $paren++;
+                $justClosedParen = false;
             } elseif ($t->text === ')' && $paren > 0) {
                 $paren--;
+                $justClosedParen = $paren === 0;
             } elseif ($t->text === '[') {
                 $bracket++;
+                $justClosedParen = false;
             } elseif ($t->text === ']' && $bracket > 0) {
                 $bracket--;
+                $justClosedParen = false;
             } elseif (TokenStream::isOpenBrace($t)) {
                 $brace++;
+                $justClosedParen = false;
             } elseif (TokenStream::isCloseBrace($t) && $brace > 0) {
                 $brace--;
+                $justClosedParen = false;
             } elseif ($t->text === '<') {
                 $angle++;
+                $justClosedParen = false;
             } elseif ($stream->isClosingAngle() && $angle > 0) {
                 $stream->consumeClosingAngle();
                 $angle--;
+                $justClosedParen = false;
 
                 continue;
+            } else {
+                $justClosedParen = $paren === 0 && $bracket === 0 && $brace === 0 && $angle === 0 && TphpSyntax::isCastToken($t->id);
             }
 
             $prevSig = $t;
