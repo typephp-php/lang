@@ -18,7 +18,7 @@ function findLineContaining(string $code, string $needle): int
 
 describe('LineNumberPreservation (Phase 1 -> Phase 2)', function () {
     test('preserves exact 1-to-1 line numbers across Phase 1 Transpiler and Phase 2 TypePHP StreamWrapper', function () {
-        $fixturePath = __DIR__ . '/../../Fixtures/Transpiler/OrderPipeline.tphp';
+        $fixturePath = __DIR__ . '/../../../Fixtures/Transpiler/OrderPipeline.tphp';
         $tphp = (string) file_get_contents($fixturePath);
         $phase1 = Transpiler::transpile($tphp, $fixturePath);
 

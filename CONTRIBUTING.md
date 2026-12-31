@@ -99,12 +99,14 @@ Entries are evaluated in list order when multiple handlers share the same trigge
 
 ## 6. Contributor Test Checklist
 
-For every new or updated syntax feature, add tests covering:
+For every new or updated syntax feature, add tests under `tests/Unit/Features/<FeatureName>/` covering:
 
 1. **Transpiler & `SourceMap`**: normal mode, `lspMode: true`, tolerant error recovery, 1:1 line preservation, and invalid-syntax diagnostics (`TranspileError`).
 2. **Formatter & Sorters**: PER-CS compliance, idempotency (formatting twice produces identical output), and `ClassMethodSorter` / `ClassPropertySorter` interaction.
 3. **LSP**: `TphpWalker` checkers (`GenericArityChecker`, `UnusedTemplateChecker`, `TphpStructureChecker`), `HoverEnricher`, and `CompletionEnricher`.
 4. **Registry invariants**: `tests/Unit/Language/FeatureRegistryTest.php` automatically verifies interface compliance, unique names, and that runtime transpilation never loads `*Formatter` or `*Lsp` classes.
+
+Other unit tests are grouped by subsystem and concern under `tests/Unit/Transpiler/{Core,Syntax,Hardening}/`, `tests/Unit/Formatter/{Core,Sorting}/`, and `tests/Unit/Lsp/{Transport,Diagnostics,Enrichment}/`.
 
 Before opening a PR, run:
 

@@ -176,7 +176,7 @@ describe('ProxyServer: Routing, Lifecycle & Watched Files', function () {
         ;
 
         if (\DIRECTORY_SEPARATOR !== '\\') {
-            $autoload = (string) realpath(__DIR__ . '/../../../vendor/autoload.php');
+            $autoload = (string) realpath(__DIR__ . '/../../../../vendor/autoload.php');
             $runnerCode = 'require ' . var_export($autoload, true) . '; exit(\\TypePHP\\Lang\\Internal\\Lsp\\ProxyServer::runStdio([\\PHP_BINARY, "-r", "stream_get_contents(STDIN);"]));';
 
             $runCase = static function (array $messages) use ($runnerCode): int {
