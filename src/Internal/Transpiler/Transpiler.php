@@ -7475,28 +7475,32 @@ final class Transpiler
                         $stream->skipTrivia();
 
                         $isGeneric = false;
-                        if ($stream->currentText() === '<') {
+                        if (TphpSyntax::isGenericOpenToken($stream->current())) {
                             $isGeneric = true;
-                            $stream->advance();
-                            $angleDepth = 1;
-                            while (! $stream->eof() && $angleDepth > 0) {
-                                $t = $stream->current();
-                                if ($t === null || $t->text === ';') {
-                                    break;
-                                }
-                                if ($t->text === '<') {
-                                    $angleDepth++;
-                                    $stream->advance();
-
-                                    continue;
-                                }
-                                if ($stream->isClosingAngle()) {
-                                    $stream->consumeClosingAngle();
-                                    $angleDepth--;
-
-                                    continue;
-                                }
+                            if ($stream->current()?->id === \T_IS_NOT_EQUAL) {
                                 $stream->advance();
+                            } else {
+                                $stream->advance();
+                                $angleDepth = 1;
+                                while (! $stream->eof() && $angleDepth > 0) {
+                                    $t = $stream->current();
+                                    if ($t === null || $t->text === ';') {
+                                        break;
+                                    }
+                                    if ($t->text === '<') {
+                                        $angleDepth++;
+                                        $stream->advance();
+
+                                        continue;
+                                    }
+                                    if ($stream->isClosingAngle()) {
+                                        $stream->consumeClosingAngle();
+                                        $angleDepth--;
+
+                                        continue;
+                                    }
+                                    $stream->advance();
+                                }
                             }
                             $stream->skipTrivia();
                         }
@@ -7784,12 +7788,6 @@ final class Transpiler
     }
 
     /**
-     * Throws a `TranspileError` for a forbidden `<...>` / `<>` generic template declaration
-     * positioned at the current stream cursor.
-     *
-     * @throws TranspileError
-     */
-    /**
      * @throws TranspileError
      */
     private function assertNotReturnOnlyType(TypeExpression $type, string $slotLabel): void
@@ -7810,6 +7808,12 @@ final class Transpiler
         );
     }
 
+    /**
+     * Throws a `TranspileError` for a forbidden `<...>` / `<>` generic template declaration
+     * positioned at the current stream cursor.
+     *
+     * @throws TranspileError
+     */
     private function throwForbiddenGenericSpan(string $errorCode, string $message): never
     {
         $stream = $this->stream;
