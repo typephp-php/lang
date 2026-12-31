@@ -694,7 +694,10 @@ final class TypeParser
 
         $cp = $stream->checkpoint();
         $stream->skipTrivia();
-        if ($stream->currentId() === \T_DOUBLE_ARROW) {
+        if (
+            $stream->currentId() === \T_DOUBLE_ARROW
+            && ! ($isBareReturn && self::isReturnOnlyType($innerName, $templates, $aliasNativeTypes))
+        ) {
             $stream->advance();
             $stream->skipTrivia();
 
