@@ -326,8 +326,9 @@ final class Transpiler
     {
         $stream = $this->stream;
         $patches = $this->patches;
-        $statementByKeyword = FeatureRegistry::statementHandlersByKeyword();
-        $statementByToken = FeatureRegistry::statementHandlersByToken();
+        $scopeKeywords = FeatureRegistry::statementHandlersByScopeAndKeyword()[$this->scopeKind];
+        $scopeTokens = FeatureRegistry::statementHandlersByScopeAndToken()[$this->scopeKind];
+        $scopeFallbacks = FeatureRegistry::fallbackStatementHandlersByScope()[$this->scopeKind];
         $atStatementStart = true;
         $expectingCaseColon = false;
         $caseParenDepth = 0;
@@ -578,12 +579,9 @@ final class Transpiler
             try {
                 if ($atStatementStart && $tok->id === \T_STRING) {
                     $lower = strtolower($tok->text);
-                    if (isset($statementByKeyword[$lower])) {
-                        foreach ($statementByKeyword[$lower] as $handler) {
-                            if (
-                                \in_array($this->scopeKind, $handler::scopes(), true)
-                                && $handler->handleStatement($this->ctx, $pendingAttrStartIdx, $pendingAttrStartOffset)
-                            ) {
+                    if (isset($scopeKeywords[$lower])) {
+                        foreach ($scopeKeywords[$lower] as $handler) {
+                            if ($handler->handleStatement($this->ctx, $pendingAttrStartIdx, $pendingAttrStartOffset)) {
                                 $pendingAttrStartIdx = null;
                                 $pendingAttrStartOffset = null;
                                 $atStatementStart = true;
@@ -594,12 +592,9 @@ final class Transpiler
                     }
                 }
 
-                if ($atStatementStart && isset($statementByToken[$tok->id])) {
-                    foreach ($statementByToken[$tok->id] as $handler) {
-                        if (
-                            \in_array($this->scopeKind, $handler::scopes(), true)
-                            && $handler->handleStatement($this->ctx, $pendingAttrStartIdx, $pendingAttrStartOffset)
-                        ) {
+                if ($atStatementStart && $scopeTokens !== [] && isset($scopeTokens[$tok->id])) {
+                    foreach ($scopeTokens[$tok->id] as $handler) {
+                        if ($handler->handleStatement($this->ctx, $pendingAttrStartIdx, $pendingAttrStartOffset)) {
                             $pendingAttrStartIdx = null;
                             $pendingAttrStartOffset = null;
                             $atStatementStart = true;
@@ -710,12 +705,9 @@ final class Transpiler
                     }
                 }
 
-                if ($atStatementStart && $this->scopeKind !== 'classlike') {
-                    foreach (FeatureRegistry::fallbackStatementHandlers() as $fallbackHandler) {
-                        if (
-                            \in_array($this->scopeKind, $fallbackHandler::scopes(), true)
-                            && $fallbackHandler->handleStatement($this->ctx, $pendingAttrStartIdx, $pendingAttrStartOffset)
-                        ) {
+                if ($atStatementStart && $scopeFallbacks !== []) {
+                    foreach ($scopeFallbacks as $fallbackHandler) {
+                        if ($fallbackHandler->handleStatement($this->ctx, $pendingAttrStartIdx, $pendingAttrStartOffset)) {
                             $pendingAttrStartIdx = null;
                             $pendingAttrStartOffset = null;
                             $atStatementStart = false;

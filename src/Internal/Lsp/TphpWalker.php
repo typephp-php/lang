@@ -419,6 +419,8 @@ abstract class TphpWalker
         $expectingForeachParen = false;
         $foreachParenDepth = 0;
         $inForeachAs = false;
+        $scopeKeywords = FeatureRegistry::walkerHandlersByScopeAndKeyword()[$this->scopeKind];
+        $scopeFallbacks = FeatureRegistry::fallbackWalkerHandlersByScope()[$this->scopeKind];
 
         try {
             while (! $stream->eof()) {
@@ -661,10 +663,9 @@ abstract class TphpWalker
 
                 if ($atStatementStart && $tok->id === \T_STRING) {
                     $lower = strtolower($tok->text);
-                    $walkerByKeyword = FeatureRegistry::walkerHandlersByKeyword();
-                    if (isset($walkerByKeyword[$lower])) {
-                        foreach ($walkerByKeyword[$lower] as $handler) {
-                            if (\in_array($this->scopeKind, $handler::scopes(), true) && $handler->handleStatement($this->walkerContext)) {
+                    if (isset($scopeKeywords[$lower])) {
+                        foreach ($scopeKeywords[$lower] as $handler) {
+                            if ($handler->handleStatement($this->walkerContext)) {
                                 $atStatementStart = true;
 
                                 continue 2;
@@ -726,9 +727,9 @@ abstract class TphpWalker
                     }
                 }
 
-                if ($atStatementStart && $this->scopeKind !== 'classlike') {
-                    foreach (FeatureRegistry::fallbackWalkerHandlers() as $fallbackHandler) {
-                        if (\in_array($this->scopeKind, $fallbackHandler::scopes(), true) && $fallbackHandler->handleStatement($this->walkerContext)) {
+                if ($atStatementStart && $scopeFallbacks !== []) {
+                    foreach ($scopeFallbacks as $fallbackHandler) {
+                        if ($fallbackHandler->handleStatement($this->walkerContext)) {
                             $atStatementStart = false;
 
                             continue 2;

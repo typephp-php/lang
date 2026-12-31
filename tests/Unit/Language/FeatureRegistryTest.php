@@ -102,6 +102,21 @@ it('builds deterministic indexed dispatch tables and clears cleanly on reset', f
     expect($walkerByKeyword)->toHaveKeys(['init', 'type', 'import']);
     expect(FeatureRegistry::fallbackWalkerHandlers())->toHaveCount(1);
 
+    $stmtByScopeKw = FeatureRegistry::statementHandlersByScopeAndKeyword();
+    expect($stmtByScopeKw)->toHaveKeys(['file', 'classlike', 'callable', 'hook']);
+    expect($stmtByScopeKw['classlike'])->toHaveKeys(['init', 'type', 'export', 'import']);
+    expect(FeatureRegistry::statementHandlersByScopeAndToken())->toHaveKeys(['file', 'classlike', 'callable', 'hook']);
+    $fallbackByScope = FeatureRegistry::fallbackStatementHandlersByScope();
+    expect($fallbackByScope['classlike'])->toBe([]);
+    expect($fallbackByScope['callable'])->toHaveCount(1);
+
+    $walkerByScopeKw = FeatureRegistry::walkerHandlersByScopeAndKeyword();
+    expect($walkerByScopeKw['classlike'])->toHaveKeys(['init', 'type', 'import']);
+    expect($walkerByScopeKw['file'])->not()->toHaveKey('init');
+    $walkerFallbackByScope = FeatureRegistry::fallbackWalkerHandlersByScope();
+    expect($walkerFallbackByScope['classlike'])->toBe([]);
+    expect($walkerFallbackByScope['callable'])->toHaveCount(1);
+
     FeatureRegistry::reset();
 
     expect(FeatureRegistry::statementHandlersByKeyword())->toHaveKeys(['init', 'type', 'export', 'import']);

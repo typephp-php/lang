@@ -55,14 +55,29 @@ final class FeatureRegistry
     private static ?array $statementByKeyword = null;
 
     /**
+     * @var array<'file'|'classlike'|'callable'|'hook', array<string, list<StatementFeatureHandler>>>|null
+     */
+    private static ?array $statementByScopeAndKeyword = null;
+
+    /**
      * @var array<int, list<StatementFeatureHandler>>|null
      */
     private static ?array $statementByToken = null;
 
     /**
+     * @var array<'file'|'classlike'|'callable'|'hook', array<int, list<StatementFeatureHandler>>>|null
+     */
+    private static ?array $statementByScopeAndToken = null;
+
+    /**
      * @var list<StatementFeatureHandler>|null
      */
     private static ?array $fallbackStatementHandlers = null;
+
+    /**
+     * @var array<'file'|'classlike'|'callable'|'hook', list<StatementFeatureHandler>>|null
+     */
+    private static ?array $fallbackStatementByScope = null;
 
     /**
      * @var array<int, list<CallableBodyFeatureHandler>>|null
@@ -105,6 +120,11 @@ final class FeatureRegistry
     private static ?array $walkerByKeyword = null;
 
     /**
+     * @var array<'file'|'classlike'|'callable'|'hook', array<string, list<LspWalkerFeatureHandler>>>|null
+     */
+    private static ?array $walkerByScopeAndKeyword = null;
+
+    /**
      * @var array<int, list<LspWalkerFeatureHandler>>|null
      */
     private static ?array $walkerByToken = null;
@@ -113,6 +133,11 @@ final class FeatureRegistry
      * @var list<LspWalkerFeatureHandler>|null
      */
     private static ?array $fallbackWalkerHandlers = null;
+
+    /**
+     * @var array<'file'|'classlike'|'callable'|'hook', list<LspWalkerFeatureHandler>>|null
+     */
+    private static ?array $fallbackWalkerByScope = null;
 
     /**
      * @var list<HoverFeatureHandler>|null
@@ -152,6 +177,45 @@ final class FeatureRegistry
 
         /** @var array<string, list<StatementFeatureHandler>> */
         return self::$statementByKeyword;
+    }
+
+    /**
+     * @return array<'file'|'classlike'|'callable'|'hook', array<string, list<StatementFeatureHandler>>>
+     */
+    public static function statementHandlersByScopeAndKeyword(): array
+    {
+        if (self::$statementByScopeAndKeyword === null) {
+            self::buildTranspilerTables();
+        }
+
+        /** @var array<'file'|'classlike'|'callable'|'hook', array<string, list<StatementFeatureHandler>>> */
+        return self::$statementByScopeAndKeyword;
+    }
+
+    /**
+     * @return array<'file'|'classlike'|'callable'|'hook', array<int, list<StatementFeatureHandler>>>
+     */
+    public static function statementHandlersByScopeAndToken(): array
+    {
+        if (self::$statementByScopeAndToken === null) {
+            self::buildTranspilerTables();
+        }
+
+        /** @var array<'file'|'classlike'|'callable'|'hook', array<int, list<StatementFeatureHandler>>> */
+        return self::$statementByScopeAndToken;
+    }
+
+    /**
+     * @return array<'file'|'classlike'|'callable'|'hook', list<StatementFeatureHandler>>
+     */
+    public static function fallbackStatementHandlersByScope(): array
+    {
+        if (self::$fallbackStatementByScope === null) {
+            self::buildTranspilerTables();
+        }
+
+        /** @var array<'file'|'classlike'|'callable'|'hook', list<StatementFeatureHandler>> */
+        return self::$fallbackStatementByScope;
     }
 
     /**
@@ -299,6 +363,32 @@ final class FeatureRegistry
     }
 
     /**
+     * @return array<'file'|'classlike'|'callable'|'hook', array<string, list<LspWalkerFeatureHandler>>>
+     */
+    public static function walkerHandlersByScopeAndKeyword(): array
+    {
+        if (self::$walkerByScopeAndKeyword === null) {
+            self::buildWalkerTables();
+        }
+
+        /** @var array<'file'|'classlike'|'callable'|'hook', array<string, list<LspWalkerFeatureHandler>>> */
+        return self::$walkerByScopeAndKeyword;
+    }
+
+    /**
+     * @return array<'file'|'classlike'|'callable'|'hook', list<LspWalkerFeatureHandler>>
+     */
+    public static function fallbackWalkerHandlersByScope(): array
+    {
+        if (self::$fallbackWalkerByScope === null) {
+            self::buildWalkerTables();
+        }
+
+        /** @var array<'file'|'classlike'|'callable'|'hook', list<LspWalkerFeatureHandler>> */
+        return self::$fallbackWalkerByScope;
+    }
+
+    /**
      * @return array<int, list<LspWalkerFeatureHandler>>
      */
     public static function walkerHandlersByToken(): array
@@ -368,8 +458,11 @@ final class FeatureRegistry
     {
         self::$features = null;
         self::$statementByKeyword = null;
+        self::$statementByScopeAndKeyword = null;
         self::$statementByToken = null;
+        self::$statementByScopeAndToken = null;
         self::$fallbackStatementHandlers = null;
+        self::$fallbackStatementByScope = null;
         self::$callableBodyByToken = null;
         self::$classHeaderHandlers = null;
         self::$shorthandArrowHandlers = null;
@@ -378,8 +471,10 @@ final class FeatureRegistry
         self::$hierarchyHandlers = null;
         self::$formatterHandlers = null;
         self::$walkerByKeyword = null;
+        self::$walkerByScopeAndKeyword = null;
         self::$walkerByToken = null;
         self::$fallbackWalkerHandlers = null;
+        self::$fallbackWalkerByScope = null;
         self::$hoverHandlers = null;
         self::$completionHandlers = null;
     }
@@ -388,10 +483,16 @@ final class FeatureRegistry
     {
         /** @var array<string, list<StatementFeatureHandler>> $byKeyword */
         $byKeyword = [];
+        /** @var array<'file'|'classlike'|'callable'|'hook', array<string, list<StatementFeatureHandler>>> $byScopeAndKeyword */
+        $byScopeAndKeyword = ['file' => [], 'classlike' => [], 'callable' => [], 'hook' => []];
         /** @var array<int, list<StatementFeatureHandler>> $byToken */
         $byToken = [];
+        /** @var array<'file'|'classlike'|'callable'|'hook', array<int, list<StatementFeatureHandler>>> $byScopeAndToken */
+        $byScopeAndToken = ['file' => [], 'classlike' => [], 'callable' => [], 'hook' => []];
         /** @var list<StatementFeatureHandler> $fallbackStatements */
         $fallbackStatements = [];
+        /** @var array<'file'|'classlike'|'callable'|'hook', list<StatementFeatureHandler>> $fallbackByScope */
+        $fallbackByScope = ['file' => [], 'classlike' => [], 'callable' => [], 'hook' => []];
         /** @var array<int, list<CallableBodyFeatureHandler>> $bodyByToken */
         $bodyByToken = [];
         /** @var list<ClassHeaderFeatureHandler> $classHeaders */
@@ -410,16 +511,27 @@ final class FeatureRegistry
                 if ($handler instanceof StatementFeatureHandler) {
                     $keywords = $handler::keywords();
                     $tokenIds = $handler::tokenIds();
+                    $scopes = $handler::scopes();
                     if ($keywords !== []) {
                         foreach ($keywords as $kw) {
-                            $byKeyword[strtolower($kw)][] = $handler;
+                            $lowerKw = strtolower($kw);
+                            $byKeyword[$lowerKw][] = $handler;
+                            foreach ($scopes as $scope) {
+                                $byScopeAndKeyword[$scope][$lowerKw][] = $handler;
+                            }
                         }
                     } elseif ($tokenIds !== []) {
                         foreach ($tokenIds as $tokenId) {
                             $byToken[$tokenId][] = $handler;
+                            foreach ($scopes as $scope) {
+                                $byScopeAndToken[$scope][$tokenId][] = $handler;
+                            }
                         }
                     } else {
                         $fallbackStatements[] = $handler;
+                        foreach ($scopes as $scope) {
+                            $fallbackByScope[$scope][] = $handler;
+                        }
                     }
                 }
 
@@ -452,8 +564,11 @@ final class FeatureRegistry
         }
 
         self::$statementByKeyword = $byKeyword;
+        self::$statementByScopeAndKeyword = $byScopeAndKeyword;
         self::$statementByToken = $byToken;
+        self::$statementByScopeAndToken = $byScopeAndToken;
         self::$fallbackStatementHandlers = $fallbackStatements;
+        self::$fallbackStatementByScope = $fallbackByScope;
         self::$callableBodyByToken = $bodyByToken;
         self::$classHeaderHandlers = $classHeaders;
         self::$shorthandArrowHandlers = $shorthandArrows;
@@ -465,10 +580,14 @@ final class FeatureRegistry
     {
         /** @var array<string, list<LspWalkerFeatureHandler>> $byKeyword */
         $byKeyword = [];
+        /** @var array<'file'|'classlike'|'callable'|'hook', array<string, list<LspWalkerFeatureHandler>>> $byScopeAndKeyword */
+        $byScopeAndKeyword = ['file' => [], 'classlike' => [], 'callable' => [], 'hook' => []];
         /** @var array<int, list<LspWalkerFeatureHandler>> $byToken */
         $byToken = [];
         /** @var list<LspWalkerFeatureHandler> $fallback */
         $fallback = [];
+        /** @var array<'file'|'classlike'|'callable'|'hook', list<LspWalkerFeatureHandler>> $fallbackByScope */
+        $fallbackByScope = ['file' => [], 'classlike' => [], 'callable' => [], 'hook' => []];
 
         foreach (self::features() as $feature) {
             $handlerClass = $feature->walkerHandler();
@@ -479,9 +598,14 @@ final class FeatureRegistry
             $handler = new $handlerClass();
             $keywords = $handler::keywords();
             $tokenIds = $handler::tokenIds();
+            $scopes = $handler::scopes();
             if ($keywords !== []) {
                 foreach ($keywords as $kw) {
-                    $byKeyword[strtolower($kw)][] = $handler;
+                    $lowerKw = strtolower($kw);
+                    $byKeyword[$lowerKw][] = $handler;
+                    foreach ($scopes as $scope) {
+                        $byScopeAndKeyword[$scope][$lowerKw][] = $handler;
+                    }
                 }
             } elseif ($tokenIds !== []) {
                 foreach ($tokenIds as $tokenId) {
@@ -489,11 +613,16 @@ final class FeatureRegistry
                 }
             } else {
                 $fallback[] = $handler;
+                foreach ($scopes as $scope) {
+                    $fallbackByScope[$scope][] = $handler;
+                }
             }
         }
 
         self::$walkerByKeyword = $byKeyword;
+        self::$walkerByScopeAndKeyword = $byScopeAndKeyword;
         self::$walkerByToken = $byToken;
         self::$fallbackWalkerHandlers = $fallback;
+        self::$fallbackWalkerByScope = $fallbackByScope;
     }
 }
