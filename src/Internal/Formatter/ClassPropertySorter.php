@@ -587,6 +587,28 @@ final class ClassPropertySorter
                 continue;
             }
 
+            if ($isMethod && $tok->text === '<') {
+                TphpSyntax::skipAngles($stream);
+
+                continue;
+            }
+
+            if ($isMethod && TokenStream::isIdentifierLike($tok) && strtolower($tok->text) === 'mutates') {
+                $stream->advance();
+                $stream->skipTrivia();
+                if (TphpSyntax::isGenericOpenToken($stream->current())) {
+                    TphpSyntax::skipAngles($stream);
+                } else {
+                    try {
+                        TypeParser::parse($stream, [], [], isProperty: false, isReturn: true, deferUnknownError: true);
+                    } catch (TranspileError) {
+                        return null;
+                    }
+                }
+
+                continue;
+            }
+
             if ($isMethod && $tok->text === ':') {
                 $stream->advance();
                 $stream->skipTrivia();

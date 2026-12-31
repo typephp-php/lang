@@ -124,6 +124,7 @@ final class GenericArityChecker extends TphpWalker
         '\closure' => true,
         'callable' => true,
         'pure-callable' => true,
+        'pure-closure' => true,
         'static-closure' => true,
         'static-pure-closure' => true,
         'new' => true,

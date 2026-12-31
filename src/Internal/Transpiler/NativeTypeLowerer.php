@@ -73,6 +73,7 @@ final class NativeTypeLowerer
         'static' => 'static',
         'parent' => 'parent',
 
+        'pure-closure' => '\Closure',
         'static-closure' => '\Closure',
         'static-pure-closure' => '\Closure',
 

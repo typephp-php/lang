@@ -36,11 +36,25 @@ final class SourceMap
     private readonly array $relocationsByGen;
 
     /**
+     * Prefix-max of `genEnd` over `$relocationsByGen` for exact early pruning of nested spans.
+     *
+     * @var list<int>
+     */
+    private readonly array $relocationsByGenMaxEnd;
+
+    /**
      * Lazily built relocations sorted stably by `srcStart` ascending for O(log M) forward lookups.
      *
      * @var list<SpanMapping>|null
      */
     private ?array $relocationsBySrc = null;
+
+    /**
+     * Lazily built prefix-max of `srcEnd` over `$relocationsBySrc`.
+     *
+     * @var list<int>|null
+     */
+    private ?array $relocationsBySrcMaxEnd = null;
 
     /**
      * @param list<SpanMapping> $segments
@@ -57,6 +71,7 @@ final class SourceMap
         $this->sourceLineStarts = self::computeLineStarts($source);
         $this->generatedLineStarts = self::computeLineStarts($generated);
         $this->relocationsByGen = self::ensureSortedByKey($relocations, 'genStart');
+        $this->relocationsByGenMaxEnd = self::computePrefixMaxEnd($this->relocationsByGen, 'genEnd');
     }
 
     /**
@@ -242,13 +257,14 @@ final class SourceMap
     public function findRelocationContaining(int $genStart, int $genEnd): ?array
     {
         $rels = $this->relocationsByGen;
+        $maxEnds = $this->relocationsByGenMaxEnd;
         $idx = self::findLastSpanByKey($rels, 'genStart', $genStart, strictLess: false);
 
         while ($idx >= 0) {
-            $rel = $rels[$idx];
-            if ($rel['genEnd'] < $genEnd) {
+            if ($maxEnds[$idx] < $genEnd) {
                 break;
             }
+            $rel = $rels[$idx];
             if ($genStart >= $rel['genStart'] && $genEnd <= $rel['genEnd']) {
                 return $rel;
             }
@@ -272,8 +288,13 @@ final class SourceMap
 
     private function findRelocatedGeneratedOffset(int $sourceOffset): ?int
     {
-        $this->relocationsBySrc ??= self::ensureSortedByKey($this->relocations, 'srcStart');
+        if ($this->relocationsBySrc === null) {
+            $this->relocationsBySrc = self::ensureSortedByKey($this->relocations, 'srcStart');
+            $this->relocationsBySrcMaxEnd = self::computePrefixMaxEnd($this->relocationsBySrc, 'srcEnd');
+        }
         $rels = $this->relocationsBySrc;
+        /** @var list<int> $maxEnds */
+        $maxEnds = $this->relocationsBySrcMaxEnd;
         $idx = self::findLastSpanByKey($rels, 'srcStart', $sourceOffset, strictLess: false);
 
         if ($idx < 0) {
@@ -282,10 +303,13 @@ final class SourceMap
 
         $match = null;
         for ($i = $idx; $i >= 0; $i--) {
+            if ($maxEnds[$i] <= $sourceOffset) {
+                break;
+            }
             $rel = $rels[$i];
             if ($sourceOffset >= $rel['srcStart'] && $sourceOffset < $rel['srcEnd']) {
                 $match = $rel;
-            } elseif ($rel['srcStart'] < $rels[$idx]['srcStart'] && $rel['srcEnd'] <= $sourceOffset) {
+
                 break;
             }
         }
@@ -298,17 +322,14 @@ final class SourceMap
         }
 
         if ($this->isInsideMutatedSegment($sourceOffset)) {
-            $endMatch = null;
             for ($i = $idx; $i >= 0; $i--) {
-                $rel = $rels[$i];
-                if ($sourceOffset === $rel['srcEnd']) {
-                    $endMatch = $rel;
-                } elseif ($rel['srcStart'] < $rels[$idx]['srcStart'] && $rel['srcEnd'] < $sourceOffset) {
+                if ($maxEnds[$i] < $sourceOffset) {
                     break;
                 }
-            }
-            if ($endMatch !== null) {
-                return $endMatch['genEnd'];
+                $rel = $rels[$i];
+                if ($sourceOffset === $rel['srcEnd']) {
+                    return $rel['genEnd'];
+                }
             }
         }
 
@@ -318,11 +339,17 @@ final class SourceMap
     private function findRelocatedSourceOffset(int $generatedOffset, bool $isRangeEnd): ?int
     {
         $rels = $this->relocationsByGen;
+        $maxEnds = $this->relocationsByGenMaxEnd;
 
         if ($isRangeEnd) {
             $prevIdx = self::findLastSpanByKey($rels, 'genStart', $generatedOffset, strictLess: true);
-            if ($prevIdx >= 0 && $rels[$prevIdx]['genEnd'] === $generatedOffset) {
-                return $rels[$prevIdx]['srcEnd'];
+            for ($i = $prevIdx; $i >= 0; $i--) {
+                if ($maxEnds[$i] < $generatedOffset) {
+                    break;
+                }
+                if ($rels[$i]['genEnd'] === $generatedOffset) {
+                    return $rels[$i]['srcEnd'];
+                }
             }
         }
 
@@ -331,27 +358,28 @@ final class SourceMap
             return null;
         }
 
-        $rel = $rels[$idx];
-        if ($generatedOffset < $rel['genEnd']) {
-            if ($isRangeEnd && $generatedOffset === $rel['genStart']) {
-                return null;
+        $endMatch = null;
+        for ($i = $idx; $i >= 0; $i--) {
+            if ($maxEnds[$i] < $generatedOffset) {
+                break;
             }
+            $rel = $rels[$i];
+            if ($generatedOffset < $rel['genEnd']) {
+                if ($isRangeEnd && $generatedOffset === $rel['genStart']) {
+                    continue;
+                }
 
-            $relative = $generatedOffset - $rel['genStart'];
-            $maxSrc = max($rel['srcStart'], $rel['srcEnd'] - 1);
+                $relative = $generatedOffset - $rel['genStart'];
+                $maxSrc = max($rel['srcStart'], $rel['srcEnd'] - 1);
 
-            return min($rel['srcStart'] + $relative, $maxSrc);
+                return min($rel['srcStart'] + $relative, $maxSrc);
+            }
+            if ($endMatch === null && $generatedOffset === $rel['genEnd']) {
+                $endMatch = $rel['srcEnd'];
+            }
         }
 
-        if ($generatedOffset === $rel['genEnd']) {
-            return $rel['srcEnd'];
-        }
-
-        if ($idx > 0 && $rels[$idx - 1]['genEnd'] === $generatedOffset) {
-            return $rels[$idx - 1]['srcEnd'];
-        }
-
-        return null;
+        return $endMatch;
     }
 
     private function isInsideMutatedSegment(int $sourceOffset): bool
@@ -438,6 +466,28 @@ final class SourceMap
         usort($copy, static fn (array $a, array $b): int => $a[$key] <=> $b[$key]);
 
         return $copy;
+    }
+
+    /**
+     * @param list<SpanMapping> $spans
+     * @param 'srcEnd'|'genEnd' $key
+     *
+     * @return list<int>
+     */
+    private static function computePrefixMaxEnd(array $spans, string $key): array
+    {
+        /** @var list<int> $maxEnds */
+        $maxEnds = [];
+        $running = 0;
+
+        foreach ($spans as $span) {
+            if ($span[$key] > $running) {
+                $running = $span[$key];
+            }
+            $maxEnds[] = $running;
+        }
+
+        return $maxEnds;
     }
 
     /**

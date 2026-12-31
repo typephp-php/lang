@@ -142,8 +142,37 @@ final class TphpSyntax
         'pure-callable' => true,
         'closure' => true,
         '\closure' => true,
+        'pure-closure' => true,
         'static-closure' => true,
         'static-pure-closure' => true,
+    ];
+
+    private const KNOWN_DOC_TAGS = [
+        '@param' => true,
+        '@param-out' => true,
+        '@return' => true,
+        '@var' => true,
+        '@template' => true,
+        '@template-covariant' => true,
+        '@template-contravariant' => true,
+        '@type' => true,
+        '@import-type' => true,
+        '@extends' => true,
+        '@implements' => true,
+        '@use' => true,
+        '@self-out' => true,
+        '@this-out' => true,
+        '@throws' => true,
+        '@property' => true,
+        '@property-read' => true,
+        '@property-write' => true,
+        '@method' => true,
+        '@mixin' => true,
+        '@deprecated' => true,
+        '@see' => true,
+        '@template-bind' => true,
+        '@typephp-ignore' => true,
+        '@typephp-disable' => true,
     ];
 
     public static function isModifierToken(PhpToken $tok): bool
@@ -722,7 +751,7 @@ final class TphpSyntax
 
     /**
      * Extracts normalized PHPDoc `@tag` chunks (stripping `@phpstan-` / `@psalm-` prefixes)
-     * without regexes.
+     * without regexes, keeping `@` mentions inside prose descriptions and quoted literals intact.
      *
      * @return list<array{tag: string, body: string}>
      */
@@ -745,8 +774,7 @@ final class TphpSyntax
                 continue;
             }
 
-            foreach (explode(' @', $trimmed) as $idx => $part) {
-                $chunk = $idx === 0 ? $part : ('@' . $part);
+            foreach (self::splitInlineDocTags($trimmed) as $chunk) {
                 $spacePos = strcspn($chunk, " \t");
                 $tagName = strtolower(substr($chunk, 0, $spacePos));
                 $body = ltrim(substr($chunk, $spacePos));
@@ -762,6 +790,315 @@ final class TphpSyntax
         }
 
         return $tags;
+    }
+
+    /**
+     * Splits a single trimmed PHPDoc tag line into squished `@tag ...` chunks only at valid
+     * structured tag boundaries, never splitting inside quoted literals, balanced delimiters,
+     * or freeform prose descriptions.
+     *
+     * @return list<string>
+     */
+    public static function splitInlineDocTags(string $trimmedLine): array
+    {
+        $len = \strlen($trimmedLine);
+        if ($len === 0 || $trimmedLine[0] !== '@') {
+            return [];
+        }
+
+        /** @var list<string> $chunks */
+        $chunks = [];
+        $pos = 0;
+
+        while ($pos < $len) {
+            $tagStart = $pos;
+            $nameEnd = $pos + 1;
+            while ($nameEnd < $len && (ctype_alnum($trimmedLine[$nameEnd]) || $trimmedLine[$nameEnd] === '-' || $trimmedLine[$nameEnd] === '_')) {
+                $nameEnd++;
+            }
+
+            $rawTag = strtolower(substr($trimmedLine, $tagStart, $nameEnd - $tagStart));
+            $normTag = self::normalizeDocTagName($rawTag);
+            $cursor = self::skipHorizontalSpaces($trimmedLine, $nameEnd, $len);
+
+            if ($cursor >= $len) {
+                $chunks[] = rtrim(substr($trimmedLine, $tagStart));
+
+                break;
+            }
+
+            if (self::isKnownDocTagAt($trimmedLine, $cursor, $len)) {
+                $chunks[] = rtrim(substr($trimmedLine, $tagStart, $cursor - $tagStart));
+                $pos = $cursor;
+
+                continue;
+            }
+
+            $afterPayload = self::advancePastStructuredTagPayload($trimmedLine, $normTag, $cursor, $len);
+            if ($afterPayload !== null) {
+                $nextPos = self::skipHorizontalSpaces($trimmedLine, $afterPayload, $len);
+                if ($nextPos < $len && self::isKnownDocTagAt($trimmedLine, $nextPos, $len)) {
+                    $chunks[] = rtrim(substr($trimmedLine, $tagStart, $afterPayload - $tagStart));
+                    $pos = $nextPos;
+
+                    continue;
+                }
+            }
+
+            $chunks[] = rtrim(substr($trimmedLine, $tagStart));
+
+            break;
+        }
+
+        return $chunks;
+    }
+
+    private static function normalizeDocTagName(string $lowerTag): string
+    {
+        if (str_starts_with($lowerTag, '@phpstan-')) {
+            return '@' . substr($lowerTag, 9);
+        }
+        if (str_starts_with($lowerTag, '@psalm-')) {
+            return '@' . substr($lowerTag, 7);
+        }
+
+        return $lowerTag;
+    }
+
+    private static function isKnownDocTagAt(string $line, int $pos, int $len): bool
+    {
+        if ($pos >= $len || $line[$pos] !== '@') {
+            return false;
+        }
+
+        $end = $pos + 1;
+        while ($end < $len && (ctype_alnum($line[$end]) || $line[$end] === '-' || $line[$end] === '_')) {
+            $end++;
+        }
+
+        if ($end <= $pos + 1) {
+            return false;
+        }
+
+        if ($end < $len && $line[$end] !== ' ' && $line[$end] !== "\t") {
+            return false;
+        }
+
+        $norm = self::normalizeDocTagName(strtolower(substr($line, $pos, $end - $pos)));
+
+        return isset(self::KNOWN_DOC_TAGS[$norm]);
+    }
+
+    private static function advancePastStructuredTagPayload(string $line, string $normTag, int $cursor, int $len): ?int
+    {
+        if (
+            $normTag === '@param'
+            || $normTag === '@param-out'
+            || $normTag === '@property'
+            || $normTag === '@property-read'
+            || $normTag === '@property-write'
+        ) {
+            $afterType = self::skipDocTypeExpr($line, $cursor, $len);
+            $c = self::skipHorizontalSpaces($line, $afterType, $len);
+            if ($c < $len && $line[$c] === '&') {
+                $c++;
+            }
+            if ($c + 2 < $len && substr($line, $c, 3) === '...') {
+                $c += 3;
+            }
+            if ($c < $len && $line[$c] === '$') {
+                return self::skipDocWord($line, $c, $len);
+            }
+
+            return $afterType;
+        }
+
+        if ($normTag === '@var') {
+            $afterType = self::skipDocTypeExpr($line, $cursor, $len);
+            $c = self::skipHorizontalSpaces($line, $afterType, $len);
+            if ($c < $len && $line[$c] === '$') {
+                return self::skipDocWord($line, $c, $len);
+            }
+
+            return $afterType;
+        }
+
+        if (
+            $normTag === '@return'
+            || $normTag === '@extends'
+            || $normTag === '@implements'
+            || $normTag === '@use'
+            || $normTag === '@self-out'
+            || $normTag === '@this-out'
+            || $normTag === '@mixin'
+            || $normTag === '@throws'
+            || $normTag === '@template-bind'
+        ) {
+            return self::skipDocTypeExpr($line, $cursor, $len);
+        }
+
+        if (
+            $normTag === '@template'
+            || $normTag === '@template-covariant'
+            || $normTag === '@template-contravariant'
+        ) {
+            $c = self::skipDocWord($line, $cursor, $len);
+            $afterName = $c;
+            $c = self::skipHorizontalSpaces($line, $c, $len);
+
+            $kwEnd = self::skipDocWord($line, $c, $len);
+            $kw = strtolower(substr($line, $c, $kwEnd - $c));
+            if ($kw === 'of' || $kw === 'as') {
+                $c = self::skipHorizontalSpaces($line, $kwEnd, $len);
+                $c = self::skipDocTypeExpr($line, $c, $len);
+                $afterName = $c;
+                $c = self::skipHorizontalSpaces($line, $c, $len);
+            }
+
+            if ($c < $len && $line[$c] === '=') {
+                $c = self::skipHorizontalSpaces($line, $c + 1, $len);
+                $c = self::skipDocTypeExpr($line, $c, $len);
+                $afterName = $c;
+            }
+
+            return $afterName;
+        }
+
+        if ($normTag === '@type') {
+            $c = self::skipDocTypeExpr($line, $cursor, $len);
+            $c = self::skipHorizontalSpaces($line, $c, $len);
+            if ($c < $len && $line[$c] === '=') {
+                $c = self::skipHorizontalSpaces($line, $c + 1, $len);
+            }
+
+            return self::skipDocTypeExpr($line, $c, $len);
+        }
+
+        if ($normTag === '@import-type') {
+            $c = self::skipDocWord($line, $cursor, $len);
+            $last = $c;
+            $c = self::skipHorizontalSpaces($line, $c, $len);
+
+            $fromEnd = self::skipDocWord($line, $c, $len);
+            if (strtolower(substr($line, $c, $fromEnd - $c)) === 'from') {
+                $c = self::skipHorizontalSpaces($line, $fromEnd, $len);
+                $nextEnd = self::skipDocWord($line, $c, $len);
+                if (strtolower(substr($line, $c, $nextEnd - $c)) === 'function') {
+                    $c = self::skipHorizontalSpaces($line, $nextEnd, $len);
+                    $nextEnd = self::skipDocWord($line, $c, $len);
+                }
+                $last = $nextEnd;
+                $c = self::skipHorizontalSpaces($line, $nextEnd, $len);
+
+                $asEnd = self::skipDocWord($line, $c, $len);
+                if (strtolower(substr($line, $c, $asEnd - $c)) === 'as') {
+                    $c = self::skipHorizontalSpaces($line, $asEnd, $len);
+                    $last = self::skipDocWord($line, $c, $len);
+                }
+            }
+
+            return $last;
+        }
+
+        return null;
+    }
+
+    private static function skipDocTypeExpr(string $text, int $pos, int $len): int
+    {
+        $i = $pos;
+        $paren = 0;
+        $brace = 0;
+        $bracket = 0;
+        $angle = 0;
+        $inQuote = null;
+
+        while ($i < $len) {
+            $ch = $text[$i];
+            if ($inQuote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i += 2;
+
+                    continue;
+                }
+                if ($ch === $inQuote) {
+                    $inQuote = null;
+                }
+                $i++;
+
+                continue;
+            }
+
+            if ($ch === '\'' || $ch === '"') {
+                $inQuote = $ch;
+                $i++;
+
+                continue;
+            }
+
+            if ($ch === '(') {
+                $paren++;
+            } elseif ($ch === ')' && $paren > 0) {
+                $paren--;
+            } elseif ($ch === '{') {
+                $brace++;
+            } elseif ($ch === '}' && $brace > 0) {
+                $brace--;
+            } elseif ($ch === '[') {
+                $bracket++;
+            } elseif ($ch === ']' && $bracket > 0) {
+                $bracket--;
+            } elseif ($ch === '<') {
+                $angle++;
+            } elseif ($ch === '>' && $angle > 0) {
+                $angle--;
+            } elseif (($ch === ' ' || $ch === "\t") && $paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                $prevChar = $i > $pos ? $text[$i - 1] : '';
+                $next = self::skipHorizontalSpaces($text, $i, $len);
+                $nextChar = $next < $len ? $text[$next] : '';
+                $nextTwo = substr($text, $next, 2);
+
+                if (
+                    $prevChar === '|'
+                    || $prevChar === '&'
+                    || $prevChar === ':'
+                    || $prevChar === '?'
+                    || $prevChar === ','
+                    || $nextChar === '|'
+                    || $nextChar === '&'
+                    || $nextTwo === '=>'
+                ) {
+                    $i = $next;
+
+                    continue;
+                }
+
+                return $i;
+            }
+
+            $i++;
+        }
+
+        return $len;
+    }
+
+    private static function skipDocWord(string $text, int $pos, int $len): int
+    {
+        $i = $pos;
+        while ($i < $len && $text[$i] !== ' ' && $text[$i] !== "\t") {
+            $i++;
+        }
+
+        return $i;
+    }
+
+    private static function skipHorizontalSpaces(string $text, int $pos, int $len): int
+    {
+        $i = $pos;
+        while ($i < $len && ($text[$i] === ' ' || $text[$i] === "\t")) {
+            $i++;
+        }
+
+        return $i;
     }
 
     /**

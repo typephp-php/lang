@@ -1491,12 +1491,17 @@ final class Formatter
             }
 
             $isCallableCastToken = $inTypeSlot
-                && isset(TphpSyntax::CAST_TOKENS[$tok->id])
-                && $prev !== null
+                && TphpSyntax::isCastToken($tok->id)
                 && (
-                    isset(TphpSyntax::CALLABLE_KEYWORDS[strtolower($prev['text'])])
-                    || $prev['text'] === '>'
-                    || $prev['tok']->id === \T_SR
+                    ($nextItem !== null && $nextItem['tok']->id === \T_DOUBLE_ARROW)
+                    || (
+                        $prev !== null
+                        && (
+                            isset(TphpSyntax::CALLABLE_KEYWORDS[strtolower($prev['text'])])
+                            || $prev['text'] === '>'
+                            || $prev['tok']->id === \T_SR
+                        )
+                    )
                 );
 
             if ($isCallableCastToken) {

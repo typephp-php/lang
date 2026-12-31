@@ -5999,6 +5999,16 @@ final class Transpiler
                 $inShapeBrace = $delimStack !== [] && $delimStack[\count($delimStack) - 1] === '{';
                 $isShapeKey = $inShapeBrace && TphpSyntax::isFollowedByShapeColon($phpDoc, $i, $len);
 
+                if (isset(TphpSyntax::CALLABLE_KEYWORDS[strtolower($ident)])) {
+                    $genCallable = $this->tryExpandGenericCallableAtTopLevel($phpDoc, $ident, $i, $line, $expandingStack, $excluded);
+                    if ($genCallable !== null) {
+                        $out .= $genCallable['text'];
+                        $i = $genCallable['nextPos'];
+
+                        continue;
+                    }
+                }
+
                 if (
                     $prevChar !== '\\'
                     && $nextChar !== '\\'
@@ -6052,6 +6062,276 @@ final class Transpiler
         }
 
         return $out;
+    }
+
+    /**
+     * Expands file-level aliases inside a generic callable type (`Closure<T of Bound>(...): R`)
+     * while shielding the callable's own template parameter names from top-level alias expansion.
+     *
+     * @param array<string, true> $expandingStack
+     * @param array<string, true> $excluded
+     *
+     * @return array{text: string, nextPos: int}|null
+     */
+    private function tryExpandGenericCallableAtTopLevel(
+        string $phpDoc,
+        string $callableIdent,
+        int $afterIdentPos,
+        int $line,
+        array $expandingStack,
+        array $excluded,
+    ): ?array {
+        $len = \strlen($phpDoc);
+        $openAngle = $afterIdentPos;
+        while ($openAngle < $len && ($phpDoc[$openAngle] === ' ' || $phpDoc[$openAngle] === "\t")) {
+            $openAngle++;
+        }
+        if ($openAngle >= $len || $phpDoc[$openAngle] !== '<') {
+            return null;
+        }
+
+        $closeAngle = self::findMatchingTopLevelDelimiter($phpDoc, $openAngle, '<', '>');
+        if ($closeAngle === null) {
+            return null;
+        }
+
+        $openParen = $closeAngle + 1;
+        while ($openParen < $len && ($phpDoc[$openParen] === ' ' || $phpDoc[$openParen] === "\t")) {
+            $openParen++;
+        }
+        if ($openParen >= $len || $phpDoc[$openParen] !== '(') {
+            return null;
+        }
+
+        $closeParen = self::findMatchingTopLevelDelimiter($phpDoc, $openParen, '(', ')');
+        if ($closeParen === null) {
+            return null;
+        }
+
+        $tplRaw = substr($phpDoc, $openAngle + 1, $closeAngle - $openAngle - 1);
+        $tplEntries = self::splitTopLevelList($tplRaw, ',');
+        $innerExcluded = $excluded;
+        /** @var list<array{head: string, rest: string}> $parsedTplEntries */
+        $parsedTplEntries = [];
+
+        foreach ($tplEntries as $entry) {
+            $leadLen = \strlen($entry) - \strlen(ltrim($entry, " \t"));
+            $lead = substr($entry, 0, $leadLen);
+            $body = substr($entry, $leadLen);
+            $nameEnd = 0;
+            $bodyLen = \strlen($body);
+            while ($nameEnd < $bodyLen && (ctype_alnum($body[$nameEnd]) || $body[$nameEnd] === '_' || \ord($body[$nameEnd]) >= 128)) {
+                $nameEnd++;
+            }
+            $tName = substr($body, 0, $nameEnd);
+            if ($tName !== '') {
+                $innerExcluded[$tName] = true;
+            }
+            $parsedTplEntries[] = [
+                'head' => $lead . $tName,
+                'rest' => substr($body, $nameEnd),
+            ];
+        }
+
+        $expandedTplParts = [];
+        foreach ($parsedTplEntries as $parsedEntry) {
+            $expandedRest = $parsedEntry['rest'] !== ''
+                ? $this->expandFileAliasesForTopLevel($parsedEntry['rest'], $line, $expandingStack, $innerExcluded)
+                : '';
+            $expandedTplParts[] = $parsedEntry['head'] . $expandedRest;
+        }
+
+        $between = substr($phpDoc, $closeAngle + 1, $openParen - $closeAngle - 1);
+        $paramsInner = substr($phpDoc, $openParen + 1, $closeParen - $openParen - 1);
+        $expandedParams = $this->expandFileAliasesForTopLevel($paramsInner, $line, $expandingStack, $innerExcluded);
+
+        $text = $callableIdent
+            . substr($phpDoc, $afterIdentPos, $openAngle - $afterIdentPos)
+            . '<' . implode(',', $expandedTplParts) . '>'
+            . $between
+            . '(' . $expandedParams . ')';
+
+        $nextPos = $closeParen + 1;
+        $colonPos = $nextPos;
+        while ($colonPos < $len && ($phpDoc[$colonPos] === ' ' || $phpDoc[$colonPos] === "\t")) {
+            $colonPos++;
+        }
+
+        if ($colonPos < $len && $phpDoc[$colonPos] === ':') {
+            $retStart = $colonPos + 1;
+            while ($retStart < $len && ($phpDoc[$retStart] === ' ' || $phpDoc[$retStart] === "\t")) {
+                $retStart++;
+            }
+            $retEnd = self::findCallableReturnTypeEnd($phpDoc, $retStart);
+            $retSlice = substr($phpDoc, $retStart, $retEnd - $retStart);
+            $expandedRet = $this->expandFileAliasesForTopLevel($retSlice, $line, $expandingStack, $innerExcluded);
+            $text .= substr($phpDoc, $nextPos, $retStart - $nextPos) . $expandedRet;
+            $nextPos = $retEnd;
+        }
+
+        return ['text' => $text, 'nextPos' => $nextPos];
+    }
+
+    private static function findMatchingTopLevelDelimiter(string $text, int $openPos, string $openChar, string $closeChar): ?int
+    {
+        $len = \strlen($text);
+        $depth = 0;
+        $inQuote = null;
+
+        for ($i = $openPos; $i < $len; $i++) {
+            $ch = $text[$i];
+            if ($inQuote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i++;
+
+                    continue;
+                }
+                if ($ch === $inQuote) {
+                    $inQuote = null;
+                }
+
+                continue;
+            }
+            if ($ch === '\'' || $ch === '"') {
+                $inQuote = $ch;
+            } elseif ($ch === $openChar) {
+                $depth++;
+            } elseif ($ch === $closeChar) {
+                $depth--;
+                if ($depth === 0) {
+                    return $i;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function splitTopLevelList(string $text, string $sep): array
+    {
+        $len = \strlen($text);
+        $paren = 0;
+        $brace = 0;
+        $bracket = 0;
+        $angle = 0;
+        $inQuote = null;
+        $start = 0;
+        /** @var list<string> $parts */
+        $parts = [];
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $text[$i];
+            if ($inQuote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i++;
+
+                    continue;
+                }
+                if ($ch === $inQuote) {
+                    $inQuote = null;
+                }
+
+                continue;
+            }
+            if ($ch === '\'' || $ch === '"') {
+                $inQuote = $ch;
+            } elseif ($ch === '(') {
+                $paren++;
+            } elseif ($ch === ')' && $paren > 0) {
+                $paren--;
+            } elseif ($ch === '{') {
+                $brace++;
+            } elseif ($ch === '}' && $brace > 0) {
+                $brace--;
+            } elseif ($ch === '[') {
+                $bracket++;
+            } elseif ($ch === ']' && $bracket > 0) {
+                $bracket--;
+            } elseif ($ch === '<') {
+                $angle++;
+            } elseif ($ch === '>' && $angle > 0) {
+                $angle--;
+            } elseif ($ch === $sep && $paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                $parts[] = substr($text, $start, $i - $start);
+                $start = $i + 1;
+            }
+        }
+
+        $parts[] = substr($text, $start);
+
+        return $parts;
+    }
+
+    private static function findCallableReturnTypeEnd(string $text, int $start): int
+    {
+        $len = \strlen($text);
+        $paren = 0;
+        $brace = 0;
+        $bracket = 0;
+        $angle = 0;
+        $inQuote = null;
+
+        for ($i = $start; $i < $len; $i++) {
+            $ch = $text[$i];
+            if ($inQuote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i++;
+
+                    continue;
+                }
+                if ($ch === $inQuote) {
+                    $inQuote = null;
+                }
+
+                continue;
+            }
+            if ($ch === '\'' || $ch === '"') {
+                $inQuote = $ch;
+            } elseif ($ch === '(') {
+                $paren++;
+            } elseif ($ch === ')') {
+                if ($paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                    return $i;
+                }
+                if ($paren > 0) {
+                    $paren--;
+                }
+            } elseif ($ch === '{') {
+                $brace++;
+            } elseif ($ch === '}') {
+                if ($paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                    return $i;
+                }
+                if ($brace > 0) {
+                    $brace--;
+                }
+            } elseif ($ch === '[') {
+                $bracket++;
+            } elseif ($ch === ']') {
+                if ($paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                    return $i;
+                }
+                if ($bracket > 0) {
+                    $bracket--;
+                }
+            } elseif ($ch === '<') {
+                $angle++;
+            } elseif ($ch === '>') {
+                if ($paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                    return $i;
+                }
+                if ($angle > 0) {
+                    $angle--;
+                }
+            } elseif (($ch === '|' || $ch === '&' || $ch === ',') && $paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                return $i;
+            }
+        }
+
+        return $len;
     }
 
     private static function hasTopLevelUnionOrIntersection(string $phpDoc): bool
@@ -6700,7 +6980,19 @@ final class Transpiler
         }
 
         $last = $trimmed[\strlen($trimmed) - 1];
-        if ($last === '>' || $last === '}' || $last === ']') {
+        if ($last === '}' || $last === ']') {
+            return;
+        }
+
+        if ($last === '>') {
+            $anglePos = strpos($trimmed, '<');
+            if ($anglePos !== false && $anglePos > 0) {
+                $base = trim(substr($trimmed, 0, $anglePos));
+                if (self::isBareSimpleIdentifier($base)) {
+                    $refs[$base] = true;
+                }
+            }
+
             return;
         }
 
@@ -7720,6 +8012,7 @@ final class Transpiler
                 || $beforeTok->id === \T_NEW
                 || $beforeTok->text === ')'
                 || $beforeTok->text === ']'
+                || $beforeTok->text === '$'
             )
         ) {
             return null;
@@ -7827,7 +8120,23 @@ final class Transpiler
 
             if ($tok->id === \T_VARIABLE || TokenStream::isNameToken($tok) || TokenStream::isIdentifierLike($tok)) {
                 $startPos = $tok->pos;
-                $prevIdx = TphpSyntax::previousSignificantIndex($stream, $i);
+                $curIdx = $i;
+                if ($tok->id === \T_VARIABLE) {
+                    while (true) {
+                        $dollarIdx = TphpSyntax::previousSignificantIndex($stream, $curIdx);
+                        $dollarTok = $dollarIdx !== null ? $stream->tokenAt($dollarIdx) : null;
+                        if ($dollarIdx !== null && $dollarTok !== null && $dollarTok->text === '$') {
+                            $startPos = $dollarTok->pos;
+                            $curIdx = $dollarIdx;
+
+                            continue;
+                        }
+
+                        break;
+                    }
+                }
+
+                $prevIdx = TphpSyntax::previousSignificantIndex($stream, $curIdx);
                 $prevTok = $prevIdx !== null ? $stream->tokenAt($prevIdx) : null;
                 if ($prevIdx !== null && $prevTok !== null) {
                     if ($prevTok->id === \T_NEW) {

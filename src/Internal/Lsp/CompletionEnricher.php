@@ -76,6 +76,7 @@ final class CompletionEnricher
         'key-of',
         'value-of',
         'pure-callable',
+        'pure-closure',
         'static-closure',
         'static-pure-closure',
         'open-resource',
@@ -1479,7 +1480,7 @@ final class CompletionEnricher
                 if (! $isCallableParam && $prevSig !== null) {
                     $pLower = strtolower($prevSig->text);
                     if (
-                        ($pLower === 'closure' || $pLower === '\closure' || $pLower === 'callable' || $pLower === 'pure-callable' || $pLower === 'static-closure' || $pLower === 'static-pure-closure')
+                        ($pLower === 'closure' || $pLower === '\closure' || $pLower === 'callable' || $pLower === 'pure-callable' || $pLower === 'pure-closure' || $pLower === 'static-closure' || $pLower === 'static-pure-closure')
                         && self::isCurrentlyInTypeSlot($delimStack, $inReturnType, $inAliasRhs, $inPropertyType, $inMutates, $inTemplateBound, $sawTypeIntroKeyword)
                     ) {
                         $isCallableParam = true;
