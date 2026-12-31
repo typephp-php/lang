@@ -44,7 +44,7 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  */
 final class Builder
 {
-    public const GENERATED_MARKER = '/* @tphp-generated */';
+    public const string GENERATED_MARKER = '/* @tphp-generated */';
 
     /**
      * Compiles all configured `.tphp` files to `.php`, rewrites static AOT `require`/`include`

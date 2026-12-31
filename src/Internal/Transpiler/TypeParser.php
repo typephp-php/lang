@@ -15,7 +15,7 @@ use TypePHP\Lang\Exception\TranspileError;
  */
 final class TypeParser
 {
-    private const GENERIC_ABORT_TOKENS = [
+    private const array GENERIC_ABORT_TOKENS = [
         \T_RETURN => true,
         \T_THROW => true,
         \T_IF => true,
@@ -39,7 +39,7 @@ final class TypeParser
         \T_CLOSE_TAG => true,
     ];
 
-    private const COLLECTION_SHAPE_BASES = [
+    private const array COLLECTION_SHAPE_BASES = [
         'array' => 'array',
         'list' => 'array',
         'non-empty-array' => 'array',
@@ -47,7 +47,7 @@ final class TypeParser
         'object' => 'object',
     ];
 
-    private const NON_SHAPE_BUILTINS = [
+    private const array NON_SHAPE_BUILTINS = [
         'int' => true,
         'integer' => true,
         'float' => true,
@@ -81,14 +81,14 @@ final class TypeParser
         'static-pure-closure' => true,
     ];
 
-    private const VALID_STANDALONE_KEYWORD_TOKENS = [
+    private const array VALID_STANDALONE_KEYWORD_TOKENS = [
         \T_ARRAY => true,
         \T_LIST => true,
         \T_CALLABLE => true,
         \T_STATIC => true,
     ];
 
-    private const RETURN_ONLY_TYPES = [
+    private const array RETURN_ONLY_TYPES = [
         'void' => true,
         'never' => true,
         'never-return' => true,
@@ -132,6 +132,7 @@ final class TypeParser
         bool $isReturn = false,
         bool $deferUnknownError = false,
         ?TranspileError &$deferredError = null,
+        bool $allowBodylessReturn = true,
     ): ?TypeExpression {
         $stream->skipTrivia();
         if ($stream->eof()) {
@@ -141,7 +142,17 @@ final class TypeParser
         $startOffset = $stream->currentOffset();
         $startLine = $stream->currentLine();
 
-        $parsed = self::parseUnion($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isReturn);
+        $parsed = self::parseUnion(
+            $stream,
+            $templates,
+            $aliasNativeTypes,
+            $isProperty,
+            $isReturn,
+            $deferUnknownError,
+            $deferredError,
+            $isReturn,
+            $allowBodylessReturn,
+        );
         if ($parsed === null) {
             return null;
         }
@@ -351,10 +362,11 @@ final class TypeParser
         bool $deferUnknownError = false,
         ?TranspileError &$deferredError = null,
         bool $isBareReturn = false,
+        bool $allowBodylessReturn = true,
     ): ?array {
         $firstStart = $stream->currentOffset();
         $firstLine = $stream->currentLine();
-        $first = self::parseIntersection($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn);
+        $first = self::parseIntersection($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn, $allowBodylessReturn);
         if ($first === null) {
             return null;
         }
@@ -379,7 +391,7 @@ final class TypeParser
             $stream->skipTrivia();
             $nextStart = $stream->currentOffset();
             $nextLine = $stream->currentLine();
-            $next = self::parseIntersection($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn);
+            $next = self::parseIntersection($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn, $allowBodylessReturn);
             if ($next === null) {
                 throw new TranspileError('Expected type after `|`', $stream->sourceFile(), $stream->currentLine());
             }
@@ -442,10 +454,11 @@ final class TypeParser
         bool $deferUnknownError = false,
         ?TranspileError &$deferredError = null,
         bool $isBareReturn = false,
+        bool $allowBodylessReturn = true,
     ): ?array {
         $firstStart = $stream->currentOffset();
         $firstLine = $stream->currentLine();
-        $first = self::parsePrimary($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn);
+        $first = self::parsePrimary($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn, $allowBodylessReturn);
         if ($first === null) {
             return null;
         }
@@ -477,7 +490,7 @@ final class TypeParser
             $stream->skipTrivia();
             $nextStart = $stream->currentOffset();
             $nextLine = $stream->currentLine();
-            $next = self::parsePrimary($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn);
+            $next = self::parsePrimary($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn, $allowBodylessReturn);
             if ($next === null) {
                 throw new TranspileError('Expected type after `&`', $stream->sourceFile(), $stream->currentLine());
             }
@@ -540,6 +553,7 @@ final class TypeParser
         bool $deferUnknownError = false,
         ?TranspileError &$deferredError = null,
         bool $isBareReturn = false,
+        bool $allowBodylessReturn = true,
     ): ?array {
         $tok = $stream->current();
         if ($tok === null) {
@@ -549,7 +563,7 @@ final class TypeParser
         if ($tok->text === '?') {
             $stream->advance();
             $stream->skipTrivia();
-            $inner = self::parsePrimary($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn);
+            $inner = self::parsePrimary($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn, $allowBodylessReturn);
             if ($inner === null) {
                 throw new TranspileError('Expected type after `?`', $stream->sourceFile(), $tok->line);
             }
@@ -582,13 +596,13 @@ final class TypeParser
         }
 
         if ($tok->text === '(') {
-            $base = self::parseParenthesizedOrArrowCallable($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn);
+            $base = self::parseParenthesizedOrArrowCallable($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn, $allowBodylessReturn);
 
             return self::parsePostfixSuffixes($stream, $base, $templates, $aliasNativeTypes, $deferUnknownError, $deferredError);
         }
 
         if (TphpSyntax::isCastToken($tok->id)) {
-            $base = self::parseCastTokenType($stream, $tok, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn);
+            $base = self::parseCastTokenType($stream, $tok, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn, $allowBodylessReturn);
 
             return self::parsePostfixSuffixes($stream, $base, $templates, $aliasNativeTypes, $deferUnknownError, $deferredError);
         }
@@ -661,7 +675,7 @@ final class TypeParser
         }
 
         if (TokenStream::isNameToken($tok) || TokenStream::isIdentifierLike($tok)) {
-            $base = self::parseNamedType($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn);
+            $base = self::parseNamedType($stream, $templates, $aliasNativeTypes, $isProperty, $isReturn, $deferUnknownError, $deferredError, $isBareReturn, $allowBodylessReturn);
 
             return self::parsePostfixSuffixes($stream, $base, $templates, $aliasNativeTypes, $deferUnknownError, $deferredError);
         }
@@ -688,6 +702,7 @@ final class TypeParser
         bool $deferUnknownError = false,
         ?TranspileError &$deferredError = null,
         bool $isBareReturn = false,
+        bool $allowBodylessReturn = true,
     ): array {
         $innerName = trim(substr($castTok->text, 1, -1));
         $stream->advance();
@@ -698,36 +713,85 @@ final class TypeParser
             $stream->currentId() === \T_DOUBLE_ARROW
             && ! ($isBareReturn && self::isReturnOnlyType($innerName, $templates, $aliasNativeTypes))
         ) {
-            $stream->advance();
-            $stream->skipTrivia();
+            if ($isBareReturn) {
+                $stream->advance();
+                $stream->skipTrivia();
+                $specErr = null;
 
-            if (self::isReturnOnlyType($innerName, $templates, $aliasNativeTypes)) {
-                $err = new TranspileError(
-                    "Type '{$innerName}' can only be used as a return type and cannot be used as a callable parameter type",
-                    $stream->sourceFile(),
-                    $castTok->line,
-                    'invalid_return_only_type',
-                    $castTok->pos,
-                    $castTok->pos + \strlen($castTok->text),
-                );
-                if (! $deferUnknownError) {
-                    throw $err;
+                try {
+                    $returnType = self::parseUnion(
+                        $stream,
+                        $templates,
+                        $aliasNativeTypes,
+                        false,
+                        true,
+                        true,
+                        $specErr,
+                        true,
+                        $allowBodylessReturn,
+                    );
+                } catch (TranspileError) {
+                    $returnType = null;
                 }
-                $deferredError ??= $err;
-            }
 
-            $returnType = self::parseUnion($stream, $templates, $aliasNativeTypes, false, true, $deferUnknownError, $deferredError, $isBareReturn);
-            if ($returnType === null) {
-                throw new TranspileError('Expected return type after `=>`', $stream->sourceFile(), $stream->currentLine());
-            }
+                if ($returnType !== null && self::isValidAfterBareReturnCallable($stream, $allowBodylessReturn)) {
+                    if ($specErr !== null) {
+                        if (! $deferUnknownError) {
+                            throw $specErr;
+                        }
+                        $deferredError ??= $specErr;
+                    }
 
-            return [
-                'phpDoc' => '\Closure(' . $innerName . '): ' . self::formatArrowReturnPhpDoc($returnType['phpDoc']),
-                'native' => '\Closure',
-                'isRich' => true,
-                'endOffset' => $returnType['endOffset'],
-                'endLine' => $returnType['endLine'],
-            ];
+                    return [
+                        'phpDoc' => '\Closure(' . $innerName . '): ' . self::formatArrowReturnPhpDoc($returnType['phpDoc']),
+                        'native' => '\Closure',
+                        'isRich' => true,
+                        'endOffset' => $returnType['endOffset'],
+                        'endLine' => $returnType['endLine'],
+                    ];
+                }
+            } else {
+                $stream->advance();
+                $stream->skipTrivia();
+
+                if (self::isReturnOnlyType($innerName, $templates, $aliasNativeTypes)) {
+                    $err = new TranspileError(
+                        "Type '{$innerName}' can only be used as a return type and cannot be used as a callable parameter type",
+                        $stream->sourceFile(),
+                        $castTok->line,
+                        'invalid_return_only_type',
+                        $castTok->pos,
+                        $castTok->pos + \strlen($castTok->text),
+                    );
+                    if (! $deferUnknownError) {
+                        throw $err;
+                    }
+                    $deferredError ??= $err;
+                }
+
+                $returnType = self::parseUnion(
+                    $stream,
+                    $templates,
+                    $aliasNativeTypes,
+                    false,
+                    true,
+                    $deferUnknownError,
+                    $deferredError,
+                    false,
+                    $allowBodylessReturn,
+                );
+                if ($returnType === null) {
+                    throw new TranspileError('Expected return type after `=>`', $stream->sourceFile(), $stream->currentLine());
+                }
+
+                return [
+                    'phpDoc' => '\Closure(' . $innerName . '): ' . self::formatArrowReturnPhpDoc($returnType['phpDoc']),
+                    'native' => '\Closure',
+                    'isRich' => true,
+                    'endOffset' => $returnType['endOffset'],
+                    'endLine' => $returnType['endLine'],
+                ];
+            }
         }
 
         $stream->rollback($cp);
@@ -757,6 +821,7 @@ final class TypeParser
         bool $deferUnknownError = false,
         ?TranspileError &$deferredError = null,
         bool $isBareReturn = false,
+        bool $allowBodylessReturn = true,
     ): array {
         /** @var PhpToken $first */
         $first = $stream->advance();
@@ -865,12 +930,12 @@ final class TypeParser
             )
         ) {
             if ($rawNext->text === '<' || ($rawNext->id === \T_IS_NOT_EQUAL && $rawNext->text === '<>')) {
-                $genCallable = self::tryParseGenericCallableSignature($stream, $name, $templates, $aliasNativeTypes, $isProperty, $deferUnknownError, $deferredError, $isBareReturn);
+                $genCallable = self::tryParseGenericCallableSignature($stream, $name, $templates, $aliasNativeTypes, $isProperty, $deferUnknownError, $deferredError, $isBareReturn, $allowBodylessReturn);
                 if ($genCallable !== null) {
                     return $genCallable;
                 }
             } else {
-                return self::parseNamedCallableSignature($stream, $name, $templates, $aliasNativeTypes, $isProperty, $deferUnknownError, $deferredError, $isBareReturn);
+                return self::parseNamedCallableSignature($stream, $name, $templates, $aliasNativeTypes, $isProperty, $deferUnknownError, $deferredError, $isBareReturn, $allowBodylessReturn);
             }
         }
 
@@ -944,6 +1009,7 @@ final class TypeParser
         bool $deferUnknownError = false,
         ?TranspileError &$deferredError = null,
         bool $isBareReturn = false,
+        bool $allowBodylessReturn = true,
     ): array {
         $openCp = $stream->checkpoint();
         $openLine = $stream->currentLine();
@@ -968,7 +1034,46 @@ final class TypeParser
         }
 
         if ($isArrowCallable) {
-            return self::parseArrowCallableType($stream, $templates, $aliasNativeTypes, $deferUnknownError, $deferredError, $isBareReturn);
+            if ($isBareReturn) {
+                $specErr = null;
+
+                try {
+                    $arrow = self::parseArrowCallableType(
+                        $stream,
+                        $templates,
+                        $aliasNativeTypes,
+                        true,
+                        $specErr,
+                        true,
+                        $allowBodylessReturn,
+                    );
+                } catch (TranspileError) {
+                    $arrow = null;
+                }
+
+                if ($arrow !== null && self::isValidAfterBareReturnCallable($stream, $allowBodylessReturn)) {
+                    if ($specErr !== null) {
+                        if (! $deferUnknownError) {
+                            throw $specErr;
+                        }
+                        $deferredError ??= $specErr;
+                    }
+
+                    return $arrow;
+                }
+
+                $stream->rollback($openCp);
+            } else {
+                return self::parseArrowCallableType(
+                    $stream,
+                    $templates,
+                    $aliasNativeTypes,
+                    $deferUnknownError,
+                    $deferredError,
+                    false,
+                    $allowBodylessReturn,
+                );
+            }
         }
 
         $stream->advance();
@@ -1208,6 +1313,31 @@ final class TypeParser
         }
     }
 
+    private static function isValidAfterBareReturnCallable(TokenStream $stream, bool $allowBodylessReturn): bool
+    {
+        $cp = $stream->checkpoint();
+
+        try {
+            $stream->skipTrivia();
+            $next = $stream->current();
+            if ($next === null) {
+                return true;
+            }
+
+            if ($next->text === '{' || $next->id === \T_DOUBLE_ARROW) {
+                return true;
+            }
+
+            if ($allowBodylessReturn && $next->text === ';') {
+                return true;
+            }
+
+            return TokenStream::isIdentifierLike($next) && strtolower($next->text) === 'mutates';
+        } finally {
+            $stream->rollback($cp);
+        }
+    }
+
     /**
      * Parses TypeScript-style arrow callable `(int, string) => bool` into `Closure(int, string): bool` (`\Closure`).
      *
@@ -1223,6 +1353,7 @@ final class TypeParser
         bool $deferUnknownError = false,
         ?TranspileError &$deferredError = null,
         bool $isBareReturn = false,
+        bool $allowBodylessReturn = true,
     ): array {
         $params = self::parseCallableParameterList($stream, $templates, $aliasNativeTypes, $deferUnknownError, $deferredError);
         $stream->skipTrivia();
@@ -1233,7 +1364,7 @@ final class TypeParser
         $stream->advance();
         $stream->skipTrivia();
 
-        $returnType = self::parseUnion($stream, $templates, $aliasNativeTypes, false, true, $deferUnknownError, $deferredError, $isBareReturn);
+        $returnType = self::parseUnion($stream, $templates, $aliasNativeTypes, false, true, $deferUnknownError, $deferredError, $isBareReturn, $allowBodylessReturn);
         if ($returnType === null) {
             throw new TranspileError('Expected return type after `=>`', $stream->sourceFile(), $stream->currentLine());
         }
@@ -1264,6 +1395,7 @@ final class TypeParser
         bool $deferUnknownError = false,
         ?TranspileError &$deferredError = null,
         bool $isBareReturn = false,
+        bool $allowBodylessReturn = true,
     ): array {
         $params = self::parseCallableParameterList($stream, $templates, $aliasNativeTypes, $deferUnknownError, $deferredError);
         $endOffset = $params['endOffset'];
@@ -1275,7 +1407,7 @@ final class TypeParser
         if ($stream->currentText() === ':') {
             $stream->advance();
             $stream->skipTrivia();
-            $returnType = self::parseIntersection($stream, $templates, $aliasNativeTypes, false, true, $deferUnknownError, $deferredError, $isBareReturn);
+            $returnType = self::parseIntersection($stream, $templates, $aliasNativeTypes, false, true, $deferUnknownError, $deferredError, $isBareReturn, $allowBodylessReturn);
             if ($returnType === null) {
                 throw new TranspileError("Expected return type after `:` in {$baseName}(...):", $stream->sourceFile(), $stream->currentLine());
             }
@@ -1315,6 +1447,7 @@ final class TypeParser
         bool $deferUnknownError = false,
         ?TranspileError &$deferredError = null,
         bool $isBareReturn = false,
+        bool $allowBodylessReturn = true,
     ): ?array {
         $cp = $stream->checkpoint();
         $tempErr = $deferredError;
@@ -1343,6 +1476,7 @@ final class TypeParser
                 $deferUnknownError,
                 $deferredError,
                 $isBareReturn,
+                $allowBodylessReturn,
             );
         }
         if ($openTok === null || $openTok->text !== '<') {
@@ -1376,6 +1510,7 @@ final class TypeParser
                 $deferUnknownError,
                 $deferredError,
                 $isBareReturn,
+                $allowBodylessReturn,
             );
         }
 
@@ -1471,6 +1606,7 @@ final class TypeParser
             $deferUnknownError,
             $deferredError,
             $isBareReturn,
+            $allowBodylessReturn,
         );
     }
 
@@ -1696,6 +1832,8 @@ final class TypeParser
             || $afterShape->text === ':'
             || $afterShape->text === '>'
             || $afterShape->id === \T_SR
+            || $afterShape->id === \T_IS_GREATER_OR_EQUAL
+            || $afterShape->id === \T_SR_EQUAL
             || $afterShape->id === \T_DOUBLE_ARROW
             || $afterShape->id === \T_VARIABLE
             || (TokenStream::isIdentifierLike($afterShape) && strtolower($afterShape->text) === 'mutates')
@@ -1958,6 +2096,8 @@ final class TypeParser
                 $afterQ->text === ','
                 || $afterQ->text === '>'
                 || $afterQ->id === \T_SR
+                || $afterQ->id === \T_IS_GREATER_OR_EQUAL
+                || $afterQ->id === \T_SR_EQUAL
             );
             $isDefinitiveFollow = $isGenericArgFollow || (
                 $afterQ !== null && (
@@ -2043,6 +2183,8 @@ final class TypeParser
 
         return $next->text === '>'
             || $next->id === \T_SR
+            || $next->id === \T_IS_GREATER_OR_EQUAL
+            || $next->id === \T_SR_EQUAL
             || $next->text === ','
             || $next->text === '|'
             || $next->text === '&'

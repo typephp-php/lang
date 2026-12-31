@@ -22,9 +22,9 @@ use TypePHP\Lang\TranspileResult;
  */
 final class Transpiler
 {
-    public const CACHE_VERSION = '7';
+    public const string CACHE_VERSION = '8';
 
-    private const CONTROL_PAREN_TOKENS = [
+    private const array CONTROL_PAREN_TOKENS = [
         \T_IF => true,
         \T_ELSEIF => true,
         \T_WHILE => true,
@@ -32,7 +32,7 @@ final class Transpiler
         \T_FOREACH => true,
     ];
 
-    private const RESERVED_TYPE_NAMES = [
+    private const array RESERVED_TYPE_NAMES = [
         'int' => true,
         'integer' => true,
         'float' => true,
@@ -63,7 +63,7 @@ final class Transpiler
         'falsey' => true,
     ];
 
-    private const UNAMBIGUOUS_CALL_TYPE_NAMES = [
+    private const array UNAMBIGUOUS_CALL_TYPE_NAMES = [
         'int' => true,
         'integer' => true,
         'string' => true,
@@ -1063,7 +1063,18 @@ final class Transpiler
         }
 
         $prevSig = TphpSyntax::previousSignificantToken($stream, $firstTokenIdx);
-        if ($prevSig !== null && $prevSig->id === \T_DOUBLE_COLON) {
+        if (
+            $prevSig !== null
+            && (
+                $prevSig->id === \T_DOUBLE_COLON
+                || $prevSig->id === \T_OBJECT_OPERATOR
+                || $prevSig->id === \T_NULLSAFE_OBJECT_OPERATOR
+            )
+        ) {
+            return false;
+        }
+
+        if ($stream->peekSignificant(1)?->text === ':') {
             return false;
         }
 
@@ -1355,7 +1366,7 @@ final class Transpiler
             $parentArgsEnd = null;
             $prescannedBodyAliases = false;
             $hasInitBlock = false;
-            /** @var array{0: int, 1: bool}|null $firstInitBraceCp */
+            /** @var array{0: int, 1: int}|null $firstInitBraceCp */
             $firstInitBraceCp = null;
             /** @var list<string> $ctorParamNames */
             $ctorParamNames = [];
@@ -2169,7 +2180,7 @@ final class Transpiler
             $parsedReturnType = null;
             $stream->skipTrivia();
             if ($stream->currentText() === ':') {
-                $retTag = $this->processReturnType($parsedReturnType);
+                $retTag = $this->processReturnType($parsedReturnType, $isAbstract || $this->currentClassKind === 'interface');
                 if ($retTag !== null) {
                     $this->headerTags[] = $retTag;
                 }
@@ -2454,7 +2465,7 @@ final class Transpiler
             $parsedReturnType = null;
             $stream->skipTrivia();
             if ($stream->currentText() === ':') {
-                $retTag = $this->processReturnType($parsedReturnType);
+                $retTag = $this->processReturnType($parsedReturnType, false);
                 if ($retTag !== null) {
                     $this->headerTags[] = $retTag;
                 }
@@ -2606,7 +2617,7 @@ final class Transpiler
             $parsedReturnType = null;
             $stream->skipTrivia();
             if ($stream->currentText() === ':') {
-                $retTag = $this->processReturnType($parsedReturnType);
+                $retTag = $this->processReturnType($parsedReturnType, false);
                 if ($retTag !== null) {
                     $this->headerTags[] = $retTag;
                 }
@@ -2783,7 +2794,7 @@ final class Transpiler
             $stream->skipTrivia();
 
             try {
-                $retTest = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes, false, true);
+                $retTest = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes, false, true, allowBodylessReturn: false);
             } catch (TranspileError) {
                 $this->templates = $prevTemplates;
                 $stream->rollback($cp);
@@ -2839,7 +2850,7 @@ final class Transpiler
             $parsedReturnType = null;
             $stream->skipTrivia();
             if ($stream->currentText() === ':') {
-                $retTag = $this->processReturnType($parsedReturnType);
+                $retTag = $this->processReturnType($parsedReturnType, false);
                 if ($retTag !== null) {
                     $arrowTags[] = $retTag;
                 }
@@ -3616,13 +3627,20 @@ final class Transpiler
      *
      * @param-out TypeExpression $parsedReturnType
      */
-    private function processReturnType(?TypeExpression &$parsedReturnType = null): ?DocblockTag
+    private function processReturnType(?TypeExpression &$parsedReturnType = null, bool $allowBodylessReturn = true): ?DocblockTag
     {
         $stream = $this->stream;
         $stream->advance();
         $stream->skipTrivia();
 
-        $retType = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes, isProperty: false, isReturn: true);
+        $retType = TypeParser::parse(
+            $stream,
+            $this->templates,
+            $this->aliasNativeTypes,
+            isProperty: false,
+            isReturn: true,
+            allowBodylessReturn: $allowBodylessReturn,
+        );
         if ($retType === null) {
             throw new TranspileError('Expected return type after `:`', $stream->sourceFile(), $stream->currentLine());
         }
@@ -4265,10 +4283,22 @@ final class Transpiler
         if ($afterConst !== null && TokenStream::isIdentifierLike($afterConst) && TphpSyntax::isGenericOpenToken($secondSig)) {
             $stream->advance();
             $stream->skipTrivia();
-            $this->throwForbiddenGenericSpan(
-                'invalid_generic_constant',
-                'Constants cannot declare generic type parameters',
-            );
+            $span = $this->measureGenericAngleSpan($stream);
+            $isGenericConstName = false;
+            if ($span !== null) {
+                $afterSpanCp = $stream->checkpoint();
+                $stream->rollback($span['afterCheckpoint']);
+                $stream->skipTrivia();
+                $isGenericConstName = $stream->currentText() === '=';
+                $stream->rollback($afterSpanCp);
+            }
+            if ($isGenericConstName) {
+                $this->throwForbiddenGenericSpan(
+                    'invalid_generic_constant',
+                    'Constants cannot declare generic type parameters',
+                );
+            }
+            $stream->rollback($cp);
         }
 
         if ($afterConst !== null && TokenStream::isIdentifierLike($afterConst) && $secondSig !== null && $secondSig->text === '=') {
@@ -4277,7 +4307,7 @@ final class Transpiler
             return;
         }
 
-        $constType = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes);
+        $constType = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes, isProperty: true);
         $stream->skipTrivia();
         $nameTok = $stream->current();
 
@@ -4321,35 +4351,39 @@ final class Transpiler
     {
         $stream = $this->stream;
         $expectConstName = false;
+        $parenDepth = 0;
+        $bracketDepth = 0;
+        $braceDepth = 0;
+        $pendingAttrStartIdx = null;
+        $pendingAttrStartOffset = null;
 
         while (! $stream->eof()) {
-            $t = $stream->current();
-            if ($t === null || $t->text === ';') {
-                if ($t !== null) {
+            $stream->skipTrivia();
+            $tok = $stream->current();
+            if ($tok === null) {
+                return;
+            }
+
+            if ($parenDepth === 0 && $bracketDepth === 0 && $braceDepth === 0) {
+                if ($tok->text === ';') {
                     $stream->advance();
+
+                    return;
                 }
 
-                break;
-            }
-            if ($t->text === '[') {
-                $stream->skipBalanced('[', ']');
+                if ($tok->text === ',') {
+                    $expectConstName = true;
+                    $pendingAttrStartIdx = null;
+                    $pendingAttrStartOffset = null;
+                    $stream->advance();
 
-                continue;
+                    continue;
+                }
             }
-            if ($t->text === '(') {
-                $stream->skipBalanced('(', ')');
 
-                continue;
-            }
-            if ($t->text === ',') {
-                $expectConstName = true;
-                $stream->advance();
-
-                continue;
-            }
-            if ($expectConstName && ! TokenStream::isTrivia($t)) {
+            if ($expectConstName) {
                 $expectConstName = false;
-                if (TokenStream::isIdentifierLike($t) && TphpSyntax::isGenericOpenToken($stream->peekSignificant(1))) {
+                if (TokenStream::isIdentifierLike($tok) && TphpSyntax::isGenericOpenToken($stream->peekSignificant(1))) {
                     $stream->advance();
                     $stream->skipTrivia();
                     $this->throwForbiddenGenericSpan(
@@ -4358,6 +4392,112 @@ final class Transpiler
                     );
                 }
             }
+
+            if ($tok->id === \T_ATTRIBUTE) {
+                if ($pendingAttrStartIdx === null) {
+                    $pendingAttrStartIdx = $stream->index();
+                    $pendingAttrStartOffset = $tok->pos;
+                }
+                $stream->skipAttributeGroups();
+
+                continue;
+            }
+
+            if ($tok->id === \T_ENCAPSED_AND_WHITESPACE) {
+                $stream->advance();
+
+                continue;
+            }
+
+            if ($tok->id === \T_NEW && TphpSyntax::isAnonymousClassAfterNew($stream)) {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+                $this->processAnonymousClass();
+
+                continue;
+            }
+
+            if (
+                $tok->text === '<'
+                && $this->canStartShorthandGenericArrow($pendingAttrStartIdx ?? $stream->index())
+                && $this->tryProcessShorthandGenericArrow(
+                    null,
+                    null,
+                    $pendingAttrStartIdx,
+                    $pendingAttrStartOffset,
+                    $this->hasThisScope,
+                )
+            ) {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+
+                continue;
+            }
+
+            if (
+                $tok->id === \T_STATIC
+                && ! TphpSyntax::startsHyphenatedType($stream)
+                && $stream->peekSignificant(1)?->text === '<'
+                && $this->canStartShorthandGenericArrow($pendingAttrStartIdx ?? $stream->index())
+            ) {
+                $staticTok = $tok;
+                $staticIdx = $stream->index();
+                $cp = $stream->checkpoint();
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($this->tryProcessShorthandGenericArrow(
+                    $staticTok,
+                    $staticIdx,
+                    $pendingAttrStartIdx,
+                    $pendingAttrStartOffset,
+                    false,
+                )) {
+                    $pendingAttrStartIdx = null;
+                    $pendingAttrStartOffset = null;
+
+                    continue;
+                }
+                $stream->rollback($cp);
+            }
+
+            if (
+                ($tok->id === \T_FUNCTION || $tok->id === \T_FN || $tok->id === \T_STATIC)
+                && ! TphpSyntax::startsHyphenatedType($stream)
+            ) {
+                $attrIdx = $pendingAttrStartIdx;
+                $attrOffset = $pendingAttrStartOffset;
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+
+                if ($this->tryProcessDeclaration($attrIdx, $attrOffset)) {
+                    continue;
+                }
+            }
+
+            if ($this->tryProcessExpressionToken()) {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+
+                continue;
+            }
+
+            $pendingAttrStartIdx = null;
+            $pendingAttrStartOffset = null;
+
+            if ($tok->text === '(') {
+                $parenDepth++;
+            } elseif ($tok->text === ')' && $parenDepth > 0) {
+                $parenDepth--;
+            } elseif ($tok->text === '[') {
+                $bracketDepth++;
+            } elseif ($tok->text === ']' && $bracketDepth > 0) {
+                $bracketDepth--;
+            } elseif (TokenStream::isOpenBrace($tok)) {
+                $braceDepth++;
+            } elseif (TokenStream::isCloseBrace($tok) && $braceDepth > 0) {
+                $braceDepth--;
+            }
+
             $stream->advance();
         }
     }
@@ -4828,7 +4968,7 @@ final class Transpiler
      * `$obj->map<string($fn)`, or `foo<int, string([1])` without misclassifying PHP comparisons
      * like `$a<B && $c>D`, `$a<getItems([1])`, `bar($a<int, $b)`, or `$a < string([1])`.
      *
-     * @param array{0: int, 1: bool} $genStartCp
+     * @param array{0: int, 1: int} $genStartCp
      */
     private function looksLikeBrokenGenericCall(array $genStartCp, PhpToken $targetTok): bool
     {
@@ -5298,7 +5438,7 @@ final class Transpiler
         $cp = $stream->checkpoint();
 
         try {
-            /** @var list<array{name: string, nameStart: int, nameEnd: int, isGeneric: bool, templateSuffix: string, templates: array<string, true>, rhsCheckpoint: array{0: int, 1: bool}}> $deferredTypes */
+            /** @var list<array{name: string, nameStart: int, nameEnd: int, isGeneric: bool, templateSuffix: string, templates: array<string, true>, rhsCheckpoint: array{0: int, 1: int}}> $deferredTypes */
             $deferredTypes = [];
             $depth = 0;
             $atStmtStart = true;
@@ -5859,6 +5999,16 @@ final class Transpiler
                 $inShapeBrace = $delimStack !== [] && $delimStack[\count($delimStack) - 1] === '{';
                 $isShapeKey = $inShapeBrace && TphpSyntax::isFollowedByShapeColon($phpDoc, $i, $len);
 
+                if (isset(TphpSyntax::CALLABLE_KEYWORDS[strtolower($ident)])) {
+                    $genCallable = $this->tryExpandGenericCallableAtTopLevel($phpDoc, $ident, $i, $line, $expandingStack, $excluded);
+                    if ($genCallable !== null) {
+                        $out .= $genCallable['text'];
+                        $i = $genCallable['nextPos'];
+
+                        continue;
+                    }
+                }
+
                 if (
                     $prevChar !== '\\'
                     && $nextChar !== '\\'
@@ -5912,6 +6062,276 @@ final class Transpiler
         }
 
         return $out;
+    }
+
+    /**
+     * Expands file-level aliases inside a generic callable type (`Closure<T of Bound>(...): R`)
+     * while shielding the callable's own template parameter names from top-level alias expansion.
+     *
+     * @param array<string, true> $expandingStack
+     * @param array<string, true> $excluded
+     *
+     * @return array{text: string, nextPos: int}|null
+     */
+    private function tryExpandGenericCallableAtTopLevel(
+        string $phpDoc,
+        string $callableIdent,
+        int $afterIdentPos,
+        int $line,
+        array $expandingStack,
+        array $excluded,
+    ): ?array {
+        $len = \strlen($phpDoc);
+        $openAngle = $afterIdentPos;
+        while ($openAngle < $len && ($phpDoc[$openAngle] === ' ' || $phpDoc[$openAngle] === "\t")) {
+            $openAngle++;
+        }
+        if ($openAngle >= $len || $phpDoc[$openAngle] !== '<') {
+            return null;
+        }
+
+        $closeAngle = self::findMatchingTopLevelDelimiter($phpDoc, $openAngle, '<', '>');
+        if ($closeAngle === null) {
+            return null;
+        }
+
+        $openParen = $closeAngle + 1;
+        while ($openParen < $len && ($phpDoc[$openParen] === ' ' || $phpDoc[$openParen] === "\t")) {
+            $openParen++;
+        }
+        if ($openParen >= $len || $phpDoc[$openParen] !== '(') {
+            return null;
+        }
+
+        $closeParen = self::findMatchingTopLevelDelimiter($phpDoc, $openParen, '(', ')');
+        if ($closeParen === null) {
+            return null;
+        }
+
+        $tplRaw = substr($phpDoc, $openAngle + 1, $closeAngle - $openAngle - 1);
+        $tplEntries = self::splitTopLevelList($tplRaw, ',');
+        $innerExcluded = $excluded;
+        /** @var list<array{head: string, rest: string}> $parsedTplEntries */
+        $parsedTplEntries = [];
+
+        foreach ($tplEntries as $entry) {
+            $leadLen = \strlen($entry) - \strlen(ltrim($entry, " \t"));
+            $lead = substr($entry, 0, $leadLen);
+            $body = substr($entry, $leadLen);
+            $nameEnd = 0;
+            $bodyLen = \strlen($body);
+            while ($nameEnd < $bodyLen && (ctype_alnum($body[$nameEnd]) || $body[$nameEnd] === '_' || \ord($body[$nameEnd]) >= 128)) {
+                $nameEnd++;
+            }
+            $tName = substr($body, 0, $nameEnd);
+            if ($tName !== '') {
+                $innerExcluded[$tName] = true;
+            }
+            $parsedTplEntries[] = [
+                'head' => $lead . $tName,
+                'rest' => substr($body, $nameEnd),
+            ];
+        }
+
+        $expandedTplParts = [];
+        foreach ($parsedTplEntries as $parsedEntry) {
+            $expandedRest = $parsedEntry['rest'] !== ''
+                ? $this->expandFileAliasesForTopLevel($parsedEntry['rest'], $line, $expandingStack, $innerExcluded)
+                : '';
+            $expandedTplParts[] = $parsedEntry['head'] . $expandedRest;
+        }
+
+        $between = substr($phpDoc, $closeAngle + 1, $openParen - $closeAngle - 1);
+        $paramsInner = substr($phpDoc, $openParen + 1, $closeParen - $openParen - 1);
+        $expandedParams = $this->expandFileAliasesForTopLevel($paramsInner, $line, $expandingStack, $innerExcluded);
+
+        $text = $callableIdent
+            . substr($phpDoc, $afterIdentPos, $openAngle - $afterIdentPos)
+            . '<' . implode(',', $expandedTplParts) . '>'
+            . $between
+            . '(' . $expandedParams . ')';
+
+        $nextPos = $closeParen + 1;
+        $colonPos = $nextPos;
+        while ($colonPos < $len && ($phpDoc[$colonPos] === ' ' || $phpDoc[$colonPos] === "\t")) {
+            $colonPos++;
+        }
+
+        if ($colonPos < $len && $phpDoc[$colonPos] === ':') {
+            $retStart = $colonPos + 1;
+            while ($retStart < $len && ($phpDoc[$retStart] === ' ' || $phpDoc[$retStart] === "\t")) {
+                $retStart++;
+            }
+            $retEnd = self::findCallableReturnTypeEnd($phpDoc, $retStart);
+            $retSlice = substr($phpDoc, $retStart, $retEnd - $retStart);
+            $expandedRet = $this->expandFileAliasesForTopLevel($retSlice, $line, $expandingStack, $innerExcluded);
+            $text .= substr($phpDoc, $nextPos, $retStart - $nextPos) . $expandedRet;
+            $nextPos = $retEnd;
+        }
+
+        return ['text' => $text, 'nextPos' => $nextPos];
+    }
+
+    private static function findMatchingTopLevelDelimiter(string $text, int $openPos, string $openChar, string $closeChar): ?int
+    {
+        $len = \strlen($text);
+        $depth = 0;
+        $inQuote = null;
+
+        for ($i = $openPos; $i < $len; $i++) {
+            $ch = $text[$i];
+            if ($inQuote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i++;
+
+                    continue;
+                }
+                if ($ch === $inQuote) {
+                    $inQuote = null;
+                }
+
+                continue;
+            }
+            if ($ch === '\'' || $ch === '"') {
+                $inQuote = $ch;
+            } elseif ($ch === $openChar) {
+                $depth++;
+            } elseif ($ch === $closeChar) {
+                $depth--;
+                if ($depth === 0) {
+                    return $i;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function splitTopLevelList(string $text, string $sep): array
+    {
+        $len = \strlen($text);
+        $paren = 0;
+        $brace = 0;
+        $bracket = 0;
+        $angle = 0;
+        $inQuote = null;
+        $start = 0;
+        /** @var list<string> $parts */
+        $parts = [];
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $text[$i];
+            if ($inQuote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i++;
+
+                    continue;
+                }
+                if ($ch === $inQuote) {
+                    $inQuote = null;
+                }
+
+                continue;
+            }
+            if ($ch === '\'' || $ch === '"') {
+                $inQuote = $ch;
+            } elseif ($ch === '(') {
+                $paren++;
+            } elseif ($ch === ')' && $paren > 0) {
+                $paren--;
+            } elseif ($ch === '{') {
+                $brace++;
+            } elseif ($ch === '}' && $brace > 0) {
+                $brace--;
+            } elseif ($ch === '[') {
+                $bracket++;
+            } elseif ($ch === ']' && $bracket > 0) {
+                $bracket--;
+            } elseif ($ch === '<') {
+                $angle++;
+            } elseif ($ch === '>' && $angle > 0) {
+                $angle--;
+            } elseif ($ch === $sep && $paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                $parts[] = substr($text, $start, $i - $start);
+                $start = $i + 1;
+            }
+        }
+
+        $parts[] = substr($text, $start);
+
+        return $parts;
+    }
+
+    private static function findCallableReturnTypeEnd(string $text, int $start): int
+    {
+        $len = \strlen($text);
+        $paren = 0;
+        $brace = 0;
+        $bracket = 0;
+        $angle = 0;
+        $inQuote = null;
+
+        for ($i = $start; $i < $len; $i++) {
+            $ch = $text[$i];
+            if ($inQuote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i++;
+
+                    continue;
+                }
+                if ($ch === $inQuote) {
+                    $inQuote = null;
+                }
+
+                continue;
+            }
+            if ($ch === '\'' || $ch === '"') {
+                $inQuote = $ch;
+            } elseif ($ch === '(') {
+                $paren++;
+            } elseif ($ch === ')') {
+                if ($paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                    return $i;
+                }
+                if ($paren > 0) {
+                    $paren--;
+                }
+            } elseif ($ch === '{') {
+                $brace++;
+            } elseif ($ch === '}') {
+                if ($paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                    return $i;
+                }
+                if ($brace > 0) {
+                    $brace--;
+                }
+            } elseif ($ch === '[') {
+                $bracket++;
+            } elseif ($ch === ']') {
+                if ($paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                    return $i;
+                }
+                if ($bracket > 0) {
+                    $bracket--;
+                }
+            } elseif ($ch === '<') {
+                $angle++;
+            } elseif ($ch === '>') {
+                if ($paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                    return $i;
+                }
+                if ($angle > 0) {
+                    $angle--;
+                }
+            } elseif (($ch === '|' || $ch === '&' || $ch === ',') && $paren === 0 && $brace === 0 && $bracket === 0 && $angle === 0) {
+                return $i;
+            }
+        }
+
+        return $len;
     }
 
     private static function hasTopLevelUnionOrIntersection(string $phpDoc): bool
@@ -6560,7 +6980,19 @@ final class Transpiler
         }
 
         $last = $trimmed[\strlen($trimmed) - 1];
-        if ($last === '>' || $last === '}' || $last === ']') {
+        if ($last === '}' || $last === ']') {
+            return;
+        }
+
+        if ($last === '>') {
+            $anglePos = strpos($trimmed, '<');
+            if ($anglePos !== false && $anglePos > 0) {
+                $base = trim(substr($trimmed, 0, $anglePos));
+                if (self::isBareSimpleIdentifier($base)) {
+                    $refs[$base] = true;
+                }
+            }
+
             return;
         }
 
@@ -6994,7 +7426,7 @@ final class Transpiler
     {
         $stream = $this->stream;
         $aliases = $baseAliases;
-        /** @var list<array{name: string, rhsCheckpoint: array{0: int, 1: bool}}> $deferredAliases */
+        /** @var list<array{name: string, rhsCheckpoint: array{0: int, 1: int}}> $deferredAliases */
         $deferredAliases = [];
         $atStmtStart = true;
 
@@ -7043,28 +7475,32 @@ final class Transpiler
                         $stream->skipTrivia();
 
                         $isGeneric = false;
-                        if ($stream->currentText() === '<') {
+                        if (TphpSyntax::isGenericOpenToken($stream->current())) {
                             $isGeneric = true;
-                            $stream->advance();
-                            $angleDepth = 1;
-                            while (! $stream->eof() && $angleDepth > 0) {
-                                $t = $stream->current();
-                                if ($t === null || $t->text === ';') {
-                                    break;
-                                }
-                                if ($t->text === '<') {
-                                    $angleDepth++;
-                                    $stream->advance();
-
-                                    continue;
-                                }
-                                if ($stream->isClosingAngle()) {
-                                    $stream->consumeClosingAngle();
-                                    $angleDepth--;
-
-                                    continue;
-                                }
+                            if ($stream->current()?->id === \T_IS_NOT_EQUAL) {
                                 $stream->advance();
+                            } else {
+                                $stream->advance();
+                                $angleDepth = 1;
+                                while (! $stream->eof() && $angleDepth > 0) {
+                                    $t = $stream->current();
+                                    if ($t === null || $t->text === ';') {
+                                        break;
+                                    }
+                                    if ($t->text === '<') {
+                                        $angleDepth++;
+                                        $stream->advance();
+
+                                        continue;
+                                    }
+                                    if ($stream->isClosingAngle()) {
+                                        $stream->consumeClosingAngle();
+                                        $angleDepth--;
+
+                                        continue;
+                                    }
+                                    $stream->advance();
+                                }
                             }
                             $stream->skipTrivia();
                         }
@@ -7257,6 +7693,9 @@ final class Transpiler
     private function replacePreservingLines(int $startOffset, int $endOffset, string $replacement): void
     {
         $lineCount = substr_count($this->stream->slice($startOffset, $endOffset), "\n");
+        if ($replacement === '' && $lineCount === 0 && $this->needsBoundarySpace($startOffset, $endOffset)) {
+            $replacement = ' ';
+        }
         $this->patches->add(
             $startOffset,
             $endOffset,
@@ -7264,11 +7703,32 @@ final class Transpiler
         );
     }
 
+    private function needsBoundarySpace(int $startOffset, int $endOffset): bool
+    {
+        if ($startOffset <= 0 || $endOffset >= \strlen($this->source)) {
+            return false;
+        }
+
+        return self::isIdentByte($this->source[$startOffset - 1])
+            && self::isIdentByte($this->source[$endOffset]);
+    }
+
+    private static function isIdentByte(string $ch): bool
+    {
+        $b = \ord($ch);
+
+        return ($b >= 65 && $b <= 90)
+            || ($b >= 97 && $b <= 122)
+            || ($b >= 48 && $b <= 57)
+            || $b === 95
+            || $b >= 128;
+    }
+
     /**
      * Measures a `<...>` or `<>` angle list starting at the current stream position
      * without moving the caller's stream cursor.
      *
-     * @return array{start: int, end: int, line: int, afterCheckpoint: array{0: int, 1: bool}}|null
+     * @return array{start: int, end: int, line: int, afterCheckpoint: array{0: int, 1: int}}|null
      */
     private function measureGenericAngleSpan(TokenStream $stream): ?array
     {
@@ -7328,12 +7788,6 @@ final class Transpiler
     }
 
     /**
-     * Throws a `TranspileError` for a forbidden `<...>` / `<>` generic template declaration
-     * positioned at the current stream cursor.
-     *
-     * @throws TranspileError
-     */
-    /**
      * @throws TranspileError
      */
     private function assertNotReturnOnlyType(TypeExpression $type, string $slotLabel): void
@@ -7354,6 +7808,12 @@ final class Transpiler
         );
     }
 
+    /**
+     * Throws a `TranspileError` for a forbidden `<...>` / `<>` generic template declaration
+     * positioned at the current stream cursor.
+     *
+     * @throws TranspileError
+     */
     private function throwForbiddenGenericSpan(string $errorCode, string $message): never
     {
         $stream = $this->stream;
@@ -7556,6 +8016,7 @@ final class Transpiler
                 || $beforeTok->id === \T_NEW
                 || $beforeTok->text === ')'
                 || $beforeTok->text === ']'
+                || $beforeTok->text === '$'
             )
         ) {
             return null;
@@ -7663,7 +8124,23 @@ final class Transpiler
 
             if ($tok->id === \T_VARIABLE || TokenStream::isNameToken($tok) || TokenStream::isIdentifierLike($tok)) {
                 $startPos = $tok->pos;
-                $prevIdx = TphpSyntax::previousSignificantIndex($stream, $i);
+                $curIdx = $i;
+                if ($tok->id === \T_VARIABLE) {
+                    while (true) {
+                        $dollarIdx = TphpSyntax::previousSignificantIndex($stream, $curIdx);
+                        $dollarTok = $dollarIdx !== null ? $stream->tokenAt($dollarIdx) : null;
+                        if ($dollarIdx !== null && $dollarTok !== null && $dollarTok->text === '$') {
+                            $startPos = $dollarTok->pos;
+                            $curIdx = $dollarIdx;
+
+                            continue;
+                        }
+
+                        break;
+                    }
+                }
+
+                $prevIdx = TphpSyntax::previousSignificantIndex($stream, $curIdx);
                 $prevTok = $prevIdx !== null ? $stream->tokenAt($prevIdx) : null;
                 if ($prevIdx !== null && $prevTok !== null) {
                     if ($prevTok->id === \T_NEW) {
@@ -7859,7 +8336,7 @@ final class Transpiler
      *     aliases: array<string, string>,
      *     declaredAliases: array<string, true>,
      *     duplicateCtorTok: ?PhpToken,
-     *     initBlocks: list<array{initTok: PhpToken, braceCheckpoint: array{0: int, 1: bool}}>
+     *     initBlocks: list<array{initTok: PhpToken, braceCheckpoint: array{0: int, 1: int}}>
      * }
      *
      * @throws TranspileError
@@ -8167,14 +8644,18 @@ final class Transpiler
             $this->patches->add(
                 $ctorOpenPos,
                 $ctorEnd,
-                $ctorKeepNewlines > 0 ? str_repeat($this->nl, $ctorKeepNewlines) : '',
+                $ctorKeepNewlines > 0
+                    ? str_repeat($this->nl, $ctorKeepNewlines)
+                    : ($this->needsBoundarySpace($ctorOpenPos, $ctorEnd) ? ' ' : ''),
             );
 
             if ($parentArgsStart !== null && $parentArgsEnd !== null) {
                 $this->patches->add(
                     $parentArgsStart,
                     $parentArgsEnd,
-                    $parentKeepNewlines > 0 ? str_repeat($this->nl, $parentKeepNewlines) : '',
+                    $parentKeepNewlines > 0
+                        ? str_repeat($this->nl, $parentKeepNewlines)
+                        : ($this->needsBoundarySpace($parentArgsStart, $parentArgsEnd) ? ' ' : ''),
                 );
             }
 
@@ -8448,7 +8929,7 @@ final class Transpiler
     /**
      * Scans depth-1 declarations of a class body starting at `{` for `init { ... }` blocks.
      *
-     * @return list<array{initTok: PhpToken, braceCheckpoint: array{0: int, 1: bool}}>
+     * @return list<array{initTok: PhpToken, braceCheckpoint: array{0: int, 1: int}}>
      */
     private static function findDirectInitBlocks(TokenStream $stream): array
     {
@@ -8462,7 +8943,7 @@ final class Transpiler
             $stream->advance();
             $depth = 1;
             $atStmtStart = true;
-            /** @var list<array{initTok: PhpToken, braceCheckpoint: array{0: int, 1: bool}}> $found */
+            /** @var list<array{initTok: PhpToken, braceCheckpoint: array{0: int, 1: int}}> $found */
             $found = [];
 
             while (! $stream->eof() && $depth > 0) {
@@ -8569,14 +9050,18 @@ final class Transpiler
         $this->patches->add(
             $ctorOpenPos,
             $ctorEnd,
-            $ctorKeepNewlines > 0 ? str_repeat($this->nl, $ctorKeepNewlines) : '',
+            $ctorKeepNewlines > 0
+                ? str_repeat($this->nl, $ctorKeepNewlines)
+                : ($this->needsBoundarySpace($ctorOpenPos, $ctorEnd) ? ' ' : ''),
         );
 
         if ($parentArgsStart !== null && $parentArgsEnd !== null) {
             $this->patches->add(
                 $parentArgsStart,
                 $parentArgsEnd,
-                $parentKeepNewlines > 0 ? str_repeat($this->nl, $parentKeepNewlines) : '',
+                $parentKeepNewlines > 0
+                    ? str_repeat($this->nl, $parentKeepNewlines)
+                    : ($this->needsBoundarySpace($parentArgsStart, $parentArgsEnd) ? ' ' : ''),
             );
         }
     }
@@ -8870,7 +9355,7 @@ final class Transpiler
      *
      * @param list<array{name: string, line: int, startOffset: int, endOffset: int}> $unpromotedPrimaryParams
      * @param array<string, true> $referencedInParentArgs
-     * @param array{0: int, 1: bool}|null $firstInitBraceCp
+     * @param array{0: int, 1: int}|null $firstInitBraceCp
      *
      * @throws TranspileError
      */

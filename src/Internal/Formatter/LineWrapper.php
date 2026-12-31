@@ -27,9 +27,9 @@ use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
  */
 final class LineWrapper
 {
-    private const MAX_PASSES = 6;
+    private const int MAX_PASSES = 6;
 
-    private const NON_CALL_KEYWORDS = [
+    private const array NON_CALL_KEYWORDS = [
         \T_IF => true,
         \T_ELSEIF => true,
         \T_WHILE => true,

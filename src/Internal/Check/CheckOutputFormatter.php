@@ -17,7 +17,7 @@ use TypePHP\Lang\Internal\Cli\DurationFormatter;
  */
 final class CheckOutputFormatter
 {
-    private const RULE_WIDTH = 68;
+    private const int RULE_WIDTH = 68;
 
     /**
      * @param list<CheckDiagnostic> $diagnostics

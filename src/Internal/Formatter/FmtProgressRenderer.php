@@ -21,9 +21,9 @@ use TypePHP\Internal\Cli\CliFormatter;
  */
 final class FmtProgressRenderer
 {
-    private const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+    private const array SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
-    private const BAR_WIDTH = 22;
+    private const int BAR_WIDTH = 22;
 
     private int $frameIndex = 0;
 

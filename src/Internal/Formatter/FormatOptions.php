@@ -33,11 +33,11 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  *
  * @internal
  */
-final class FormatOptions
+final readonly class FormatOptions
 {
-    public const FORMATTER_VERSION = '4';
+    public const string FORMATTER_VERSION = '5';
 
-    private const VALID_METHOD_SORT_BUCKETS = [
+    private const array VALID_METHOD_SORT_BUCKETS = [
         'construct' => true,
         'destruct' => true,
         'magic' => true,
@@ -53,7 +53,7 @@ final class FormatOptions
     /**
      * @var list<MethodSortBucket>
      */
-    private const DEFAULT_SORT_METHODS_ORDER = [
+    private const array DEFAULT_SORT_METHODS_ORDER = [
         'construct',
         'magic',
         'public',
@@ -61,7 +61,7 @@ final class FormatOptions
         'private',
     ];
 
-    private const VALID_PROPERTY_SORT_BUCKETS = [
+    private const array VALID_PROPERTY_SORT_BUCKETS = [
         'static' => true,
         'public_static' => true,
         'protected_static' => true,
@@ -74,21 +74,11 @@ final class FormatOptions
     /**
      * @var list<PropertySortBucket>
      */
-    private const DEFAULT_SORT_PROPERTIES_ORDER = [
+    private const array DEFAULT_SORT_PROPERTIES_ORDER = [
         'public',
         'protected',
         'private',
     ];
-
-    /**
-     * @var array<string, array{
-     *     mtime: int,
-     *     options: self,
-     *     explicitIndentSize: bool,
-     *     explicitUseTabs: bool
-     * }>
-     */
-    private static array $projectCache = [];
 
     /**
      * @param false|'alpha'|'length' $sortImports
@@ -101,29 +91,29 @@ final class FormatOptions
      * @param 'auto'|'new_line'|'same_line' $primaryConstructorBrace
      */
     public function __construct(
-        public readonly int $tabSize = 4,
-        public readonly bool $insertSpaces = true,
-        public readonly bool $shortClosureSpace = false,
-        public readonly bool $notOperatorSpace = true,
-        public readonly bool $blankLineBetweenEnumCases = false,
-        public readonly bool $blankLineBetweenConstants = true,
-        public readonly bool $blankLineBetweenProperties = true,
-        public readonly bool $multilineDocblocks = false,
-        public readonly false|string $sortImports = false,
-        public readonly bool|string $newWithoutParentheses = false,
-        public readonly false|array $sortMethods = false,
-        public readonly false|array $sortProperties = false,
-        public readonly array $exclude = [],
-        public readonly int|false $maxLineLength = 120,
-        private readonly array $explicitKeys = [],
-        public readonly string $multilineSemicolon = 'same_line',
-        public readonly string $primaryConstructorBrace = 'auto',
+        public int $tabSize = 4,
+        public bool $insertSpaces = true,
+        public bool $shortClosureSpace = false,
+        public bool $notOperatorSpace = true,
+        public bool $blankLineBetweenEnumCases = false,
+        public bool $blankLineBetweenConstants = true,
+        public bool $blankLineBetweenProperties = true,
+        public bool $multilineDocblocks = false,
+        public false|string $sortImports = false,
+        public bool|string $newWithoutParentheses = false,
+        public false|array $sortMethods = false,
+        public false|array $sortProperties = false,
+        public array $exclude = [],
+        public int|false $maxLineLength = 120,
+        private array $explicitKeys = [],
+        public string $multilineSemicolon = 'same_line',
+        public string $primaryConstructorBrace = 'auto',
     ) {
     }
 
     public static function reset(): void
     {
-        self::$projectCache = [];
+        FormatOptionsCache::clear();
         EditorConfigReader::reset();
     }
 
@@ -383,7 +373,8 @@ final class FormatOptions
         clearstatcache(true, $configFile);
         $mtime = is_file($configFile) ? (@filemtime($configFile) ?: 0) : -1;
 
-        if (! isset(self::$projectCache[$normRoot]) || self::$projectCache[$normRoot]['mtime'] !== $mtime) {
+        $entry = FormatOptionsCache::get($normRoot);
+        if ($entry === null || $entry['mtime'] !== $mtime) {
             $rawFmt = [];
             if ($mtime >= 0) {
                 $loaded = @include $configFile;
@@ -400,15 +391,15 @@ final class FormatOptions
             }
 
             $normalized = self::normalizeConfigArray(self::defaultConfigArray(), $rawFmt);
-            self::$projectCache[$normRoot] = [
+            $entry = [
                 'mtime' => $mtime,
                 'options' => self::fromConfigArray($normalized, $explicitKeys),
                 'explicitIndentSize' => isset($explicitKeys['indent_size']),
                 'explicitUseTabs' => isset($explicitKeys['use_tabs']),
             ];
+            FormatOptionsCache::set($normRoot, $entry);
         }
 
-        $entry = self::$projectCache[$normRoot];
         $opts = $entry['options'];
 
         $effectiveTabSize = (! $entry['explicitIndentSize'] && $fallbackTabSize !== null)

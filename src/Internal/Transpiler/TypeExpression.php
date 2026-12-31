@@ -9,16 +9,16 @@ namespace TypePHP\Lang\Internal\Transpiler;
  *
  * @internal
  */
-final class TypeExpression
+final readonly class TypeExpression
 {
     public function __construct(
-        public readonly string $phpDocType,
-        public readonly string $nativePhpType,
-        public readonly bool $isRich,
-        public readonly int $startOffset,
-        public readonly int $endOffset,
-        public readonly int $startLine,
-        public readonly int $endLine,
+        public string $phpDocType,
+        public string $nativePhpType,
+        public bool $isRich,
+        public int $startOffset,
+        public int $endOffset,
+        public int $startLine,
+        public int $endLine,
     ) {
     }
 }

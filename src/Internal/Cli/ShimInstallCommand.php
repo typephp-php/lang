@@ -13,10 +13,10 @@ use TypePHP\Internal\Cli\CliFormatter;
  *
  * @internal
  */
-final class ShimInstallCommand
+final readonly class ShimInstallCommand
 {
     public function __construct(
-        private readonly ?string $binSourcePath = null,
+        private ?string $binSourcePath = null,
     ) {
     }
 

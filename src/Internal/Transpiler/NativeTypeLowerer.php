@@ -11,7 +11,7 @@ namespace TypePHP\Lang\Internal\Transpiler;
  */
 final class NativeTypeLowerer
 {
-    private const BUILTIN_LOWER_MAP = [
+    private const array BUILTIN_LOWER_MAP = [
         'int' => 'int',
         'integer' => 'int',
         'positive-int' => 'int',
@@ -73,6 +73,7 @@ final class NativeTypeLowerer
         'static' => 'static',
         'parent' => 'parent',
 
+        'pure-closure' => '\Closure',
         'static-closure' => '\Closure',
         'static-pure-closure' => '\Closure',
 
@@ -95,7 +96,7 @@ final class NativeTypeLowerer
         'value-of' => 'mixed',
     ];
 
-    private const NON_INTERSECTABLE_NATIVES = [
+    private const array NON_INTERSECTABLE_NATIVES = [
         'int' => true,
         'string' => true,
         'float' => true,

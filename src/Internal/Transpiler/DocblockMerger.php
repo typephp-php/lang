@@ -449,13 +449,14 @@ final class DocblockMerger
 
         foreach ($lines as $line) {
             $trimmed = ltrim($line, " \t/*");
+            if (str_ends_with(rtrim($trimmed), '*/')) {
+                $trimmed = rtrim(substr(rtrim($trimmed), 0, -2));
+            }
             if (! str_starts_with($trimmed, '@')) {
                 continue;
             }
 
-            $parts = explode(' @', $trimmed);
-            foreach ($parts as $idx => $part) {
-                $candidate = $idx === 0 ? $part : ('@' . $part);
+            foreach (TphpSyntax::splitInlineDocTags($trimmed) as $candidate) {
                 $slot = self::classifyTagSlot($candidate);
                 if ($slot !== null) {
                     $slots[$slot] = true;

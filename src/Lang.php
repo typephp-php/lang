@@ -261,6 +261,7 @@ final class Lang
      *         multiline_docblocks: bool,
      *         sort_imports: false|'alpha'|'length',
      *         new_without_parentheses: bool|'auto',
+     *         primary_constructor_brace: 'auto'|'new_line'|'same_line',
      *         sort_methods: false|list<'construct'|'destruct'|'magic'|'static'|'public_static'|'protected_static'|'private_static'|'public'|'protected'|'private'>,
      *         sort_properties: false|list<'static'|'public_static'|'protected_static'|'private_static'|'public'|'protected'|'private'>,
      *         exclude: list<string>

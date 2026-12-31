@@ -15,11 +15,11 @@ use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
  *
  * @internal
  */
-final class CleanCommand
+final readonly class CleanCommand
 {
     public function __construct(
-        private readonly ?string $projectRoot = null,
-        private readonly ?string $tempDir = null,
+        private ?string $projectRoot = null,
+        private ?string $tempDir = null,
     ) {
     }
 

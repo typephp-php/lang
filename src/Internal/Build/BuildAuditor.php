@@ -24,7 +24,7 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  */
 final class BuildAuditor
 {
-    private const LIFECYCLE_SCRIPTS = [
+    private const array LIFECYCLE_SCRIPTS = [
         'post-install-cmd',
         'post-update-cmd',
         'post-autoload-dump',

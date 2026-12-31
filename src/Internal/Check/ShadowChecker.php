@@ -35,9 +35,9 @@ use TypePHP\Lang\SourceMap;
  */
 final class ShadowChecker
 {
-    public const CHECK_AUTOLOAD_FILENAME = '.tphp-check-autoload.php';
+    public const string CHECK_AUTOLOAD_FILENAME = '.tphp-check-autoload.php';
 
-    private const SKIP_DIRS = [
+    private const array SKIP_DIRS = [
         '.git' => true,
         'vendor' => true,
         'node_modules' => true,
@@ -52,19 +52,19 @@ final class ShadowChecker
         '.tphp-check' => true,
     ];
 
-    private const SOFT_SKIP_DIRS = [
+    private const array SOFT_SKIP_DIRS = [
         'build' => true,
         'dist' => true,
     ];
 
-    private const DEFAULT_PRESERVED_SHADOW_DIR_NAMES = [
+    private const array DEFAULT_PRESERVED_SHADOW_DIR_NAMES = [
         '.phpstan.cache',
         '.phpstan-cache',
         '.psalm.cache',
         '.psalm-cache',
     ];
 
-    private const WORKSPACE_META_FILES = [
+    private const array WORKSPACE_META_FILES = [
         'composer.json',
         'composer.lock',
         'typephp.php',
@@ -74,13 +74,13 @@ final class ShadowChecker
         'vendor/composer/autoload_files.php',
     ];
 
-    private const SKIP_ROOT_DIRS = [
+    private const array SKIP_ROOT_DIRS = [
         'storage' => true,
         'var' => true,
         'cache' => true,
     ];
 
-    private const ROOT_CONFIG_FILENAMES = [
+    private const array ROOT_CONFIG_FILENAMES = [
         'psalm.xml' => true,
         'psalm.xml.dist' => true,
         'psalm.dist.xml' => true,

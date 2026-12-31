@@ -28,14 +28,14 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  */
 final class AotRequireRewriter
 {
-    private const INCLUDE_TOKENS = [
+    private const array INCLUDE_TOKENS = [
         \T_REQUIRE => 'require',
         \T_REQUIRE_ONCE => 'require_once',
         \T_INCLUDE => 'include',
         \T_INCLUDE_ONCE => 'include_once',
     ];
 
-    private const DISALLOWED_PREV_TOKENS = [
+    private const array DISALLOWED_PREV_TOKENS = [
         \T_OBJECT_OPERATOR => true,
         \T_NULLSAFE_OBJECT_OPERATOR => true,
         \T_DOUBLE_COLON => true,
@@ -43,7 +43,7 @@ final class AotRequireRewriter
         \T_CONST => true,
     ];
 
-    private const VALID_EXPR_TERMINATORS = [
+    private const array VALID_EXPR_TERMINATORS = [
         \T_CLOSE_TAG => true,
         \T_LOGICAL_OR => true,
         \T_LOGICAL_AND => true,

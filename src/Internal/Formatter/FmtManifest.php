@@ -29,7 +29,7 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  */
 final class FmtManifest
 {
-    public const SCHEMA_VERSION = 1;
+    public const int SCHEMA_VERSION = 1;
 
     public static function resolvePath(string $projectRoot): string
     {

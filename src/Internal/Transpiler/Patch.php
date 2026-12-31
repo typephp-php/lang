@@ -12,17 +12,17 @@ namespace TypePHP\Lang\Internal\Transpiler;
  *
  * @internal
  */
-final class Patch
+final readonly class Patch
 {
     /**
      * @param list<RelativeRelocation> $relocations
      */
     public function __construct(
-        public readonly int $startOffset,
-        public readonly int $endOffset,
-        public readonly string $replacement,
-        public readonly int $priority = 0,
-        public readonly array $relocations = [],
+        public int $startOffset,
+        public int $endOffset,
+        public string $replacement,
+        public int $priority = 0,
+        public array $relocations = [],
     ) {
     }
 }

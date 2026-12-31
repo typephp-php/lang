@@ -97,7 +97,7 @@ use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
  */
 final class HoverEnricher
 {
-    private const CLASSLIKE_KIND_MAP = [
+    private const array CLASSLIKE_KIND_MAP = [
         \T_CLASS => 'class',
         \T_INTERFACE => 'interface',
         \T_TRAIT => 'trait',

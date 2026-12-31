@@ -36,7 +36,7 @@ final class CompletionEnricher
         self::$exportedAliasesCache = [];
     }
 
-    private const TYPE_KEYWORDS = [
+    private const array TYPE_KEYWORDS = [
         'positive-int',
         'negative-int',
         'non-negative-int',
@@ -76,6 +76,7 @@ final class CompletionEnricher
         'key-of',
         'value-of',
         'pure-callable',
+        'pure-closure',
         'static-closure',
         'static-pure-closure',
         'open-resource',
@@ -87,7 +88,7 @@ final class CompletionEnricher
         'mutates',
     ];
 
-    private const TEMPLATE_OWNER_TOKENS = [
+    private const array TEMPLATE_OWNER_TOKENS = [
         \T_CLASS => true,
         \T_INTERFACE => true,
         \T_TRAIT => true,
@@ -96,7 +97,7 @@ final class CompletionEnricher
         \T_FN => true,
     ];
 
-    private const LOOKAHEAD_ABORT_KEYWORDS = [
+    private const array LOOKAHEAD_ABORT_KEYWORDS = [
         \T_FUNCTION => true,
         \T_CLASS => true,
         \T_INTERFACE => true,
@@ -1479,7 +1480,7 @@ final class CompletionEnricher
                 if (! $isCallableParam && $prevSig !== null) {
                     $pLower = strtolower($prevSig->text);
                     if (
-                        ($pLower === 'closure' || $pLower === '\closure' || $pLower === 'callable' || $pLower === 'pure-callable' || $pLower === 'static-closure' || $pLower === 'static-pure-closure')
+                        ($pLower === 'closure' || $pLower === '\closure' || $pLower === 'callable' || $pLower === 'pure-callable' || $pLower === 'pure-closure' || $pLower === 'static-closure' || $pLower === 'static-pure-closure')
                         && self::isCurrentlyInTypeSlot($delimStack, $inReturnType, $inAliasRhs, $inPropertyType, $inMutates, $inTemplateBound, $sawTypeIntroKeyword)
                     ) {
                         $isCallableParam = true;

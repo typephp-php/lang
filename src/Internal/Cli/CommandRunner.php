@@ -15,7 +15,7 @@ use TypePHP\Lang\Lang;
  */
 final class CommandRunner
 {
-    private const KNOWN_COMMANDS = [
+    private const array KNOWN_COMMANDS = [
         'run',
         'fmt',
         'check',
@@ -36,13 +36,13 @@ final class CommandRunner
         'help',
     ];
 
-    private const TYPEPHP_CACHE_COMMANDS = [
+    private const array TYPEPHP_CACHE_COMMANDS = [
         'cache:warm' => true,
         'cache:clear' => true,
         'cache:rebuild' => true,
     ];
 
-    private const TYPEPHP_REPORT_COMMANDS = [
+    private const array TYPEPHP_REPORT_COMMANDS = [
         'report' => true,
         'report:show' => true,
         'report:merge' => true,

@@ -67,7 +67,20 @@ final class StrictTypesEnforcer
                 }
 
                 if ($tok->id === \T_DECLARE) {
+                    $prev = TphpSyntax::previousSignificantToken($stream, $stream->index());
+                    $isMemberOrDecl = $prev !== null && (
+                        $prev->id === \T_OBJECT_OPERATOR
+                        || $prev->id === \T_NULLSAFE_OBJECT_OPERATOR
+                        || $prev->id === \T_DOUBLE_COLON
+                        || $prev->id === \T_FUNCTION
+                        || $prev->id === \T_CONST
+                    );
+
                     $stream->advance();
+                    if ($isMemberOrDecl) {
+                        continue;
+                    }
+
                     $stream->skipTrivia();
 
                     if ($stream->currentText() === '(') {

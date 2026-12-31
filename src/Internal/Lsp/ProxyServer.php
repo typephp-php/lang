@@ -127,7 +127,7 @@ final class ProxyServer
      */
     private array $localClientRequestIds = [];
 
-    private const COMPOSER_WATCH_FILES = [
+    private const array COMPOSER_WATCH_FILES = [
         'composer.json',
         'composer.lock',
         'vendor/composer/installed.json',
