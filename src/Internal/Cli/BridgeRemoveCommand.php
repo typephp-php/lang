@@ -18,10 +18,10 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  *
  * @internal
  */
-final class BridgeRemoveCommand
+final readonly class BridgeRemoveCommand
 {
     public function __construct(
-        private readonly ?string $projectRoot = null,
+        private ?string $projectRoot = null,
     ) {
     }
 

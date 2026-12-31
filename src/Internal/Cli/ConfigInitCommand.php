@@ -22,10 +22,10 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  *
  * @internal
  */
-final class ConfigInitCommand
+final readonly class ConfigInitCommand
 {
     public function __construct(
-        private readonly ?string $targetDir = null,
+        private ?string $targetDir = null,
     ) {
     }
 

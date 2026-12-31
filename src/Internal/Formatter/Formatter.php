@@ -60,7 +60,7 @@ use TypePHP\Lang\Lang;
  *
  * @internal
  */
-final class Formatter
+final readonly class Formatter
 {
     private const SPACE_BEFORE_PAREN_KEYWORDS = [
         \T_IF => true,
@@ -146,9 +146,9 @@ final class Formatter
     ];
 
     private function __construct(
-        private readonly string $indentUnit,
-        private readonly TokenStream $lookaheadStream,
-        private readonly FormatOptions $options,
+        private string $indentUnit,
+        private TokenStream $lookaheadStream,
+        private FormatOptions $options,
     ) {
     }
 

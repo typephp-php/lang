@@ -57,7 +57,7 @@ use TypePHP\Lang\Internal\Lsp\UriMapper;
  */
 final class ShadowManifest
 {
-    public const SCHEMA_VERSION = 2;
+    public const SCHEMA_VERSION = 3;
 
     public const FILENAME = '.tphp-check-manifest.json';
 

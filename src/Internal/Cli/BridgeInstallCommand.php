@@ -18,10 +18,10 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  *
  * @internal
  */
-final class BridgeInstallCommand
+final readonly class BridgeInstallCommand
 {
     public function __construct(
-        private readonly ?string $projectRoot = null,
+        private ?string $projectRoot = null,
     ) {
     }
 

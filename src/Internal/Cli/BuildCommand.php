@@ -21,10 +21,10 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  *
  * @internal
  */
-final class BuildCommand
+final readonly class BuildCommand
 {
     public function __construct(
-        private readonly ?ShadowChecker $checker = null,
+        private ?ShadowChecker $checker = null,
     ) {
     }
 

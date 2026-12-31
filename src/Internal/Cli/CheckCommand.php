@@ -15,13 +15,13 @@ use TypePHP\Lang\Internal\Check\ShadowChecker;
  *
  * @internal
  */
-final class CheckCommand
+final readonly class CheckCommand
 {
     private const VALID_FORMATS = ['text', 'json', 'github'];
 
     public function __construct(
-        private readonly ?string $projectRoot = null,
-        private readonly ?ShadowChecker $checker = null,
+        private ?string $projectRoot = null,
+        private ?ShadowChecker $checker = null,
     ) {
     }
 

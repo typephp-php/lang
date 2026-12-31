@@ -22,7 +22,7 @@ use TypePHP\Lang\TranspileResult;
  */
 final class Transpiler
 {
-    public const CACHE_VERSION = '7';
+    public const CACHE_VERSION = '8';
 
     private const CONTROL_PAREN_TOKENS = [
         \T_IF => true,

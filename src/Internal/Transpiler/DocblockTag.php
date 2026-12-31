@@ -11,14 +11,14 @@ namespace TypePHP\Lang\Internal\Transpiler;
  *
  * @internal
  */
-final class DocblockTag
+final readonly class DocblockTag
 {
     /**
      * @param list<TagRelocation> $relocations
      */
     public function __construct(
-        public readonly string $text,
-        public readonly array $relocations = [],
+        public string $text,
+        public array $relocations = [],
     ) {
     }
 }
