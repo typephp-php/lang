@@ -381,4 +381,53 @@ TPHP;
             ->not()->toBe((new FormatOptions(primaryConstructorBrace: 'new_line'))->cacheHash())
         ;
     });
+
+    test('preserves semicolon-terminated primary constructors with tight spacing before ; and blank line before following declarations', function () {
+        $dirty = <<<'TPHP'
+<?php
+
+final readonly class Point(public positive-int $x ,public positive-int $y) ;
+final class EmptyBox() ;
+class Child(positive-int $id,public non-empty-string $name)extends Base($id)implements \JsonSerializable ;
+final readonly class Braced(public positive-int $z){}
+$after = new Point(1,2);
+TPHP;
+
+        $expected = <<<'TPHP'
+<?php
+
+final readonly class Point(public positive-int $x, public positive-int $y);
+
+final class EmptyBox();
+
+class Child(positive-int $id, public non-empty-string $name) extends Base($id) implements \JsonSerializable;
+
+final readonly class Braced(public positive-int $z) {}
+
+$after = new Point(1, 2);
+
+TPHP;
+
+        assertPrimaryCtorFormatted($dirty, $expected, file: 'src/PrimarySemi.tphp');
+
+        $longSemi = <<<'TPHP'
+<?php
+
+final readonly class LongUserDto(public positive-int $id, public non-empty-string $name, public array<string, positive-int> $scores, public ?non-empty-string $phone = null);
+TPHP;
+
+        $longSemiExpected = <<<'TPHP'
+<?php
+
+final readonly class LongUserDto(
+    public positive-int $id,
+    public non-empty-string $name,
+    public array<string, positive-int> $scores,
+    public ?non-empty-string $phone = null,
+);
+
+TPHP;
+
+        assertPrimaryCtorFormatted($longSemi, $longSemiExpected, new FormatOptions(maxLineLength: 100), 'src/PrimarySemiWrap.tphp');
+    });
 });
