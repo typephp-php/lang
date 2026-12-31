@@ -33,7 +33,7 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  */
 final class ComposerProjectIndex
 {
-    private const SKIP_DIRS = [
+    private const array SKIP_DIRS = [
         '.git' => true,
         'vendor' => true,
         'node_modules' => true,

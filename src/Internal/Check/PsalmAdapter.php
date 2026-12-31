@@ -17,7 +17,7 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  */
 final class PsalmAdapter implements AnalyzerAdapter
 {
-    private const DEFAULT_CONFIG_FILES = [
+    private const array DEFAULT_CONFIG_FILES = [
         'psalm.xml',
         'psalm.xml.dist',
         'psalm.dist.xml',

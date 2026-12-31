@@ -62,7 +62,7 @@ use TypePHP\Lang\Lang;
  */
 final readonly class Formatter
 {
-    private const SPACE_BEFORE_PAREN_KEYWORDS = [
+    private const array SPACE_BEFORE_PAREN_KEYWORDS = [
         \T_IF => true,
         \T_ELSEIF => true,
         \T_WHILE => true,
@@ -87,7 +87,7 @@ final readonly class Formatter
         \T_LOGICAL_XOR => true,
     ];
 
-    private const BINARY_OPERATOR_IDS = [
+    private const array BINARY_OPERATOR_IDS = [
         \T_IS_EQUAL => true,
         \T_IS_IDENTICAL => true,
         \T_IS_NOT_EQUAL => true,
@@ -119,12 +119,12 @@ final readonly class Formatter
         \T_LOGICAL_XOR => true,
     ];
 
-    private const BLANK_LINE_BEFORE_STATEMENTS = [
+    private const array BLANK_LINE_BEFORE_STATEMENTS = [
         \T_RETURN => true,
         \T_THROW => true,
     ];
 
-    private const VALUE_ENDING_TOKENS = [
+    private const array VALUE_ENDING_TOKENS = [
         \T_VARIABLE => true,
         \T_LNUMBER => true,
         \T_DNUMBER => true,

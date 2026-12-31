@@ -19,7 +19,7 @@ use TypePHP\Lang\Exception\TranspileError;
  */
 final class ClosureCaptureScanner
 {
-    private const SUPERGLOBALS = [
+    private const array SUPERGLOBALS = [
         '$GLOBALS' => true,
         '$_SERVER' => true,
         '$_GET' => true,
@@ -31,11 +31,11 @@ final class ClosureCaptureScanner
         '$_ENV' => true,
     ];
 
-    private const DYNAMIC_VAR_FUNCTIONS = [
+    private const array DYNAMIC_VAR_FUNCTIONS = [
         'compact' => true,
     ];
 
-    private const DYNAMIC_ARG_FUNCTIONS = [
+    private const array DYNAMIC_ARG_FUNCTIONS = [
         'func_get_args' => true,
         'func_get_arg' => true,
         'get_defined_vars' => true,

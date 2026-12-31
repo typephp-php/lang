@@ -63,9 +63,9 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  */
 final class BuildManifest
 {
-    public const SCHEMA_VERSION = 1;
+    public const int SCHEMA_VERSION = 1;
 
-    public const FILENAME = '.tphp-build-manifest.json';
+    public const string FILENAME = '.tphp-build-manifest.json';
 
     public static function resolvePath(string $projectRoot, ?string $resolvedOutDir): string
     {

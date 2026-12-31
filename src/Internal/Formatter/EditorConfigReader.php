@@ -32,7 +32,7 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  */
 final class EditorConfigReader
 {
-    private const MAX_BRACE_EXPANSIONS = 64;
+    private const int MAX_BRACE_EXPANSIONS = 64;
 
     /**
      * @var array<string, EditorConfigFile>

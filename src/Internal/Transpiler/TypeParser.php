@@ -15,7 +15,7 @@ use TypePHP\Lang\Exception\TranspileError;
  */
 final class TypeParser
 {
-    private const GENERIC_ABORT_TOKENS = [
+    private const array GENERIC_ABORT_TOKENS = [
         \T_RETURN => true,
         \T_THROW => true,
         \T_IF => true,
@@ -39,7 +39,7 @@ final class TypeParser
         \T_CLOSE_TAG => true,
     ];
 
-    private const COLLECTION_SHAPE_BASES = [
+    private const array COLLECTION_SHAPE_BASES = [
         'array' => 'array',
         'list' => 'array',
         'non-empty-array' => 'array',
@@ -47,7 +47,7 @@ final class TypeParser
         'object' => 'object',
     ];
 
-    private const NON_SHAPE_BUILTINS = [
+    private const array NON_SHAPE_BUILTINS = [
         'int' => true,
         'integer' => true,
         'float' => true,
@@ -81,14 +81,14 @@ final class TypeParser
         'static-pure-closure' => true,
     ];
 
-    private const VALID_STANDALONE_KEYWORD_TOKENS = [
+    private const array VALID_STANDALONE_KEYWORD_TOKENS = [
         \T_ARRAY => true,
         \T_LIST => true,
         \T_CALLABLE => true,
         \T_STATIC => true,
     ];
 
-    private const RETURN_ONLY_TYPES = [
+    private const array RETURN_ONLY_TYPES = [
         'void' => true,
         'never' => true,
         'never-return' => true,

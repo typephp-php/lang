@@ -55,14 +55,14 @@ use TypePHP\Lang\Internal\Transpiler\TypeParser;
  */
 final class GenericArityChecker extends TphpWalker
 {
-    private const CLASSLIKE_KIND_MAP = [
+    private const array CLASSLIKE_KIND_MAP = [
         \T_CLASS => 'class',
         \T_INTERFACE => 'interface',
         \T_TRAIT => 'trait',
         \T_ENUM => 'enum',
     ];
 
-    private const NON_TEMPLATE_REF_PREV_TOKENS = [
+    private const array NON_TEMPLATE_REF_PREV_TOKENS = [
         \T_OBJECT_OPERATOR => true,
         \T_NULLSAFE_OBJECT_OPERATOR => true,
         \T_DOUBLE_COLON => true,
@@ -77,7 +77,7 @@ final class GenericArityChecker extends TphpWalker
         \T_USE => true,
     ];
 
-    private const BUILTIN_TYPE_CONSTRUCTORS = [
+    private const array BUILTIN_TYPE_CONSTRUCTORS = [
         'array' => true,
         'list' => true,
         'non-empty-array' => true,
@@ -160,7 +160,7 @@ final class GenericArityChecker extends TphpWalker
      *
      * @var array<string, array{min: int, max: int, hint?: string}>
      */
-    private const BUILTIN_TYPE_ARITY = [
+    private const array BUILTIN_TYPE_ARITY = [
         'list' => ['min' => 1, 'max' => 1, 'hint' => 'use array<K, V>'],
         'non-empty-list' => ['min' => 1, 'max' => 1, 'hint' => 'use non-empty-array<K, V>'],
         'non-empty-array-list' => ['min' => 1, 'max' => 1, 'hint' => 'use non-empty-array<K, V>'],
@@ -180,7 +180,7 @@ final class GenericArityChecker extends TphpWalker
         'float' => ['min' => 2, 'max' => 2, 'hint' => 'use float<0.0, max> or float<min, 0.0>'],
     ];
 
-    private const ALLOWED_VARIADIC_OR_CONTEXTUAL_BUILTINS = [
+    private const array ALLOWED_VARIADIC_OR_CONTEXTUAL_BUILTINS = [
         'self' => true,
         'static' => true,
         'parent' => true,

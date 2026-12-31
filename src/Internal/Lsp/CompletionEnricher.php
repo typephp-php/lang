@@ -36,7 +36,7 @@ final class CompletionEnricher
         self::$exportedAliasesCache = [];
     }
 
-    private const TYPE_KEYWORDS = [
+    private const array TYPE_KEYWORDS = [
         'positive-int',
         'negative-int',
         'non-negative-int',
@@ -88,7 +88,7 @@ final class CompletionEnricher
         'mutates',
     ];
 
-    private const TEMPLATE_OWNER_TOKENS = [
+    private const array TEMPLATE_OWNER_TOKENS = [
         \T_CLASS => true,
         \T_INTERFACE => true,
         \T_TRAIT => true,
@@ -97,7 +97,7 @@ final class CompletionEnricher
         \T_FN => true,
     ];
 
-    private const LOOKAHEAD_ABORT_KEYWORDS = [
+    private const array LOOKAHEAD_ABORT_KEYWORDS = [
         \T_FUNCTION => true,
         \T_CLASS => true,
         \T_INTERFACE => true,

@@ -17,7 +17,7 @@ use TypePHP\Lang\Internal\Check\ShadowChecker;
  */
 final readonly class CheckCommand
 {
-    private const VALID_FORMATS = ['text', 'json', 'github'];
+    private const array VALID_FORMATS = ['text', 'json', 'github'];
 
     public function __construct(
         private ?string $projectRoot = null,

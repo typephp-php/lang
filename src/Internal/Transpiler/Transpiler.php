@@ -22,9 +22,9 @@ use TypePHP\Lang\TranspileResult;
  */
 final class Transpiler
 {
-    public const CACHE_VERSION = '8';
+    public const string CACHE_VERSION = '8';
 
-    private const CONTROL_PAREN_TOKENS = [
+    private const array CONTROL_PAREN_TOKENS = [
         \T_IF => true,
         \T_ELSEIF => true,
         \T_WHILE => true,
@@ -32,7 +32,7 @@ final class Transpiler
         \T_FOREACH => true,
     ];
 
-    private const RESERVED_TYPE_NAMES = [
+    private const array RESERVED_TYPE_NAMES = [
         'int' => true,
         'integer' => true,
         'float' => true,
@@ -63,7 +63,7 @@ final class Transpiler
         'falsey' => true,
     ];
 
-    private const UNAMBIGUOUS_CALL_TYPE_NAMES = [
+    private const array UNAMBIGUOUS_CALL_TYPE_NAMES = [
         'int' => true,
         'integer' => true,
         'string' => true,

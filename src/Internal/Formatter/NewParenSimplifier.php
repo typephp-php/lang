@@ -17,7 +17,7 @@ use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
  */
 final class NewParenSimplifier
 {
-    private const ALLOWED_PREV_TOKEN_IDS = [
+    private const array ALLOWED_PREV_TOKEN_IDS = [
         \T_OPEN_TAG => true,
         \T_OPEN_TAG_WITH_ECHO => true,
         \T_RETURN => true,
@@ -59,7 +59,7 @@ final class NewParenSimplifier
         \T_POW_EQUAL => true,
     ];
 
-    private const ALLOWED_PREV_SINGLE_CHARS = [
+    private const array ALLOWED_PREV_SINGLE_CHARS = [
         ';' => true,
         '{' => true,
         '}' => true,

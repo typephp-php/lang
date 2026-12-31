@@ -23,14 +23,14 @@ use TypePHP\Lang\SourceMap;
  */
 final class DiagnosticFilter
 {
-    private const UNKNOWN_CLASS_CODES = [
+    private const array UNKNOWN_CLASS_CODES = [
         'unknown_class' => true,
         'unknown-class' => true,
         'undefined_class' => true,
         'undefined-class' => true,
     ];
 
-    private const CLASS_ONLY_PRECEDING_TOKENS = [
+    private const array CLASS_ONLY_PRECEDING_TOKENS = [
         \T_NEW => true,
         \T_INSTANCEOF => true,
         \T_EXTENDS => true,
@@ -38,7 +38,7 @@ final class DiagnosticFilter
         \T_DOUBLE_COLON => true,
     ];
 
-    private const ALLOWED_UPSTREAM_SYNTAX_CODES = [
+    private const array ALLOWED_UPSTREAM_SYNTAX_CODES = [
         'syntax_error' => true,
         'syntax-error' => true,
         'parse_error' => true,
@@ -46,7 +46,7 @@ final class DiagnosticFilter
         'syntax' => true,
     ];
 
-    private const ALLOWED_STRUCTURAL_ERROR_CODES = [
+    private const array ALLOWED_STRUCTURAL_ERROR_CODES = [
         'argument_count' => true,
         'argument-count' => true,
         'argument_count_mismatch' => true,
@@ -69,7 +69,7 @@ final class DiagnosticFilter
         'implementation-error' => true,
     ];
 
-    private const ALLOWED_UNDEFINED_SYMBOL_CODES = [
+    private const array ALLOWED_UNDEFINED_SYMBOL_CODES = [
         'undefined_variable' => true,
         'undefined-variable' => true,
         'unknown_variable' => true,
@@ -96,14 +96,14 @@ final class DiagnosticFilter
         'undefined-property' => true,
     ];
 
-    private const EXTRA_TPHP_KEYWORDS = [
+    private const array EXTRA_TPHP_KEYWORDS = [
         'truthy' => true,
         'falsy' => true,
         'falsey' => true,
         'new' => true,
     ];
 
-    private const SYMBOL_INTRO_WORDS = [
+    private const array SYMBOL_INTRO_WORDS = [
         'class' => true,
         'interface' => true,
         'trait' => true,

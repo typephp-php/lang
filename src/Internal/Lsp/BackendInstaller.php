@@ -18,7 +18,7 @@ use SplFileInfo;
  */
 final class BackendInstaller
 {
-    private const REPO_DOWNLOAD_BASE = 'https://github.com/PHPantom-dev/phpantom_lsp/releases';
+    private const string REPO_DOWNLOAD_BASE = 'https://github.com/PHPantom-dev/phpantom_lsp/releases';
 
     /**
      * Resolves the official GitHub Release asset name for the current (or provided) OS & CPU arch.

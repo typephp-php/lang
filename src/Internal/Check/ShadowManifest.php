@@ -57,11 +57,11 @@ use TypePHP\Lang\Internal\Lsp\UriMapper;
  */
 final class ShadowManifest
 {
-    public const SCHEMA_VERSION = 3;
+    public const int SCHEMA_VERSION = 3;
 
-    public const FILENAME = '.tphp-check-manifest.json';
+    public const string FILENAME = '.tphp-check-manifest.json';
 
-    public const MAX_RESULT_CACHE_ENTRIES = 8;
+    public const int MAX_RESULT_CACHE_ENTRIES = 8;
 
     public static function resolvePath(string $shadowRoot): string
     {

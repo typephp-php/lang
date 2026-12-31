@@ -14,14 +14,14 @@ use PhpToken;
  */
 final class TphpSyntax
 {
-    public const CLASSLIKE_TOKENS = [
+    public const array CLASSLIKE_TOKENS = [
         \T_CLASS => true,
         \T_INTERFACE => true,
         \T_TRAIT => true,
         \T_ENUM => true,
     ];
 
-    public const DISALLOWED_CLASSLIKE_PREV_TOKENS = [
+    public const array DISALLOWED_CLASSLIKE_PREV_TOKENS = [
         \T_DOUBLE_COLON => true,
         \T_OBJECT_OPERATOR => true,
         \T_NULLSAFE_OBJECT_OPERATOR => true,
@@ -29,13 +29,13 @@ final class TphpSyntax
         \T_CONST => true,
     ];
 
-    public const VISIBILITY_TOKENS = [
+    public const array VISIBILITY_TOKENS = [
         \T_PUBLIC => true,
         \T_PROTECTED => true,
         \T_PRIVATE => true,
     ];
 
-    public const MODIFIER_TOKENS = [
+    public const array MODIFIER_TOKENS = [
         \T_PUBLIC => true,
         \T_PROTECTED => true,
         \T_PRIVATE => true,
@@ -46,7 +46,7 @@ final class TphpSyntax
         \T_VAR => true,
     ];
 
-    public const DISALLOWED_LOCAL_TYPE_STARTERS = [
+    public const array DISALLOWED_LOCAL_TYPE_STARTERS = [
         \T_RETURN => true,
         \T_ECHO => true,
         \T_PRINT => true,
@@ -111,7 +111,7 @@ final class TphpSyntax
         \T_IMPLEMENTS => true,
     ];
 
-    public const HYPHENATED_KEYWORD_TYPE_STARTERS = [
+    public const array HYPHENATED_KEYWORD_TYPE_STARTERS = [
         \T_CLASS => true,
         \T_INTERFACE => true,
         \T_TRAIT => true,
@@ -119,7 +119,7 @@ final class TphpSyntax
         \T_STATIC => true,
     ];
 
-    public const CAST_TOKENS = [
+    public const array CAST_TOKENS = [
         \T_INT_CAST => true,
         \T_STRING_CAST => true,
         \T_BOOL_CAST => true,
@@ -129,7 +129,7 @@ final class TphpSyntax
         \T_UNSET_CAST => true,
     ];
 
-    public const SHAPE_BASE_WORDS = [
+    public const array SHAPE_BASE_WORDS = [
         'array' => true,
         'list' => true,
         'non-empty-array' => true,
@@ -137,7 +137,7 @@ final class TphpSyntax
         'object' => true,
     ];
 
-    public const CALLABLE_KEYWORDS = [
+    public const array CALLABLE_KEYWORDS = [
         'callable' => true,
         'pure-callable' => true,
         'closure' => true,
@@ -147,7 +147,7 @@ final class TphpSyntax
         'static-pure-closure' => true,
     ];
 
-    private const KNOWN_DOC_TAGS = [
+    private const array KNOWN_DOC_TAGS = [
         '@param' => true,
         '@param-out' => true,
         '@return' => true,

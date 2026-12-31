@@ -35,9 +35,9 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  */
 final readonly class FormatOptions
 {
-    public const FORMATTER_VERSION = '5';
+    public const string FORMATTER_VERSION = '5';
 
-    private const VALID_METHOD_SORT_BUCKETS = [
+    private const array VALID_METHOD_SORT_BUCKETS = [
         'construct' => true,
         'destruct' => true,
         'magic' => true,
@@ -53,7 +53,7 @@ final readonly class FormatOptions
     /**
      * @var list<MethodSortBucket>
      */
-    private const DEFAULT_SORT_METHODS_ORDER = [
+    private const array DEFAULT_SORT_METHODS_ORDER = [
         'construct',
         'magic',
         'public',
@@ -61,7 +61,7 @@ final readonly class FormatOptions
         'private',
     ];
 
-    private const VALID_PROPERTY_SORT_BUCKETS = [
+    private const array VALID_PROPERTY_SORT_BUCKETS = [
         'static' => true,
         'public_static' => true,
         'protected_static' => true,
@@ -74,7 +74,7 @@ final readonly class FormatOptions
     /**
      * @var list<PropertySortBucket>
      */
-    private const DEFAULT_SORT_PROPERTIES_ORDER = [
+    private const array DEFAULT_SORT_PROPERTIES_ORDER = [
         'public',
         'protected',
         'private',

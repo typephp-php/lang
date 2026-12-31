@@ -18,7 +18,7 @@ use TypePHP\TypePHP;
  */
 final class RunCommand
 {
-    private const VALID_EXTENSIONS = ['tphp', 'php', 'phtml'];
+    private const array VALID_EXTENSIONS = ['tphp', 'php', 'phtml'];
 
     /**
      * @param list<string> $args

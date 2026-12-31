@@ -17,9 +17,9 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  */
 final class AutoloadGenerator
 {
-    public const OUT_DIR_AUTOLOAD_FILENAME = 'autoload.php';
+    public const string OUT_DIR_AUTOLOAD_FILENAME = 'autoload.php';
 
-    public const DEFAULT_BRIDGE_FILENAME = 'tphp_autoload.php';
+    public const string DEFAULT_BRIDGE_FILENAME = 'tphp_autoload.php';
 
     public static function defaultBridgePath(string $projectRoot): string
     {

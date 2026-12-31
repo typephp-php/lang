@@ -51,7 +51,7 @@ abstract class TphpWalker
      */
     protected array $diagnostics = [];
 
-    private const COMPOUND_ASSIGN_TOKENS = [
+    private const array COMPOUND_ASSIGN_TOKENS = [
         \T_COALESCE_EQUAL => true,
         \T_PLUS_EQUAL => true,
         \T_MINUS_EQUAL => true,

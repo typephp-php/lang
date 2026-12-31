@@ -20,9 +20,9 @@ use TypePHP\Lang\Lang;
  */
 final class ShadowWorkspace
 {
-    public const VERSION_FILENAME = '.tphp-version';
+    public const string VERSION_FILENAME = '.tphp-version';
 
-    private const SKIP_DIRS = [
+    private const array SKIP_DIRS = [
         '.git' => true,
         'vendor' => true,
         'node_modules' => true,
@@ -36,7 +36,7 @@ final class ShadowWorkspace
         '.tphp-check' => true,
     ];
 
-    private const SKIP_ROOT_DIRS = [
+    private const array SKIP_ROOT_DIRS = [
         'storage' => true,
         'var' => true,
         'cache' => true,

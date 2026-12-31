@@ -40,14 +40,14 @@ use TypePHP\Lang\Internal\Util\Utf16;
  */
 final class DefinitionEnricher
 {
-    private const DEFAULT_TEMPLATE_DIRS = [
+    private const array DEFAULT_TEMPLATE_DIRS = [
         'templates',
         'resources/views',
         'views',
         'app/Resources/views',
     ];
 
-    private const BLADE_EXTENSIONS = [
+    private const array BLADE_EXTENSIONS = [
         '.blade.php',
         '.php',
         '.html',
