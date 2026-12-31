@@ -705,6 +705,8 @@ final class HierarchySymbolScanner
         $namespace = '';
         /** @var array<string, string> $useImports */
         $useImports = [];
+        /** @var array<string, string> $fileAliases */
+        $fileAliases = [];
 
         while (! $stream->eof()) {
             $stream->skipTrivia();
@@ -718,6 +720,7 @@ final class HierarchySymbolScanner
                 if ($parsedNs !== null) {
                     $namespace = $parsedNs;
                     $useImports = [];
+                    $fileAliases = [];
 
                     continue;
                 }
@@ -727,6 +730,20 @@ final class HierarchySymbolScanner
                 self::consumeFileUseImports($stream, $useImports);
 
                 continue;
+            }
+
+            if ($tok->id === \T_STRING) {
+                $lower = strtolower($tok->text);
+                if ($lower === 'type' && TphpSyntax::isTypeAliasDeclarationStart($stream)) {
+                    self::consumeTypeAliasIntoMap($stream, [], $fileAliases);
+
+                    continue;
+                }
+                if ($lower === 'import' && TphpSyntax::isImportTypeStart($stream)) {
+                    self::collectImportTypeAliases($stream, $fileAliases);
+
+                    continue;
+                }
             }
 
             if (TphpSyntax::isClassLikeDeclaration($stream, $tok)) {
@@ -750,9 +767,15 @@ final class HierarchySymbolScanner
 
                 /** @var array<string, 'untyped'|'mixed'> $invariantProps */
                 $invariantProps = [];
+                /** @var array<string, string> $classAliases */
+                $classAliases = $fileAliases;
+                /** @var array{0: int, 1: int}|null $primaryCtorCp */
+                $primaryCtorCp = null;
                 $stream->skipTrivia();
                 if ($tok->id === \T_CLASS && $stream->currentText() === '(') {
-                    self::parsePrimaryConstructorPropsIntoMap($stream, $classTemplates, $invariantProps);
+                    $primaryCtorCp = $stream->checkpoint();
+                    $stream->skipBalanced('(', ')');
+                    $stream->skipTrivia();
                 }
 
                 /** @var list<string> $parents */
@@ -780,7 +803,7 @@ final class HierarchySymbolScanner
 
                             if ($stream->rawPeek()?->text === '<') {
                                 try {
-                                    $gen = TypeParser::parseGenericArgumentList($stream, $classTemplates, [], allowVariance: false, deferUnknownError: true);
+                                    $gen = TypeParser::parseGenericArgumentList($stream, $classTemplates, $classAliases, allowVariance: false, deferUnknownError: true);
                                     foreach ($gen['phpDocArgs'] as $arg) {
                                         $trimmed = ltrim($arg, "? \t");
                                         $base = substr($trimmed, 0, strcspn($trimmed, "<{[|& \t"));
@@ -817,7 +840,14 @@ final class HierarchySymbolScanner
                 $methods = [];
                 $openBrace = $stream->current();
                 if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
-                    self::scanClassBodySignatures($stream, $namespace, $useImports, $classTemplates, $parents, $methods, $invariantProps);
+                    $classAliases = self::prescanClassBodyAliases($stream, $fileAliases, $classTemplates);
+                    if ($primaryCtorCp !== null) {
+                        $bodyCp = $stream->checkpoint();
+                        $stream->rollback($primaryCtorCp);
+                        self::parsePrimaryConstructorPropsIntoMap($stream, $classTemplates, $classAliases, $invariantProps);
+                        $stream->rollback($bodyCp);
+                    }
+                    self::scanClassBodySignatures($stream, $namespace, $useImports, $classTemplates, $classAliases, $parents, $methods, $invariantProps);
                 }
 
                 $classes[$lowerFqcn] = [
@@ -839,6 +869,7 @@ final class HierarchySymbolScanner
     /**
      * @param array<string, string> $useImports
      * @param array<string, true> $classTemplates
+     * @param array<string, string> $classAliases
      * @param list<string> $parents
      * @param array<string, list<bool>> $methods
      * @param array<string, 'untyped'|'mixed'> $invariantProps
@@ -848,6 +879,7 @@ final class HierarchySymbolScanner
         string $namespace,
         array $useImports,
         array $classTemplates,
+        array $classAliases,
         array &$parents,
         array &$methods,
         array &$invariantProps,
@@ -931,7 +963,7 @@ final class HierarchySymbolScanner
 
                 if ($afterMods->id === \T_FUNCTION) {
                     $beforeIdx = $stream->index();
-                    self::parseMethodSignatureIntoMap($stream, $classTemplates, $methods);
+                    self::parseMethodSignatureIntoMap($stream, $classTemplates, $classAliases, $methods, $invariantProps);
                     if ($stream->index() === $beforeIdx) {
                         $stream->advance();
                     }
@@ -940,19 +972,14 @@ final class HierarchySymbolScanner
                 }
 
                 if ($afterMods->id === \T_CONST) {
-                    while (! $stream->eof() && $stream->currentText() !== ';') {
-                        $stream->advance();
-                    }
-                    if ($stream->currentText() === ';') {
-                        $stream->advance();
-                    }
+                    self::skipStatementToSemi($stream);
 
                     continue;
                 }
 
                 if (! isset(TphpSyntax::CLASSLIKE_TOKENS[$afterMods->id])) {
                     $beforeIdx = $stream->index();
-                    self::parsePropertySignatureIntoMap($stream, $classTemplates, $invariantProps);
+                    self::parsePropertySignatureIntoMap($stream, $classTemplates, $classAliases, $invariantProps);
                     if ($stream->index() === $beforeIdx) {
                         $stream->advance();
                     }
@@ -965,7 +992,7 @@ final class HierarchySymbolScanner
 
             if ($depth === 1 && $tok->id === \T_FUNCTION) {
                 $beforeIdx = $stream->index();
-                self::parseMethodSignatureIntoMap($stream, $classTemplates, $methods);
+                self::parseMethodSignatureIntoMap($stream, $classTemplates, $classAliases, $methods, $invariantProps);
                 if ($stream->index() === $beforeIdx) {
                     $stream->advance();
                 }
@@ -979,12 +1006,16 @@ final class HierarchySymbolScanner
 
     /**
      * @param array<string, true> $classTemplates
+     * @param array<string, string> $classAliases
      * @param array<string, list<bool>> $methods
+     * @param array<string, 'untyped'|'mixed'> $invariantProps
      */
     private static function parseMethodSignatureIntoMap(
         TokenStream $stream,
         array $classTemplates,
+        array $classAliases,
         array &$methods,
+        array &$invariantProps,
     ): void {
         $stream->advance();
         $stream->skipTrivia();
@@ -1007,7 +1038,65 @@ final class HierarchySymbolScanner
 
         $stream->skipTrivia();
         if ($stream->currentText() === '(') {
-            $methods[$methodLower] = self::extractParamMixedFlags($stream, $methodTemplates);
+            if ($methodLower === '__construct') {
+                $paramCp = $stream->checkpoint();
+                $methods[$methodLower] = self::extractParamMixedFlags($stream, $methodTemplates, $classAliases);
+                $stream->rollback($paramCp);
+                self::parsePrimaryConstructorPropsIntoMap($stream, $methodTemplates, $classAliases, $invariantProps);
+            } else {
+                $methods[$methodLower] = self::extractParamMixedFlags($stream, $methodTemplates, $classAliases);
+            }
+        }
+
+        $stream->skipTrivia();
+        if ($stream->currentText() === ':') {
+            $stream->advance();
+            $stream->skipTrivia();
+
+            try {
+                TypeParser::parse($stream, $methodTemplates, $classAliases, false, true);
+            } catch (TranspileError) {
+                while (! $stream->eof()) {
+                    $t = $stream->current();
+                    if ($t === null || $t->id === \T_DOUBLE_ARROW || $t->text === ';' || TokenStream::isOpenBrace($t)) {
+                        break;
+                    }
+                    $stream->advance();
+                }
+            }
+        }
+
+        $stream->skipTrivia();
+        $mutatesTok = $stream->current();
+        if ($mutatesTok !== null && TokenStream::isIdentifierLike($mutatesTok) && strtolower($mutatesTok->text) === 'mutates') {
+            $stream->advance();
+            $stream->skipTrivia();
+
+            try {
+                if (TphpSyntax::isGenericOpenToken($stream->current())) {
+                    TypeParser::parseGenericArgumentList($stream, $methodTemplates, $classAliases, allowVariance: false);
+                } else {
+                    TypeParser::parse($stream, $methodTemplates, $classAliases, false, true);
+                }
+            } catch (TranspileError) {
+                while (! $stream->eof()) {
+                    $t = $stream->current();
+                    if ($t === null || $t->id === \T_DOUBLE_ARROW || $t->text === ';' || TokenStream::isOpenBrace($t)) {
+                        break;
+                    }
+                    $stream->advance();
+                }
+            }
+        }
+
+        $stream->skipTrivia();
+        $bodyTok = $stream->current();
+        if ($bodyTok !== null && TokenStream::isOpenBrace($bodyTok)) {
+            $stream->skipBalanced('{', '}');
+        } elseif ($bodyTok !== null && $bodyTok->id === \T_DOUBLE_ARROW) {
+            self::skipStatementToSemi($stream);
+        } elseif ($bodyTok !== null && $bodyTok->text === ';') {
+            $stream->advance();
         }
     }
 
@@ -1016,11 +1105,13 @@ final class HierarchySymbolScanner
      * into `$invariantProps` (handling untyped, `mixed`/template, and PHP 8.4 hooks).
      *
      * @param array<string, true> $classTemplates
+     * @param array<string, string> $classAliases
      * @param array<string, 'untyped'|'mixed'> $invariantProps
      */
     private static function parsePrimaryConstructorPropsIntoMap(
         TokenStream $stream,
         array $classTemplates,
+        array $classAliases,
         array &$invariantProps,
     ): void {
         if ($stream->currentText() !== '(') {
@@ -1062,7 +1153,7 @@ final class HierarchySymbolScanner
                 $curr = $stream->current();
                 if ($curr !== null && $curr->id !== \T_VARIABLE && $curr->text !== '&' && $curr->id !== \T_ELLIPSIS) {
                     try {
-                        $propType = TypeParser::parse($stream, $classTemplates, [], isProperty: true, isReturn: false, deferUnknownError: true);
+                        $propType = TypeParser::parse($stream, $classTemplates, $classAliases, isProperty: true, isReturn: false, deferUnknownError: true);
                     } catch (TranspileError) {
                         $propType = null;
                     }
@@ -1147,18 +1238,20 @@ final class HierarchySymbolScanner
 
     /**
      * @param array<string, true> $classTemplates
+     * @param array<string, string> $classAliases
      * @param array<string, 'untyped'|'mixed'> $invariantProps
      */
     private static function parsePropertySignatureIntoMap(
         TokenStream $stream,
         array $classTemplates,
+        array $classAliases,
         array &$invariantProps,
     ): void {
         $propType = null;
         $curr = $stream->current();
         if ($curr !== null && $curr->id !== \T_VARIABLE) {
             try {
-                $propType = TypeParser::parse($stream, $classTemplates, [], isProperty: true, isReturn: false, deferUnknownError: true);
+                $propType = TypeParser::parse($stream, $classTemplates, $classAliases, isProperty: true, isReturn: false, deferUnknownError: true);
             } catch (TranspileError) {
                 $propType = null;
             }
@@ -1288,10 +1381,11 @@ final class HierarchySymbolScanner
 
     /**
      * @param array<string, true> $templates
+     * @param array<string, string> $classAliases
      *
      * @return list<bool>
      */
-    private static function extractParamMixedFlags(TokenStream $stream, array $templates): array
+    private static function extractParamMixedFlags(TokenStream $stream, array $templates, array $classAliases = []): array
     {
         $stream->advance();
         /** @var list<bool> $flags */
@@ -1351,7 +1445,7 @@ final class HierarchySymbolScanner
             $curr = $stream->current();
             if ($curr !== null && $curr->id !== \T_VARIABLE && $curr->text !== '&' && $curr->id !== \T_ELLIPSIS) {
                 try {
-                    $paramType = TypeParser::parse($stream, $templates, [], false, false, true);
+                    $paramType = TypeParser::parse($stream, $templates, $classAliases, false, false, true);
                 } catch (TranspileError) {
                     $paramType = null;
                 }
@@ -1399,6 +1493,252 @@ final class HierarchySymbolScanner
         }
 
         return $flags;
+    }
+
+    /**
+     * @param array<string, string> $baseAliases
+     * @param array<string, true> $classTemplates
+     *
+     * @return array<string, string>
+     */
+    private static function prescanClassBodyAliases(
+        TokenStream $stream,
+        array $baseAliases,
+        array $classTemplates,
+    ): array {
+        $cp = $stream->checkpoint();
+        $aliases = $baseAliases;
+
+        try {
+            $current = $stream->current();
+            if ($current === null || ! TokenStream::isOpenBrace($current)) {
+                return $aliases;
+            }
+
+            $stream->advance();
+            $depth = 1;
+
+            while (! $stream->eof() && $depth > 0) {
+                $stream->skipTrivia();
+                $tok = $stream->current();
+                if ($tok === null) {
+                    break;
+                }
+
+                if ($tok->id === \T_ATTRIBUTE) {
+                    $stream->skipAttributeGroups();
+
+                    continue;
+                }
+
+                if (TokenStream::isOpenBrace($tok)) {
+                    $depth++;
+                    $stream->advance();
+
+                    continue;
+                }
+
+                if (TokenStream::isCloseBrace($tok)) {
+                    $depth--;
+                    $stream->advance();
+
+                    continue;
+                }
+
+                if ($depth === 1 && $tok->id === \T_STRING) {
+                    $lower = strtolower($tok->text);
+                    if ($lower === 'type' && TphpSyntax::isTypeAliasDeclarationStart($stream)) {
+                        self::consumeTypeAliasIntoMap($stream, $classTemplates, $aliases);
+
+                        continue;
+                    }
+                    if ($lower === 'import' && TphpSyntax::isImportTypeStart($stream)) {
+                        self::collectImportTypeAliases($stream, $aliases);
+
+                        continue;
+                    }
+                }
+
+                $stream->advance();
+            }
+
+            return $aliases;
+        } finally {
+            $stream->rollback($cp);
+        }
+    }
+
+    /**
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliases
+     */
+    private static function consumeTypeAliasIntoMap(
+        TokenStream $stream,
+        array $templates,
+        array &$aliases,
+    ): void {
+        $stream->advance();
+        $stream->skipTrivia();
+
+        $nameTok = $stream->current();
+        if ($nameTok === null || ! TokenStream::isIdentifierLike($nameTok)) {
+            self::skipStatementToSemi($stream);
+
+            return;
+        }
+
+        $aliasName = $nameTok->text;
+        $stream->advance();
+        $stream->skipTrivia();
+
+        $localTemplates = $templates;
+        $isGeneric = false;
+        if (TphpSyntax::isGenericOpenToken($stream->current())) {
+            $isGeneric = true;
+            self::collectTemplateNames($stream, $localTemplates);
+            $stream->skipTrivia();
+        }
+
+        if ($stream->currentText() !== '=') {
+            self::skipStatementToSemi($stream);
+
+            return;
+        }
+
+        $stream->advance();
+        $stream->skipTrivia();
+
+        $resolved = 'mixed';
+        if (! $isGeneric) {
+            try {
+                $rhs = TypeParser::parse($stream, $localTemplates, $aliases, false, false, true);
+                if ($rhs !== null) {
+                    $resolved = $rhs->nativePhpType;
+                }
+            } catch (TranspileError) {
+                $resolved = 'mixed';
+            }
+        }
+
+        $aliases[$aliasName] = $resolved;
+        self::skipStatementToSemi($stream);
+    }
+
+    /**
+     * @param array<string, string> $aliases
+     */
+    private static function collectImportTypeAliases(TokenStream $stream, array &$aliases): void
+    {
+        $stream->advance();
+        $stream->skipTrivia();
+
+        $typeTok = $stream->current();
+        if ($typeTok === null || $typeTok->id !== \T_STRING || strtolower($typeTok->text) !== 'type') {
+            self::skipStatementToSemi($stream);
+
+            return;
+        }
+
+        $stream->advance();
+        $stream->skipTrivia();
+
+        if ($stream->currentText() === '{') {
+            $stream->advance();
+            $stream->skipTrivia();
+            while (! $stream->eof()) {
+                $t = $stream->current();
+                if ($t === null || $t->text === '}') {
+                    if ($t !== null) {
+                        $stream->advance();
+                    }
+
+                    break;
+                }
+                if (TokenStream::isIdentifierLike($t)) {
+                    $name = $t->text;
+                    $stream->advance();
+                    $stream->skipTrivia();
+                    if ($stream->currentId() === \T_AS) {
+                        $stream->advance();
+                        $stream->skipTrivia();
+                        $asTok = $stream->current();
+                        if ($asTok !== null && TokenStream::isIdentifierLike($asTok)) {
+                            $name = $asTok->text;
+                            $stream->advance();
+                            $stream->skipTrivia();
+                        }
+                    }
+                    $aliases[$name] = 'mixed';
+                    if ($stream->currentText() === ',') {
+                        $stream->advance();
+                        $stream->skipTrivia();
+                    }
+
+                    continue;
+                }
+                $stream->advance();
+            }
+        } else {
+            $t = $stream->current();
+            if ($t !== null && TokenStream::isIdentifierLike($t)) {
+                $name = $t->text;
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($stream->currentId() === \T_AS) {
+                    $stream->advance();
+                    $stream->skipTrivia();
+                    $asTok = $stream->current();
+                    if ($asTok !== null && TokenStream::isIdentifierLike($asTok)) {
+                        $name = $asTok->text;
+                        $stream->advance();
+                        $stream->skipTrivia();
+                    }
+                }
+                $aliases[$name] = 'mixed';
+            }
+        }
+
+        self::skipStatementToSemi($stream);
+    }
+
+    private static function skipStatementToSemi(TokenStream $stream): void
+    {
+        $paren = 0;
+        $bracket = 0;
+        $brace = 0;
+
+        while (! $stream->eof()) {
+            $t = $stream->current();
+            if ($t === null) {
+                return;
+            }
+
+            if ($t->text === ';' && $paren === 0 && $bracket === 0 && $brace === 0) {
+                $stream->advance();
+
+                return;
+            }
+
+            if (TokenStream::isCloseBrace($t) && $brace === 0) {
+                return;
+            }
+
+            if ($t->text === '(') {
+                $paren++;
+            } elseif ($t->text === ')' && $paren > 0) {
+                $paren--;
+            } elseif ($t->text === '[') {
+                $bracket++;
+            } elseif ($t->text === ']' && $bracket > 0) {
+                $bracket--;
+            } elseif (TokenStream::isOpenBrace($t)) {
+                $brace++;
+            } elseif (TokenStream::isCloseBrace($t) && $brace > 0) {
+                $brace--;
+            }
+
+            $stream->advance();
+        }
     }
 
     /**

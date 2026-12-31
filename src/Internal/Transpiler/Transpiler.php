@@ -4283,10 +4283,22 @@ final class Transpiler
         if ($afterConst !== null && TokenStream::isIdentifierLike($afterConst) && TphpSyntax::isGenericOpenToken($secondSig)) {
             $stream->advance();
             $stream->skipTrivia();
-            $this->throwForbiddenGenericSpan(
-                'invalid_generic_constant',
-                'Constants cannot declare generic type parameters',
-            );
+            $span = $this->measureGenericAngleSpan($stream);
+            $isGenericConstName = false;
+            if ($span !== null) {
+                $afterSpanCp = $stream->checkpoint();
+                $stream->rollback($span['afterCheckpoint']);
+                $stream->skipTrivia();
+                $isGenericConstName = $stream->currentText() === '=';
+                $stream->rollback($afterSpanCp);
+            }
+            if ($isGenericConstName) {
+                $this->throwForbiddenGenericSpan(
+                    'invalid_generic_constant',
+                    'Constants cannot declare generic type parameters',
+                );
+            }
+            $stream->rollback($cp);
         }
 
         if ($afterConst !== null && TokenStream::isIdentifierLike($afterConst) && $secondSig !== null && $secondSig->text === '=') {
@@ -4295,7 +4307,7 @@ final class Transpiler
             return;
         }
 
-        $constType = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes);
+        $constType = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes, isProperty: true);
         $stream->skipTrivia();
         $nameTok = $stream->current();
 
@@ -4339,35 +4351,39 @@ final class Transpiler
     {
         $stream = $this->stream;
         $expectConstName = false;
+        $parenDepth = 0;
+        $bracketDepth = 0;
+        $braceDepth = 0;
+        $pendingAttrStartIdx = null;
+        $pendingAttrStartOffset = null;
 
         while (! $stream->eof()) {
-            $t = $stream->current();
-            if ($t === null || $t->text === ';') {
-                if ($t !== null) {
+            $stream->skipTrivia();
+            $tok = $stream->current();
+            if ($tok === null) {
+                return;
+            }
+
+            if ($parenDepth === 0 && $bracketDepth === 0 && $braceDepth === 0) {
+                if ($tok->text === ';') {
                     $stream->advance();
+
+                    return;
                 }
 
-                break;
-            }
-            if ($t->text === '[') {
-                $stream->skipBalanced('[', ']');
+                if ($tok->text === ',') {
+                    $expectConstName = true;
+                    $pendingAttrStartIdx = null;
+                    $pendingAttrStartOffset = null;
+                    $stream->advance();
 
-                continue;
+                    continue;
+                }
             }
-            if ($t->text === '(') {
-                $stream->skipBalanced('(', ')');
 
-                continue;
-            }
-            if ($t->text === ',') {
-                $expectConstName = true;
-                $stream->advance();
-
-                continue;
-            }
-            if ($expectConstName && ! TokenStream::isTrivia($t)) {
+            if ($expectConstName) {
                 $expectConstName = false;
-                if (TokenStream::isIdentifierLike($t) && TphpSyntax::isGenericOpenToken($stream->peekSignificant(1))) {
+                if (TokenStream::isIdentifierLike($tok) && TphpSyntax::isGenericOpenToken($stream->peekSignificant(1))) {
                     $stream->advance();
                     $stream->skipTrivia();
                     $this->throwForbiddenGenericSpan(
@@ -4376,6 +4392,112 @@ final class Transpiler
                     );
                 }
             }
+
+            if ($tok->id === \T_ATTRIBUTE) {
+                if ($pendingAttrStartIdx === null) {
+                    $pendingAttrStartIdx = $stream->index();
+                    $pendingAttrStartOffset = $tok->pos;
+                }
+                $stream->skipAttributeGroups();
+
+                continue;
+            }
+
+            if ($tok->id === \T_ENCAPSED_AND_WHITESPACE) {
+                $stream->advance();
+
+                continue;
+            }
+
+            if ($tok->id === \T_NEW && TphpSyntax::isAnonymousClassAfterNew($stream)) {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+                $this->processAnonymousClass();
+
+                continue;
+            }
+
+            if (
+                $tok->text === '<'
+                && $this->canStartShorthandGenericArrow($pendingAttrStartIdx ?? $stream->index())
+                && $this->tryProcessShorthandGenericArrow(
+                    null,
+                    null,
+                    $pendingAttrStartIdx,
+                    $pendingAttrStartOffset,
+                    $this->hasThisScope,
+                )
+            ) {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+
+                continue;
+            }
+
+            if (
+                $tok->id === \T_STATIC
+                && ! TphpSyntax::startsHyphenatedType($stream)
+                && $stream->peekSignificant(1)?->text === '<'
+                && $this->canStartShorthandGenericArrow($pendingAttrStartIdx ?? $stream->index())
+            ) {
+                $staticTok = $tok;
+                $staticIdx = $stream->index();
+                $cp = $stream->checkpoint();
+                $stream->advance();
+                $stream->skipTrivia();
+                if ($this->tryProcessShorthandGenericArrow(
+                    $staticTok,
+                    $staticIdx,
+                    $pendingAttrStartIdx,
+                    $pendingAttrStartOffset,
+                    false,
+                )) {
+                    $pendingAttrStartIdx = null;
+                    $pendingAttrStartOffset = null;
+
+                    continue;
+                }
+                $stream->rollback($cp);
+            }
+
+            if (
+                ($tok->id === \T_FUNCTION || $tok->id === \T_FN || $tok->id === \T_STATIC)
+                && ! TphpSyntax::startsHyphenatedType($stream)
+            ) {
+                $attrIdx = $pendingAttrStartIdx;
+                $attrOffset = $pendingAttrStartOffset;
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+
+                if ($this->tryProcessDeclaration($attrIdx, $attrOffset)) {
+                    continue;
+                }
+            }
+
+            if ($this->tryProcessExpressionToken()) {
+                $pendingAttrStartIdx = null;
+                $pendingAttrStartOffset = null;
+
+                continue;
+            }
+
+            $pendingAttrStartIdx = null;
+            $pendingAttrStartOffset = null;
+
+            if ($tok->text === '(') {
+                $parenDepth++;
+            } elseif ($tok->text === ')' && $parenDepth > 0) {
+                $parenDepth--;
+            } elseif ($tok->text === '[') {
+                $bracketDepth++;
+            } elseif ($tok->text === ']' && $bracketDepth > 0) {
+                $bracketDepth--;
+            } elseif (TokenStream::isOpenBrace($tok)) {
+                $braceDepth++;
+            } elseif (TokenStream::isCloseBrace($tok) && $braceDepth > 0) {
+                $braceDepth--;
+            }
+
             $stream->advance();
         }
     }

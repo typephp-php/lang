@@ -231,7 +231,7 @@ final class ClosureCaptureScanner
                 continue;
             }
 
-            if ($tok->id === \T_FUNCTION || $tok->id === \T_FN) {
+            if (($tok->id === \T_FUNCTION || $tok->id === \T_FN) && self::isRealClosureKeyword($stream, $tok)) {
                 $isFn = $tok->id === \T_FN;
                 $stream->advance();
                 $stream->skipTrivia();
@@ -587,7 +587,7 @@ final class ClosureCaptureScanner
                 continue;
             }
 
-            if ($tok->id === \T_FUNCTION) {
+            if ($tok->id === \T_FUNCTION && self::isRealClosureKeyword($stream, $tok)) {
                 $stream->advance();
                 $stream->skipTrivia();
                 if ($stream->currentText() === '&') {
@@ -635,7 +635,7 @@ final class ClosureCaptureScanner
                 continue;
             }
 
-            if ($tok->id === \T_FN) {
+            if ($tok->id === \T_FN && self::isRealClosureKeyword($stream, $tok)) {
                 if (self::hasDynamicVarAccessInFn($stream)) {
                     return true;
                 }
@@ -773,6 +773,9 @@ final class ClosureCaptureScanner
         $expectingControlParen = false;
         $controlParenDepth = 0;
         $inBracelessControl = false;
+        /** @var list<array{locals: array<string, true>, endId: int}> $altBlockSnapshots */
+        $altBlockSnapshots = [];
+        $pendingControlKeyword = null;
 
         while (! $stream->eof()) {
             $stream->skipTrivia();
@@ -791,6 +794,21 @@ final class ClosureCaptureScanner
                 $stream->advance();
 
                 return;
+            }
+
+            if ($parenDepth === 0 && $bracketDepth === 0 && ($tok->id === \T_ENDIF || $tok->id === \T_ENDWHILE)) {
+                $snapshotIdx = \count($altBlockSnapshots) - 1;
+                if ($snapshotIdx >= 0 && $altBlockSnapshots[$snapshotIdx]['endId'] === $tok->id) {
+                    $locals = $altBlockSnapshots[$snapshotIdx]['locals'];
+                    array_pop($altBlockSnapshots);
+                }
+                $stream->advance();
+                $atStmtStart = true;
+                $expectingCaseColon = false;
+                $caseTernaryDepth = 0;
+                $inBracelessControl = false;
+
+                continue;
             }
 
             if (TokenStream::isOpenBrace($tok)) {
@@ -868,14 +886,14 @@ final class ClosureCaptureScanner
                 }
             }
 
-            if ($tok->id === \T_FN) {
+            if ($tok->id === \T_FN && self::isRealClosureKeyword($stream, $tok)) {
                 self::scanNestedShortClosure($stream, $locals, $captures);
                 $atStmtStart = false;
 
                 continue;
             }
 
-            if ($tok->id === \T_FUNCTION) {
+            if ($tok->id === \T_FUNCTION && self::isRealClosureKeyword($stream, $tok)) {
                 self::scanNestedLongCallable($stream, $locals, $captures);
                 $atStmtStart = false;
 
@@ -921,6 +939,7 @@ final class ClosureCaptureScanner
 
             if ($atStmtStart && $parenDepth === 0 && $bracketDepth === 0 && ($tok->id === \T_IF || $tok->id === \T_ELSEIF || $tok->id === \T_WHILE)) {
                 $expectingControlParen = true;
+                $pendingControlKeyword = $tok->id;
                 $stream->advance();
                 $atStmtStart = false;
 
@@ -931,6 +950,10 @@ final class ClosureCaptureScanner
                 $stream->advance();
                 $stream->skipTrivia();
                 if ($tok->id === \T_ELSE && $stream->currentText() === ':') {
+                    $snapshotIdx = \count($altBlockSnapshots) - 1;
+                    if ($snapshotIdx >= 0 && $altBlockSnapshots[$snapshotIdx]['endId'] === \T_ENDIF) {
+                        $locals = $altBlockSnapshots[$snapshotIdx]['locals'];
+                    }
                     $stream->advance();
                     $inBracelessControl = false;
                 } else {
@@ -971,10 +994,23 @@ final class ClosureCaptureScanner
                         $stream->skipTrivia();
                         if ($stream->currentText() === ':') {
                             $stream->advance();
+                            if ($pendingControlKeyword === \T_IF || $pendingControlKeyword === \T_WHILE) {
+                                $altBlockSnapshots[] = [
+                                    'locals' => $locals,
+                                    'endId' => $pendingControlKeyword === \T_IF ? \T_ENDIF : \T_ENDWHILE,
+                                ];
+                            } elseif ($pendingControlKeyword === \T_ELSEIF) {
+                                $snapshotIdx = \count($altBlockSnapshots) - 1;
+                                if ($snapshotIdx >= 0 && $altBlockSnapshots[$snapshotIdx]['endId'] === \T_ENDIF) {
+                                    $locals = $altBlockSnapshots[$snapshotIdx]['locals'];
+                                }
+                            }
+                            $pendingControlKeyword = null;
                             $inBracelessControl = false;
                         } else {
                             $after = $stream->current();
                             $inBracelessControl = $after !== null && ! TokenStream::isOpenBrace($after);
+                            $pendingControlKeyword = null;
                         }
                         $atStmtStart = true;
                     } else {
@@ -1678,13 +1714,13 @@ final class ClosureCaptureScanner
                 continue;
             }
 
-            if ($tok->id === \T_FN) {
+            if ($tok->id === \T_FN && self::isRealClosureKeyword($stream, $tok)) {
                 self::scanNestedShortClosure($stream, $locals, $captures);
 
                 continue;
             }
 
-            if ($tok->id === \T_FUNCTION) {
+            if ($tok->id === \T_FUNCTION && self::isRealClosureKeyword($stream, $tok)) {
                 self::scanNestedLongCallable($stream, $locals, $captures);
 
                 continue;
@@ -1779,13 +1815,13 @@ final class ClosureCaptureScanner
                 continue;
             }
 
-            if ($tok->id === \T_FN) {
+            if ($tok->id === \T_FN && self::isRealClosureKeyword($stream, $tok)) {
                 self::scanNestedShortClosure($stream, $locals, $captures);
 
                 continue;
             }
 
-            if ($tok->id === \T_FUNCTION) {
+            if ($tok->id === \T_FUNCTION && self::isRealClosureKeyword($stream, $tok)) {
                 self::scanNestedLongCallable($stream, $locals, $captures);
 
                 continue;
@@ -1817,6 +1853,11 @@ final class ClosureCaptureScanner
                 $ternary++;
             } elseif ($paren === 0 && $bracket === 0 && $brace === 0 && $tok->text === ':' && $ternary > 0) {
                 $ternary--;
+            } elseif ($tok->id === \T_STRING_VARNAME) {
+                $varName = '$' . $tok->text;
+                if (self::isCapturableVarName($varName) && ! isset($locals[$varName])) {
+                    $captures[$varName] = true;
+                }
             } elseif ($tok->id === \T_VARIABLE && ! self::isPureWriteTarget($stream, $stream->index())) {
                 self::recordVariableRead($stream, $tok, $locals, $captures);
             }
@@ -1843,6 +1884,8 @@ final class ClosureCaptureScanner
         $stream->advance();
         $depth = 1;
         $afterAs = false;
+        $destructureDepth = 0;
+        $pendingListOpen = false;
 
         while (! $stream->eof()) {
             $t = $stream->current();
@@ -1861,18 +1904,33 @@ final class ClosureCaptureScanner
             }
             if ($t->text === '(') {
                 $depth++;
+                if ($pendingListOpen && $afterAs) {
+                    $destructureDepth++;
+                    $pendingListOpen = false;
+                }
             } elseif ($t->text === ')') {
+                if ($destructureDepth > 0) {
+                    $destructureDepth--;
+                }
                 $depth--;
                 if ($depth === 0) {
                     $stream->advance();
 
                     return;
                 }
+            } elseif ($afterAs && $t->text === '[') {
+                $destructureDepth++;
+            } elseif ($afterAs && $t->text === ']' && $destructureDepth > 0) {
+                $destructureDepth--;
+            } elseif ($afterAs && $t->id === \T_LIST) {
+                $pendingListOpen = true;
             } elseif ($depth === 1 && $t->id === \T_AS) {
                 $afterAs = true;
             } elseif ($t->id === \T_VARIABLE) {
                 if ($afterAs) {
-                    if (self::isCapturableVarName($t->text)) {
+                    if ($destructureDepth > 0 && $stream->peekSignificant(1)?->id === \T_DOUBLE_ARROW) {
+                        self::recordVariableRead($stream, $t, $locals, $captures);
+                    } elseif (self::isCapturableVarName($t->text)) {
                         $locals[$t->text] = true;
                     }
                 } elseif (! self::isPureWriteTarget($stream, $stream->index())) {
@@ -2269,6 +2327,29 @@ final class ClosureCaptureScanner
     private static function isCapturableVarName(string $name): bool
     {
         return $name !== '$this' && ! isset(self::SUPERGLOBALS[$name]);
+    }
+
+    private static function isRealClosureKeyword(TokenStream $stream, PhpToken $tok): bool
+    {
+        if ($tok->id !== \T_FN && $tok->id !== \T_FUNCTION) {
+            return false;
+        }
+
+        $prev = TphpSyntax::previousSignificantToken($stream, $stream->index());
+        if (
+            $prev !== null
+            && (
+                $prev->id === \T_OBJECT_OPERATOR
+                || $prev->id === \T_NULLSAFE_OBJECT_OPERATOR
+                || $prev->id === \T_DOUBLE_COLON
+            )
+        ) {
+            return false;
+        }
+
+        $next = $stream->peekSignificant(1);
+
+        return $next === null || $next->text !== ':';
     }
 
     /**
