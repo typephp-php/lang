@@ -152,21 +152,15 @@ TPHP;
         ;
     });
 
-    test('4. rejects void/never return types, abstract/interface methods, __construct/__destruct, empty expressions, and missing semicolons', function () {
+    test('4. rejects abstract/interface methods, __construct/__destruct, empty expressions, and missing semicolons', function () {
         $cases = [
-            ["<?php\nfunction f(): void => bar();\n", 'invalid_short_function'],
-            ["<?php\nfunction f(): never => throw new \\RuntimeException('x');\n", 'invalid_short_function'],
-            ["<?php\nfunction f(): never-return => throw new \\RuntimeException('x');\n", 'invalid_short_function'],
-            ["<?php\nfunction f(): never-returns => throw new \\RuntimeException('x');\n", 'invalid_short_function'],
-            ["<?php\nfunction f(): no-return => throw new \\RuntimeException('x');\n", 'invalid_short_function'],
-            ["<?php\n\$f = function (): void => bar();\n", 'invalid_short_function'],
-            ["<?php\n\$f = function (): never => throw new \\RuntimeException('x');\n", 'invalid_short_function'],
             ["<?php\nabstract class A {\n    abstract public function foo(): int => 1;\n}\n", 'invalid_short_function'],
             ["<?php\ninterface I {\n    public function foo(): int => 1;\n}\n", 'invalid_short_function'],
             ["<?php\nclass C {\n    public function __construct() => 1;\n}\n", 'invalid_short_function'],
             ["<?php\nclass C {\n    public function __destruct() => 1;\n}\n", 'invalid_short_function'],
             ["<?php\nfunction emptyBody(): int => ;\n", 'missing_short_function_expression'],
             ["<?php\n\$f = function (): int => ;\n", 'missing_short_function_expression'],
+            ["<?php\n\$f = fn (): void => ;\n", 'missing_short_function_expression'],
             ["<?php\nfunction noSemi(): int => 1 + 2\n", 'missing_semicolon'],
         ];
 
@@ -231,6 +225,103 @@ TPHP;
         $lsp = Lang::transpileWithMap($tphp, 'src/PostExporterShortFn.tphp', tolerant: true, lspMode: true);
         expect($lsp->diagnostics)->toBe([])
             ->and(StreamWrapper::getParser()->parse($lsp->code))->not()->toBeNull()
+        ;
+    });
+
+    test('6. lowers void/never short functions and fn() arrow closures to discarding block bodies with exact 1:1 lines', function () {
+        $tphp = <<<'TPHP'
+<?php
+
+namespace VoidShortFn;
+
+type VoidRet = void;
+
+class Sink
+{
+    /** @var list<string> */
+    public array $log = [];
+
+    public function push(string $item): void => array_push($this->log, $item);
+
+    public function pushParen(string $item): (void) =>$this->log[] = $item;
+
+    public function pushAlias(string $item): VoidRet => $this->log[] = $item;
+
+    public function pushComment(string $item): void => // append item
+        $this->log[] = $item // trailing
+    ;
+
+    public function fail(string $msg): never => throw new \RuntimeException($msg);
+
+    public function failAlias(string $msg): never-return => $this->fail($msg);
+
+    public function failReturns(string $msg): never-returns => $this->fail($msg);
+
+    public function failNoReturn(string $msg): no-return => $this->fail($msg);
+
+    public function runClosures(): array
+    {
+        $prefix = 'evt';
+        $anonVoid = function (string $m) use ($prefix): void => $this->log[] = "{$prefix}:{$m}";
+        $anonNever = function (string $m): never => throw new \RuntimeException($m);
+        $arrowVoid = fn (string $m): void => $this->log[] = "{$prefix}:{$m}";
+        $arrowNever = fn (string $m): never => $this->fail($m);
+        $staticArrowVoid = static fn (Sink $s, string $m): void => $s->push($m);
+        $genericArrowVoid = fn<T of string>(T $m): void => $this->log[] = $m;
+        $shorthandVoid = <T of string>(T $m): void => $this->log[] = $m;
+        $normalArrow = fn (int $n): int => $n * 2;
+
+        $anonVoid('a');
+        $arrowVoid('b');
+        $staticArrowVoid($this, 'c');
+        $genericArrowVoid('d');
+        $shorthandVoid('e');
+        $this->push('f');
+        $this->pushParen('g');
+        $this->pushAlias('h');
+        $this->pushComment('i');
+
+        return [$this->log, $normalArrow(21), $anonNever, $arrowNever];
+    }
+}
+TPHP;
+
+        $php = Transpiler::transpile($tphp, 'src/VoidShortFn.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
+            ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
+            ->and($php)->toContain('public function push(string $item): void { array_push($this->log, $item); }')
+            ->and($php)->toContain('public function pushParen(string $item): void { $this->log[] = $item; }')
+            ->and($php)->toContain('public function pushAlias(string $item): void { $this->log[] = $item; }')
+            ->and($php)->toContain("public function pushComment(string \$item): void { // append item\n        \$this->log[] = \$item // trailing\n    ; }")
+            ->and($php)->toContain('public function fail(string $msg): never { throw new \RuntimeException($msg); }')
+            ->and($php)->toContain('public function failAlias(string $msg): never { $this->fail($msg); }')
+            ->and($php)->toContain('public function failReturns(string $msg): never { $this->fail($msg); }')
+            ->and($php)->toContain('public function failNoReturn(string $msg): never { $this->fail($msg); }')
+            ->and($php)->toContain('$anonVoid = function (string $m) use ($prefix): void { $this->log[] = "{$prefix}:{$m}"; };')
+            ->and($php)->toContain('$anonNever = function (string $m): never { throw new \RuntimeException($m); };')
+            ->and($php)->toContain('$arrowVoid = function (string $m) use ($prefix): void { $this->log[] = "{$prefix}:{$m}"; };')
+            ->and($php)->toContain('$arrowNever = function (string $m): never { $this->fail($m); };')
+            ->and($php)->toContain('$staticArrowVoid = static function (Sink $s, string $m): void { $s->push($m); };')
+            ->and($php)->toContain('$genericArrowVoid = /** @template T of string @param T $m */ function(mixed $m): void { $this->log[] = $m; };')
+            ->and($php)->toContain('$shorthandVoid = /** @template T of string @param T $m */ function (mixed $m): void { $this->log[] = $m; };')
+            ->and($php)->toContain('$normalArrow = fn (int $n): int => $n * 2;')
+        ;
+
+        $lsp = Lang::transpileWithMap($tphp, 'src/VoidShortFn.tphp', tolerant: true, lspMode: true);
+        expect($lsp->diagnostics)->toBe([])
+            ->and(StreamWrapper::getParser()->parse($lsp->code))->not()->toBeNull()
+        ;
+
+        eval(substr($php, \strlen('<?php')));
+        $sink = new VoidShortFn\Sink();
+        [$log, $doubled, $anonNever, $arrowNever] = $sink->runClosures();
+
+        expect($log)->toBe(['evt:a', 'evt:b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'])
+            ->and($doubled)->toBe(42)
+            ->and(static fn () => $sink->fail('boom1'))->toThrow(RuntimeException::class, 'boom1')
+            ->and(static fn () => $anonNever('boom2'))->toThrow(RuntimeException::class, 'boom2')
+            ->and(static fn () => $arrowNever('boom3'))->toThrow(RuntimeException::class, 'boom3')
         ;
     });
 });

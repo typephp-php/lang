@@ -140,4 +140,24 @@ TPHP;
             ->and($privColon)->toBeLessThan($privSemi)
         ;
     });
+
+    test('6. formats void and never short methods and arrow closures idempotently', function () {
+        $src = <<<'TPHP'
+<?php
+class Logger
+{
+    public function push(string $item):void=>$this->items[]=$item;
+    public function fail(string $msg):never=>throw new \RuntimeException($msg);
+    public function wrap():\Closure=>fn(string $m):void=>$this->push($m);
+}
+TPHP;
+
+        $formatted = Formatter::format($src);
+        expect($formatted)->toBe(Formatter::format($formatted))
+            ->and($formatted)->toContain('public function push(string $item): void => $this->items[] = $item;')
+            ->and($formatted)->toContain('public function fail(string $msg): never => throw new \RuntimeException($msg);')
+            ->and($formatted)->toContain('public function wrap(): \Closure => fn(string $m): void => $this->push($m);')
+            ->and(StreamWrapper::getParser()->parse(Transpiler::transpile($formatted, 'src/VoidFmt.tphp')))->not()->toBeNull()
+        ;
+    });
 });
