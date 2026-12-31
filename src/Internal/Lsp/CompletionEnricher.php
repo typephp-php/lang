@@ -8,6 +8,7 @@ use PhpToken;
 use ReflectionClass;
 use ReflectionFunction;
 use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
+use TypePHP\Lang\Internal\Language\FeatureRegistry;
 use TypePHP\Lang\Internal\Transpiler\ClosureCaptureScanner;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
@@ -563,11 +564,15 @@ final class CompletionEnricher
                 continue;
             }
 
-            if ($stmtState === 'start' && $topBlock === 'classlike' && $parenDepth === 0 && $bracketDepth === 0 && $tok->id === \T_STRING && $lowerTok === 'init') {
-                $pendingInitBlock = true;
-                $stmtState = 'other';
+            if ($stmtState === 'start' && $parenDepth === 0 && $bracketDepth === 0) {
+                foreach (FeatureRegistry::completionHandlers() as $completionHandler) {
+                    if ($completionHandler->classifyBlockStart($topBlock, $tok, $lowerTok) === 'init') {
+                        $pendingInitBlock = true;
+                        $stmtState = 'other';
 
-                continue;
+                        continue 2;
+                    }
+                }
             }
 
             if ($stmtState === 'start' && $tok->id === \T_STRING && $lowerTok === 'import') {
@@ -651,11 +656,15 @@ final class CompletionEnricher
             } elseif ($stmtState === 'start' && ! $isInsideHook) {
                 $candidates[] = ['type', 'TypePHP type alias declaration'];
                 $candidates[] = ['import type', 'TypePHP type alias import'];
-                if ($blockStack[\count($blockStack) - 1] === 'classlike' && $classlikeInitStack !== []) {
-                    $topClassInit = $classlikeInitStack[\count($classlikeInitStack) - 1];
-                    if ($topClassInit['canHaveInit'] && ! $topClassInit['hasInit']) {
-                        $candidates[] = ['init', 'TypePHP primary constructor initializer'];
-                    }
+                $topBlockKind = $blockStack[\count($blockStack) - 1];
+                $topClassInit = $classlikeInitStack !== [] ? $classlikeInitStack[\count($classlikeInitStack) - 1] : null;
+                foreach (FeatureRegistry::completionHandlers() as $completionHandler) {
+                    $completionHandler->collectKeywords(
+                        $topBlockKind,
+                        $topClassInit !== null && $topClassInit['canHaveInit'],
+                        $topClassInit !== null && $topClassInit['hasInit'],
+                        $candidates,
+                    );
                 }
             }
         }
@@ -3912,23 +3921,30 @@ final class CompletionEnricher
                 continue;
             }
 
-            if (
-                $stack !== []
-                && $stack[\count($stack) - 1]['kind'] === 'classlike'
-                && $tok->id === \T_STRING
-                && strtolower($tok->text) === 'init'
-            ) {
-                $prevTok = TphpSyntax::previousSignificantToken($stream, $i);
-                if (
-                    $prevTok === null
-                    || $prevTok->text === '{'
-                    || $prevTok->text === '}'
-                    || $prevTok->text === ';'
-                    || $prevTok->text === ']'
-                ) {
-                    $pendingInitBlock = true;
+            if ($stack !== []) {
+                $topScopeKind = $stack[\count($stack) - 1]['kind'];
+                $lowerTok = strtolower($tok->text);
+                $matchedInit = false;
+                foreach (FeatureRegistry::completionHandlers() as $completionHandler) {
+                    if ($completionHandler->classifyBlockStart($topScopeKind, $tok, $lowerTok) === 'init') {
+                        $matchedInit = true;
 
-                    continue;
+                        break;
+                    }
+                }
+                if ($matchedInit) {
+                    $prevTok = TphpSyntax::previousSignificantToken($stream, $i);
+                    if (
+                        $prevTok === null
+                        || $prevTok->text === '{'
+                        || $prevTok->text === '}'
+                        || $prevTok->text === ';'
+                        || $prevTok->text === ']'
+                    ) {
+                        $pendingInitBlock = true;
+
+                        continue;
+                    }
                 }
             }
 

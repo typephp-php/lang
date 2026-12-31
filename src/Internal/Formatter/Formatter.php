@@ -8,6 +8,9 @@ use PhpParser\Error as PhpParserError;
 use PhpToken;
 use TypePHP\Internal\Io\StreamWrapper;
 use TypePHP\Lang\Exception\TranspileError;
+use TypePHP\Lang\Internal\Features\PrimaryConstructor\PrimaryConstructorFormatter;
+use TypePHP\Lang\Internal\Language\FeatureRegistry;
+use TypePHP\Lang\Internal\Language\FormatterDirective;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
 use TypePHP\Lang\Internal\Transpiler\TypeParser;
@@ -1152,13 +1155,13 @@ final readonly class Formatter
                             $justClosedCallableOnly = $popped['kind'] === 'callable_paren' || $popped['kind'] === 'use_paren';
                         }
                         if (($popped['kind'] === 'callable_paren' || $popped['kind'] === 'use_paren') && $popped['multiline'] && $inHeaderBeforeBrace) {
-                            if (! ($pendingClassLike && $this->options->primaryConstructorBrace === 'new_line')) {
+                            if (! ($pendingClassLike && PrimaryConstructorFormatter::shouldForceNewLineBrace($this->options->primaryConstructorBrace))) {
                                 $inHeaderBeforeBrace = false;
                                 $forceSameLineBrace = true;
                             }
                         }
                     } elseif ($popped['kind'] === 'paren' && $popped['multiline'] && $pendingClassLike && $inExtendsOrImplements && $inHeaderBeforeBrace) {
-                        if ($this->options->primaryConstructorBrace !== 'new_line') {
+                        if (! PrimaryConstructorFormatter::shouldForceNewLineBrace($this->options->primaryConstructorBrace)) {
                             $inHeaderBeforeBrace = false;
                             $forceSameLineBrace = true;
                         }
@@ -1316,7 +1319,7 @@ final readonly class Formatter
                 $atStatementStart = false;
             } elseif (! $isIdentName && ! $inTypeSlot && ($tok->id === \T_EXTENDS || $tok->id === \T_IMPLEMENTS)) {
                 $inExtendsOrImplements = true;
-                if ($pendingClassLike && $pendingDeclBlock && $this->options->primaryConstructorBrace !== 'same_line') {
+                if ($pendingClassLike && $pendingDeclBlock && PrimaryConstructorFormatter::shouldMoveBraceToNewLineOnInheritance($this->options->primaryConstructorBrace)) {
                     $inHeaderBeforeBrace = true;
                     $forceSameLineBrace = false;
                 }
@@ -1370,16 +1373,13 @@ final readonly class Formatter
                 $pendingTypeAlias = true;
                 $currentStmtKind = 'use_or_alias';
                 $atStatementStart = false;
-            } elseif (
-                $inClasslike
-                && $atStatementStart
-                && $tok->id === \T_STRING
-                && strtolower($tok->text) === 'init'
-                && $nextItem !== null
-                && $nextItem['text'] === '{'
-            ) {
-                $pendingDeclBlock = true;
-                $forceSameLineBrace = true;
+            } elseif ($atStatementStart && ($directive = self::classifyFeatureStatementStart($tok, $nextItem, $inClasslike)) !== null) {
+                if ($directive->pendingDeclBlock) {
+                    $pendingDeclBlock = true;
+                }
+                if ($directive->forceSameLineBrace) {
+                    $forceSameLineBrace = true;
+                }
                 $atStatementStart = false;
             } elseif (! $isIdentName && ! $inTypeSlot && $atStatementStart && $tok->id === \T_USE) {
                 if ($inClasslike) {
@@ -1876,6 +1876,24 @@ final readonly class Formatter
         }
 
         return false;
+    }
+
+    /**
+     * @param FmtToken|null $nextItem
+     */
+    private static function classifyFeatureStatementStart(
+        PhpToken $tok,
+        ?array $nextItem,
+        bool $inClasslike,
+    ): ?FormatterDirective {
+        foreach (FeatureRegistry::formatterHandlers() as $handler) {
+            $directive = $handler->classifyStatementStart($tok, $nextItem, $inClasslike);
+            if ($directive !== null) {
+                return $directive;
+            }
+        }
+
+        return null;
     }
 
     /**

@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace TypePHP\Lang\Internal\Transpiler;
 
 use PhpToken;
+use TypePHP\Lang\Internal\Features\ImportType\ImportTypeSyntax;
+use TypePHP\Lang\Internal\Features\ShortFunction\ShortFunctionSyntax;
+use TypePHP\Lang\Internal\Features\TypeAlias\TypeAliasSyntax;
 
 /**
  * Single source of truth for `.tphp` token-classification sets and zero-allocation
@@ -336,87 +339,7 @@ final class TphpSyntax
      */
     public static function skipArrowExpression(TokenStream $stream, bool $consumeTrailingSemicolon = false): ?int
     {
-        if ($stream->currentId() !== \T_DOUBLE_ARROW) {
-            return null;
-        }
-
-        $stream->advance();
-        $paren = 0;
-        $bracket = 0;
-        $brace = 0;
-        $ternary = 0;
-        $lastEnd = $stream->currentOffset();
-
-        while (! $stream->eof()) {
-            $stream->skipTrivia();
-            $tok = $stream->current();
-            if ($tok === null) {
-                return $consumeTrailingSemicolon ? null : $lastEnd;
-            }
-
-            if ($tok->id === \T_ENCAPSED_AND_WHITESPACE) {
-                $stream->advance();
-                $lastEnd = $tok->pos + \strlen($tok->text);
-
-                continue;
-            }
-
-            if ($tok->id === \T_ATTRIBUTE) {
-                $stream->skipAttributeGroups();
-                $lastEnd = $stream->currentOffset();
-
-                continue;
-            }
-
-            if (
-                $paren === 0
-                && $bracket === 0
-                && $brace === 0
-                && (
-                    $tok->text === ';'
-                    || $tok->text === ','
-                    || $tok->text === ')'
-                    || $tok->text === ']'
-                    || ($tok->text === ':' && $ternary === 0)
-                    || TokenStream::isCloseBrace($tok)
-                    || $tok->id === \T_CLOSE_TAG
-                )
-            ) {
-                if ($consumeTrailingSemicolon) {
-                    if ($tok->text !== ';') {
-                        return null;
-                    }
-                    $stream->advance();
-
-                    return $tok->pos + 1;
-                }
-
-                return $lastEnd;
-            }
-
-            if ($tok->text === '(') {
-                $paren++;
-            } elseif ($tok->text === ')' && $paren > 0) {
-                $paren--;
-            } elseif ($tok->text === '[') {
-                $bracket++;
-            } elseif ($tok->text === ']' && $bracket > 0) {
-                $bracket--;
-            } elseif (TokenStream::isOpenBrace($tok)) {
-                $brace++;
-            } elseif (TokenStream::isCloseBrace($tok) && $brace > 0) {
-                $brace--;
-            } elseif ($paren === 0 && $bracket === 0 && $brace === 0 && $tok->text === '?') {
-                $ternary++;
-            } elseif ($paren === 0 && $bracket === 0 && $brace === 0 && $tok->text === ':' && $ternary > 0) {
-                $ternary--;
-            }
-
-            $stream->advance();
-            $lastEnd = $tok->pos + \strlen($tok->text);
-        }
-
-        return $consumeTrailingSemicolon ? null : $lastEnd;
+        return ShortFunctionSyntax::skipArrowExpression($stream, $consumeTrailingSemicolon);
     }
 
     /**
@@ -464,26 +387,12 @@ final class TphpSyntax
 
     public static function isTypeAliasDeclarationStart(TokenStream $stream): bool
     {
-        $second = $stream->peekSignificant(1);
-        if ($second === null || ! TokenStream::isIdentifierLike($second)) {
-            return false;
-        }
-
-        $third = $stream->peekSignificant(2);
-
-        return $third !== null && ($third->text === '=' || self::isGenericOpenToken($third));
+        return TypeAliasSyntax::matches($stream);
     }
 
     public static function isImportTypeStart(TokenStream $stream): bool
     {
-        $second = $stream->peekSignificant(1);
-        if ($second === null || strtolower($second->text) !== 'type') {
-            return false;
-        }
-
-        $third = $stream->peekSignificant(2);
-
-        return $third !== null && (TokenStream::isIdentifierLike($third) || $third->text === '{');
+        return ImportTypeSyntax::matches($stream);
     }
 
     public static function isAnonymousClassAfterNew(TokenStream $stream): bool

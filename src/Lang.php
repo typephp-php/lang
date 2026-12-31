@@ -10,6 +10,7 @@ use TypePHP\Lang\Build\AfterBuildHook;
 use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
 use TypePHP\Lang\Internal\Build\Config;
 use TypePHP\Lang\Internal\Formatter\FormatOptions;
+use TypePHP\Lang\Internal\Language\FeatureRegistry;
 use TypePHP\Lang\Internal\Lsp\CompletionEnricher;
 use TypePHP\Lang\Internal\Lsp\ComposerProjectIndex;
 use TypePHP\Lang\Internal\Lsp\DefinitionEnricher;
@@ -289,6 +290,7 @@ final class Lang
         self::$disabledByPreprocessorOnly = false;
         Config::reset();
         FormatOptions::reset();
+        FeatureRegistry::reset();
         TphpAutoloader::reset();
         GenericArityChecker::reset();
         HoverEnricher::reset();

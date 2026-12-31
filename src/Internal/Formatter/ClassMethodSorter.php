@@ -6,6 +6,7 @@ namespace TypePHP\Lang\Internal\Formatter;
 
 use PhpToken;
 use TypePHP\Lang\Exception\TranspileError;
+use TypePHP\Lang\Internal\Language\FeatureRegistry;
 use TypePHP\Lang\Internal\Transpiler\PatchSet;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
@@ -340,13 +341,17 @@ final class ClassMethodSorter
                 return null;
             }
             $bodyEnd = $stream->currentOffset();
-        } elseif ($bodyStart->id === \T_DOUBLE_ARROW) {
-            $bodyEnd = TphpSyntax::skipArrowExpression($stream, consumeTrailingSemicolon: true);
+        } else {
+            $bodyEnd = null;
+            foreach (FeatureRegistry::formatterHandlers() as $handler) {
+                $bodyEnd = $handler->measureMethodBodyEnd($stream, $bodyStart);
+                if ($bodyEnd !== null) {
+                    break;
+                }
+            }
             if ($bodyEnd === null) {
                 return null;
             }
-        } else {
-            return null;
         }
 
         $endOffset = TphpSyntax::consumeSameLineTrailingCommentEnd($stream, $bodyEnd);
@@ -377,9 +382,14 @@ final class ClassMethodSorter
         }
 
         $isTraitUse = $first->id === \T_USE;
-        $isInitBlock = $first->id === \T_STRING
-            && strtolower($first->text) === 'init'
-            && $stream->peekSignificant(1)?->id === \ord('{');
+        $isFeatureBlockMember = false;
+        foreach (FeatureRegistry::formatterHandlers() as $handler) {
+            if ($handler->isBraceBlockClassMember($stream, $first)) {
+                $isFeatureBlockMember = true;
+
+                break;
+            }
+        }
         $seenVar = false;
         $seenEquals = false;
         $expectBraceExpr = false;
@@ -442,7 +452,7 @@ final class ClassMethodSorter
                     return null;
                 }
 
-                if ($isTraitUse || $isInitBlock) {
+                if ($isTraitUse || $isFeatureBlockMember) {
                     return $stream->currentOffset();
                 }
 

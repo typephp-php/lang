@@ -6,6 +6,9 @@ namespace TypePHP\Lang\Internal\Lsp;
 
 use PhpToken;
 use TypePHP\Lang\Exception\TranspileError;
+use TypePHP\Lang\Internal\Features\MutatesClause\MutatesClauseSyntax;
+use TypePHP\Lang\Internal\Language\FeatureRegistry;
+use TypePHP\Lang\Internal\Language\WalkerContext;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
@@ -90,6 +93,120 @@ abstract class TphpWalker
         string $filePath = '',
     ) {
         $this->stream = TokenStream::fromSource($source, $filePath);
+        $this->walkerContext = new WalkerContext($this);
+    }
+
+    private readonly WalkerContext $walkerContext;
+
+    public function internalStream(): TokenStream
+    {
+        return $this->stream;
+    }
+
+    /**
+     * @return 'file'|'classlike'|'callable'|'hook'
+     */
+    public function internalScopeKind(): string
+    {
+        return $this->scopeKind;
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    public function internalTemplates(): array
+    {
+        return $this->templates;
+    }
+
+    /**
+     * @param array<string, true> $templates
+     */
+    public function internalSetTemplates(array $templates): void
+    {
+        $this->templates = $templates;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function internalDummyAliasNatives(): array
+    {
+        return $this->dummyAliasNatives;
+    }
+
+    /**
+     * @return list<TemplateHeaderEntry>|null
+     */
+    public function internalParseTemplateHeaderEntries(): ?array
+    {
+        return $this->parseTemplateHeaderEntries();
+    }
+
+    public function internalParseAndInspectType(bool $isProperty, bool $isReturn, bool $allowBodylessReturn = true): ?TypeExpression
+    {
+        return $this->parseAndInspectType($isProperty, $isReturn, $allowBodylessReturn);
+    }
+
+    /**
+     * @param list<TemplateHeaderEntry> $entries
+     */
+    public function internalEnterTypeAlias(string $aliasName, array $entries): void
+    {
+        $this->onEnterTypeAlias($aliasName, $entries);
+    }
+
+    public function internalExitTypeAlias(): void
+    {
+        $this->onExitTypeAlias();
+    }
+
+    /**
+     * @param list<string> $localNames
+     */
+    public function internalOnImportTypeNames(array $localNames): void
+    {
+        $this->onImportTypeNames($localNames);
+    }
+
+    /**
+     * @param list<array{importedName: string, importedStart: int, importedEnd: int, localName: string, localStart: int, localEnd: int}> $entries
+     * @param 'class'|'method'|'function'|null $sourceKind
+     */
+    public function internalOnImportTypeStatement(array $entries, ?string $sourceKind, ?string $rawTarget, ?string $memberName): void
+    {
+        $this->onImportTypeStatement($entries, $sourceKind, $rawTarget, $memberName);
+    }
+
+    public function internalOnTypeExpression(TypeExpression $expr): void
+    {
+        $this->onTypeExpression($expr);
+    }
+
+    /**
+     * @param list<string> $varNames
+     */
+    public function internalOnTypedLocalDeclared(array $varNames, TypeExpression $type, bool $hasInitializer): void
+    {
+        $this->onTypedLocalDeclared($varNames, $type, $hasInitializer);
+    }
+
+    public function internalRunInInitBlockScope(?PhpToken $precedingDoc): void
+    {
+        $prevScopeKind = $this->scopeKind;
+        $prevCallableKind = $this->callableKind;
+        $this->scopeKind = 'callable';
+        $this->callableKind = 'function';
+        $this->onEnterInitBlock($precedingDoc);
+
+        try {
+            $this->stream->advance();
+            $this->scanBlock(stopAtCloseBrace: true);
+        } finally {
+            $this->onExitInitBlock();
+            $this->scopeKind = $prevScopeKind;
+            $this->callableKind = $prevCallableKind;
+        }
     }
 
     protected function skipTrivia(): void
@@ -302,6 +419,8 @@ abstract class TphpWalker
         $expectingForeachParen = false;
         $foreachParenDepth = 0;
         $inForeachAs = false;
+        $scopeKeywords = FeatureRegistry::walkerHandlersByScopeAndKeyword()[$this->scopeKind];
+        $scopeFallbacks = FeatureRegistry::fallbackWalkerHandlersByScope()[$this->scopeKind];
 
         try {
             while (! $stream->eof()) {
@@ -544,35 +663,19 @@ abstract class TphpWalker
 
                 if ($atStatementStart && $tok->id === \T_STRING) {
                     $lower = strtolower($tok->text);
-                    if ($lower === 'type' && TphpSyntax::isTypeAliasDeclarationStart($stream)) {
-                        $this->processTypeAlias();
-                        $atStatementStart = true;
+                    if (isset($scopeKeywords[$lower])) {
+                        foreach ($scopeKeywords[$lower] as $handler) {
+                            if ($handler->handleStatement($this->walkerContext)) {
+                                $atStatementStart = true;
 
-                        continue;
-                    }
-                    if ($lower === 'import' && TphpSyntax::isImportTypeStart($stream)) {
-                        $this->processImportType();
-                        $atStatementStart = true;
-
-                        continue;
+                                continue 2;
+                            }
+                        }
                     }
                 }
 
                 if ($atStatementStart && $this->scopeKind === 'classlike' && $tok->id === \T_USE) {
                     $this->processTraitUse();
-                    $atStatementStart = true;
-
-                    continue;
-                }
-
-                if (
-                    $atStatementStart
-                    && $this->scopeKind === 'classlike'
-                    && $tok->id === \T_STRING
-                    && strtolower($tok->text) === 'init'
-                    && $stream->peekSignificant(1)?->id === \ord('{')
-                ) {
-                    $this->processInitBlock();
                     $atStatementStart = true;
 
                     continue;
@@ -624,10 +727,14 @@ abstract class TphpWalker
                     }
                 }
 
-                if ($atStatementStart && $this->scopeKind !== 'classlike' && $this->tryProcessTypedLocal()) {
-                    $atStatementStart = false;
+                if ($atStatementStart && $scopeFallbacks !== []) {
+                    foreach ($scopeFallbacks as $fallbackHandler) {
+                        if ($fallbackHandler->handleStatement($this->walkerContext)) {
+                            $atStatementStart = false;
 
-                    continue;
+                            continue 2;
+                        }
+                    }
                 }
 
                 if ($atStatementStart && $this->scopeKind !== 'classlike' && ($tok->text === '[' || $tok->id === \T_LIST)) {
@@ -1168,34 +1275,6 @@ abstract class TphpWalker
         }
     }
 
-    private function processInitBlock(): void
-    {
-        $stream = $this->stream;
-        $doc = $stream->findPrecedingDocblock($stream->index());
-        $stream->advance();
-        $stream->skipTrivia();
-
-        $openBrace = $stream->current();
-        if ($openBrace === null || ! TokenStream::isOpenBrace($openBrace)) {
-            return;
-        }
-
-        $prevScopeKind = $this->scopeKind;
-        $prevCallableKind = $this->callableKind;
-        $this->scopeKind = 'callable';
-        $this->callableKind = 'function';
-        $this->onEnterInitBlock($doc);
-
-        try {
-            $stream->advance();
-            $this->scanBlock(stopAtCloseBrace: true);
-        } finally {
-            $this->onExitInitBlock();
-            $this->scopeKind = $prevScopeKind;
-            $this->callableKind = $prevCallableKind;
-        }
-    }
-
     private function processFunctionOrMethod(bool $isStatic, ?PhpToken $existingDoc, bool $isAbstract = false): void
     {
         $stream = $this->stream;
@@ -1243,7 +1322,7 @@ abstract class TphpWalker
 
             $stream->skipTrivia();
             $mutTok = $stream->current();
-            if ($mutTok !== null && TokenStream::isIdentifierLike($mutTok) && strtolower($mutTok->text) === 'mutates') {
+            if (MutatesClauseSyntax::matches($mutTok)) {
                 $this->processMutatesClause($isStatic);
             }
 
@@ -1468,201 +1547,6 @@ abstract class TphpWalker
             $this->scopeKind = $prevScopeKind;
             $this->templates = $prevTemplates;
             $this->callableKind = $prevCallableKind;
-        }
-    }
-
-    private function processTypeAlias(): void
-    {
-        $stream = $this->stream;
-        $stream->advance();
-        $stream->skipTrivia();
-
-        $nameTok = $stream->current();
-        if ($nameTok === null || ! TokenStream::isIdentifierLike($nameTok)) {
-            return;
-        }
-        $aliasName = $nameTok->text;
-        $stream->advance();
-        $stream->skipTrivia();
-
-        $prevTemplates = $this->templates;
-        $entered = false;
-
-        try {
-            $entries = [];
-            if ($stream->currentText() === '<') {
-                $parsedEntries = $this->parseTemplateHeaderEntries();
-                if ($parsedEntries !== null) {
-                    $entries = $parsedEntries;
-                }
-                $stream->skipTrivia();
-            }
-
-            if ($stream->currentText() !== '=') {
-                return;
-            }
-            $stream->advance();
-            $stream->skipTrivia();
-
-            $this->onEnterTypeAlias($aliasName, $entries);
-            $entered = true;
-
-            $this->parseAndInspectType(false, false);
-
-            while (! $stream->eof() && $stream->currentText() !== ';') {
-                $stream->advance();
-            }
-            if ($stream->currentText() === ';') {
-                $stream->advance();
-            }
-        } finally {
-            if ($entered) {
-                $this->onExitTypeAlias();
-            }
-            $this->templates = $prevTemplates;
-        }
-    }
-
-    private function processImportType(): void
-    {
-        $stream = $this->stream;
-        $stream->advance();
-        $stream->skipTrivia();
-        $stream->advance();
-        $stream->skipTrivia();
-
-        /** @var list<string> $localNames */
-        $localNames = [];
-        /** @var list<array{importedName: string, importedStart: int, importedEnd: int, localName: string, localStart: int, localEnd: int}> $entries */
-        $entries = [];
-
-        if ($stream->currentText() === '{') {
-            $stream->advance();
-            while (! $stream->eof() && $stream->currentText() !== '}') {
-                $t = $stream->current();
-                if ($t !== null && TokenStream::isIdentifierLike($t)) {
-                    $importedName = $t->text;
-                    $importedStart = $t->pos;
-                    $importedEnd = $importedStart + \strlen($importedName);
-                    $localName = $importedName;
-                    $localStart = $importedStart;
-                    $localEnd = $importedEnd;
-                    $stream->advance();
-                    $stream->skipTrivia();
-                    if ($stream->currentId() === \T_AS) {
-                        $stream->advance();
-                        $stream->skipTrivia();
-                        $as = $stream->current();
-                        if ($as !== null && TokenStream::isIdentifierLike($as)) {
-                            $localName = $as->text;
-                            $localStart = $as->pos;
-                            $localEnd = $localStart + \strlen($localName);
-                            $stream->advance();
-                        }
-                    }
-                    $localNames[] = $localName;
-                    $entries[] = [
-                        'importedName' => $importedName,
-                        'importedStart' => $importedStart,
-                        'importedEnd' => $importedEnd,
-                        'localName' => $localName,
-                        'localStart' => $localStart,
-                        'localEnd' => $localEnd,
-                    ];
-
-                    continue;
-                }
-                $stream->advance();
-            }
-            if ($stream->currentText() === '}') {
-                $stream->advance();
-            }
-        } else {
-            $t = $stream->current();
-            if ($t !== null && TokenStream::isIdentifierLike($t)) {
-                $importedName = $t->text;
-                $importedStart = $t->pos;
-                $importedEnd = $importedStart + \strlen($importedName);
-                $localName = $importedName;
-                $localStart = $importedStart;
-                $localEnd = $importedEnd;
-                $stream->advance();
-                $stream->skipTrivia();
-                if ($stream->currentId() === \T_AS) {
-                    $stream->advance();
-                    $stream->skipTrivia();
-                    $as = $stream->current();
-                    if ($as !== null && TokenStream::isIdentifierLike($as)) {
-                        $localName = $as->text;
-                        $localStart = $as->pos;
-                        $localEnd = $localStart + \strlen($localName);
-                        $stream->advance();
-                    }
-                }
-                $localNames[] = $localName;
-                $entries[] = [
-                    'importedName' => $importedName,
-                    'importedStart' => $importedStart,
-                    'importedEnd' => $importedEnd,
-                    'localName' => $localName,
-                    'localStart' => $localStart,
-                    'localEnd' => $localEnd,
-                ];
-            }
-        }
-
-        $sourceKind = null;
-        $rawTarget = null;
-        $memberName = null;
-
-        $stream->skipTrivia();
-        $fromTok = $stream->current();
-        if ($fromTok !== null && strtolower($fromTok->text) === 'from') {
-            $stream->advance();
-            $stream->skipTrivia();
-
-            if ($stream->currentId() === \T_FUNCTION) {
-                $stream->advance();
-                $stream->skipTrivia();
-                $fnTok = $stream->current();
-                if ($fnTok !== null && (TokenStream::isNameToken($fnTok) || TokenStream::isIdentifierLike($fnTok))) {
-                    $sourceKind = 'function';
-                    $rawTarget = $fnTok->text;
-                    $stream->advance();
-                }
-            } else {
-                $targetTok = $stream->current();
-                if ($targetTok !== null && (TokenStream::isNameToken($targetTok) || TokenStream::isIdentifierLike($targetTok))) {
-                    $sourceKind = 'class';
-                    $rawTarget = $targetTok->text;
-                    $stream->advance();
-
-                    if ($stream->rawPeek()?->id === \T_DOUBLE_COLON) {
-                        $stream->advance();
-                        $mTok = $stream->current();
-                        if ($mTok !== null && TokenStream::isIdentifierLike($mTok)) {
-                            $sourceKind = 'method';
-                            $memberName = $mTok->text;
-                            $stream->advance();
-                        }
-                    }
-                }
-            }
-        }
-
-        while (! $stream->eof() && $stream->currentText() !== ';') {
-            $stream->advance();
-        }
-        if ($stream->currentText() === ';') {
-            $stream->advance();
-        }
-
-        if ($localNames !== []) {
-            $this->onImportTypeNames($localNames);
-        }
-
-        if ($entries !== []) {
-            $this->onImportTypeStatement($entries, $sourceKind, $rawTarget, $memberName);
         }
     }
 
@@ -2063,106 +1947,6 @@ abstract class TphpWalker
             }
             $stream->advance();
         }
-    }
-
-    private function tryProcessTypedLocal(): bool
-    {
-        $stream = $this->stream;
-        $firstTok = $stream->current();
-        if ($firstTok === null || ! TphpSyntax::canStartTypedLocal($stream)) {
-            return false;
-        }
-
-        $startCp = $stream->checkpoint();
-
-        try {
-            $localType = TypeParser::parse($stream, $this->templates, $this->dummyAliasNatives, false, false, true);
-        } catch (TranspileError) {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        if ($localType === null) {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        if (
-            TphpSyntax::isCastToken($firstTok->id)
-            && $localType->endOffset === $firstTok->pos + \strlen($firstTok->text)
-        ) {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        $stream->skipTrivia();
-        $varTok = $stream->current();
-        if ($varTok === null || $varTok->id !== \T_VARIABLE || $varTok->text === '$this') {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        $stream->advance();
-        $stream->skipTrivia();
-
-        $nextText = $stream->currentText();
-        if ($nextText === ';') {
-            $afterCp = $stream->checkpoint();
-            $this->onTypeExpression($localType);
-            $stream->rollback($afterCp);
-            $this->onTypedLocalDeclared([$varTok->text], $localType, false);
-
-            return true;
-        }
-
-        if ($nextText === ',') {
-            $afterVarsCp = $stream->checkpoint();
-            $varNames = [$varTok->text];
-            while ($stream->currentText() === ',') {
-                $stream->advance();
-                $stream->skipTrivia();
-                $extraVar = $stream->current();
-                if ($extraVar === null || $extraVar->id !== \T_VARIABLE || $extraVar->text === '$this') {
-                    $stream->rollback($startCp);
-
-                    return false;
-                }
-                $varNames[] = $extraVar->text;
-                $stream->advance();
-                $stream->skipTrivia();
-            }
-
-            if ($stream->currentText() !== ';') {
-                $stream->rollback($startCp);
-
-                return false;
-            }
-
-            $stream->rollback($afterVarsCp);
-            $this->onTypeExpression($localType);
-            $stream->rollback($afterVarsCp);
-            $this->onTypedLocalDeclared($varNames, $localType, false);
-
-            return true;
-        }
-
-        if ($nextText !== '=') {
-            $stream->rollback($startCp);
-
-            return false;
-        }
-
-        $stream->advance();
-        $afterEqCp = $stream->checkpoint();
-        $this->onTypeExpression($localType);
-        $stream->rollback($afterEqCp);
-        $this->onTypedLocalDeclared([$varTok->text], $localType, true);
-
-        return true;
     }
 
     private function tryProcessExpressionToken(): bool
