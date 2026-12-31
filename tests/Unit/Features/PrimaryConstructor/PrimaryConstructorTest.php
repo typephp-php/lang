@@ -9,6 +9,7 @@ use TypePHP\Lang\Internal\Autoload\ClassMapScanner;
 use TypePHP\Lang\Internal\Lsp\DiagnosticFilter;
 use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
+use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\Lang\Lang;
 use TypePHP\Lang\Tests\Support\TempWorkspace;
@@ -376,7 +377,9 @@ TPHP;
             ["<?php\nenum Bad: string (public string \$x) {}\n", 'invalid_primary_constructor', 'only supported on classes'],
             ["<?php\nclass Bad(public int \$id) { public function __construct() {} }\n", 'duplicate_constructor', 'cannot declare `__construct()` alongside a primary constructor'],
             ["<?php\nclass Bad(public int \$id) { public function __CONSTRUCT() {} }\n", 'duplicate_constructor', 'cannot declare `__construct()` alongside a primary constructor'],
-            ["<?php\nclass Bad(public int \$id);\n", 'missing_class_body', 'require a `{}` body'],
+            ["<?php\ninterface Bad(public int \$x);\n", 'invalid_primary_constructor', 'only supported on classes'],
+            ["<?php\nclass Bad(int \$id);\n", 'unpromoted_primary_constructor_param', 'must declare a visibility modifier'],
+            ["<?php\nclass Bad(public int \$id)\n", 'missing_class_body', 'Expected `{` or `;` to open or terminate body'],
             ["<?php\nclass Bad(int \$id) {}\n", 'unpromoted_primary_constructor_param', 'must declare a visibility modifier'],
             ["<?php\nclass Bad(readonly int \$id) {}\n", 'unpromoted_primary_constructor_param', 'must also declare a visibility modifier'],
             ["<?php\nclass Bad(readonly int \$id) extends Base(\$id) {}\n", 'unpromoted_primary_constructor_param', 'must also declare a visibility modifier'],
@@ -612,6 +615,120 @@ TPHP;
         $php = Transpiler::transpile($valid, 'src/ValidPrimaryForward.tphp');
         expect(substr_count($php, "\n"))->toBe(substr_count($valid, "\n"))
             ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
+        ;
+    });
+
+    test('supports semicolon-terminated primary constructor classes in normal and lsp modes with exact 1:1 line preservation and hierarchy invariance', function () {
+        $src = <<<'TPHP'
+<?php
+
+class Point(public int $x, public int $y);
+
+readonly class ReadonlyPoint(public positive-int $x, public positive-int $y);
+
+final class EmptyBox();
+
+class Child(int $id, public non-empty-string $name) extends Base($id) implements \JsonSerializable;
+
+class MultilineSemi(
+    public positive-int $id,
+    public non-empty-string $name,
+) // trailing comment
+;
+
+class MultilineChildSemi(
+    int $id,
+    public non-empty-string $name,
+) extends Base(
+    $id,
+);
+TPHP;
+
+        $php = Transpiler::transpile($src, 'src/SemiPrimary.tphp');
+
+        expect(substr_count($php, "\n"))->toBe(substr_count($src, "\n"))
+            ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
+            ->and($php)->toContain('class Point { public function __construct(public int $x, public int $y) {} }')
+            ->and($php)->toContain('readonly class ReadonlyPoint { /** @param positive-int $x @param positive-int $y */ public function __construct(public int $x, public int $y) {} }')
+            ->and($php)->toContain('final class EmptyBox { public function __construct() {} }')
+            ->and($php)->toContain('class Child extends Base implements \JsonSerializable { /** @param non-empty-string $name */ public function __construct(int $id, public string $name) { parent::__construct($id); } }')
+            ->and($php)->toContain('// trailing comment')
+        ;
+
+        // Plain empty class without primary constructor is untouched (remains invalid PHP)
+        $plainEmpty = "<?php declare(strict_types=1);\nclass EmptyClass;\n";
+        expect(Transpiler::transpile($plainEmpty, 'src/EmptyClass.tphp'))->toBe($plainEmpty);
+
+        // lspMode: Case A emits PSR-12 braces and exact bidirectional SourceMap relocations
+        $caseA = <<<'TPHP'
+<?php
+
+final readonly class UserSemi(
+    public positive-int $id,
+    public non-empty-string $name,
+);
+TPHP;
+
+        $resA = Lang::transpileWithMap($caseA, 'src/UserSemi.tphp', tolerant: true, lspMode: true);
+        expect($resA->hasErrors())->toBeFalse()
+            ->and(StreamWrapper::getParser()->parse($resA->code))->not()->toBeNull()
+            ->and($resA->code)->toContain("    /**\n     * @param positive-int \$id\n     * @param non-empty-string \$name\n     */\n    public function __construct(")
+            ->and($resA->code)->toEndWith(") {}\n}")
+        ;
+
+        $srcAId = (int) strpos($caseA, '$id');
+        $genAId = (int) strpos($resA->code, 'public int $id') + 11;
+        expect($resA->sourceMap->toGeneratedOffset($srcAId))->toBe($genAId)
+            ->and($resA->sourceMap->toSourceOffset($genAId))->toBe($srcAId)
+        ;
+
+        $caseB = <<<'TPHP'
+<?php
+
+class AdminSemi(
+    positive-int $id,
+    public non-empty-string $name,
+) extends Base($id);
+TPHP;
+
+        $resB = Lang::transpileWithMap($caseB, 'src/AdminSemi.tphp', tolerant: true, lspMode: true);
+        expect($resB->hasErrors())->toBeFalse()
+            ->and(StreamWrapper::getParser()->parse($resB->code))->not()->toBeNull()
+            ->and($resB->code)->toContain("extends Base\n{\n    /**\n     * @param positive-int \$id\n     * @param non-empty-string \$name\n     */\n    public function __construct(")
+            ->and($resB->code)->toContain('{ parent::__construct($id); }')
+            ->and($resB->code)->toEndWith("\n}")
+        ;
+
+        $srcBId = (int) strpos($caseB, '$id');
+        $ctorBPos = (int) strpos($resB->code, 'public function __construct(');
+        $genBId = (int) strpos($resB->code, 'int $id', $ctorBPos) + 4;
+        $srcBForward = (int) strrpos($caseB, '$id');
+        $genBForward = (int) strpos($resB->code, 'parent::__construct($id)') + 20;
+        expect($resB->sourceMap->toGeneratedOffset($srcBId))->toBe($genBId)
+            ->and($resB->sourceMap->toSourceOffset($genBId))->toBe($srcBId)
+            ->and($resB->sourceMap->toGeneratedOffset($srcBForward))->toBe($genBForward)
+            ->and($resB->sourceMap->toSourceOffset($genBForward))->toBe($srcBForward)
+        ;
+
+        $ns = 'SemiHier_' . bin2hex(random_bytes(3));
+        $hierSrc = <<<TPHP
+<?php
+
+namespace {$ns};
+
+class BaseSemi(public mixed \$x, public \$legacy);
+
+class NextClass {}
+TPHP;
+
+        $meta = HierarchySymbolScanner::extractClassesFromStream(TokenStream::fromSource($hierSrc, 'src/SemiHier.tphp'));
+        $baseKey = strtolower($ns . '\\BaseSemi');
+        $nextKey = strtolower($ns . '\\NextClass');
+
+        expect($meta)->toHaveKey($baseKey)
+            ->and($meta)->toHaveKey($nextKey)
+            ->and($meta[$baseKey]['invariantProps'])->toBe(['x' => 'mixed', 'legacy' => 'untyped'])
+            ->and($meta[$nextKey]['invariantProps'])->toBe([])
         ;
     });
 });

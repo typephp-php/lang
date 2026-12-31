@@ -247,4 +247,75 @@ TPHP;
             ->and($localLabels)->toContain('Email')
         ;
     });
+
+    test('supports semicolon-terminated primary constructors in UnusedTemplateChecker, GenericArityChecker, and HoverEnricher without bleeding into following classes', function () {
+        $templateSrc = <<<'TPHP'
+<?php
+
+class Box<T>(public T $v);
+
+class EmptyMarker<T>();
+
+class Bad<T>(public int $v);
+TPHP;
+
+        $tplWarnings = UnusedTemplateChecker::check($templateSrc);
+        expect($tplWarnings)->toHaveCount(1)
+            ->and($tplWarnings[0]['code'])->toBe('unused_template_parameter')
+            ->and($tplWarnings[0]['message'])->toContain("'T'")
+            ->and($tplWarnings[0]['range']['start']['line'])->toBe(6)
+        ;
+
+        $aritySrc = <<<'TPHP'
+<?php
+
+class Box<T>(public T $v);
+
+class Holder(public Box<int, string> $bad);
+
+function make(): void
+{
+    new Box<int, string>(1);
+}
+TPHP;
+
+        $arityWarnings = GenericArityChecker::check($aritySrc, 'src/SemiArity.tphp');
+        expect($arityWarnings)->toHaveCount(2)
+            ->and($arityWarnings[0]['code'])->toBe('invalid_type_argument_count')
+            ->and($arityWarnings[0]['range']['start']['line'])->toBe(4)
+            ->and($arityWarnings[1]['code'])->toBe('invalid_type_argument_count')
+            ->and($arityWarnings[1]['range']['start']['line'])->toBe(8)
+        ;
+
+        $hoverSrc = <<<'TPHP'
+<?php
+
+namespace Demo;
+
+final readonly class First(public positive-int $id, public non-empty-string $label);
+
+class Second
+{
+    public int $leaked = 1;
+}
+TPHP;
+
+        $ctorHover = HoverEnricher::enrich([
+            'kind' => 'markdown',
+            'value' => "```php\n<?php\nnamespace Demo;\nfinal readonly class First {\n    public function __construct(public int \$id, public string \$label);\n}\n```",
+        ], $hoverSrc, 'src/SemiHover.tphp');
+
+        expect($ctorHover['value'])->toContain('public function __construct(public positive-int $id, public non-empty-string $label);')
+            ->and($ctorHover['value'])->not()->toContain('leaked')
+        ;
+
+        $propHover = HoverEnricher::enrich([
+            'kind' => 'markdown',
+            'value' => "```php\n<?php\nnamespace Demo;\nclass First {\n    public int \$id;\n}\n```",
+        ], $hoverSrc, 'src/SemiHover.tphp');
+
+        expect($propHover['value'])->toContain('public positive-int $id;')
+            ->and($propHover['value'])->not()->toContain('leaked')
+        ;
+    });
 });

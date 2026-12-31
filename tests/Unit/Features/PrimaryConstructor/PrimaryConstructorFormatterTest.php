@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use TypePHP\Internal\Io\StreamWrapper;
+use TypePHP\Lang\Internal\Features\PrimaryConstructor\PrimaryConstructorFormatter;
 use TypePHP\Lang\Internal\Formatter\FormatOptions;
 use TypePHP\Lang\Internal\Formatter\Formatter;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
@@ -379,6 +380,251 @@ TPHP;
             ->not()->toBe((new FormatOptions(primaryConstructorBrace: 'same_line'))->cacheHash())
             ->and((new FormatOptions(primaryConstructorBrace: 'auto'))->cacheHash())
             ->not()->toBe((new FormatOptions(primaryConstructorBrace: 'new_line'))->cacheHash())
+        ;
+    });
+
+    test('preserves semicolon-terminated primary constructors with tight spacing before ; and blank line before following declarations', function () {
+        $dirty = <<<'TPHP'
+<?php
+
+final readonly class Point(public positive-int $x ,public positive-int $y) ;
+final class EmptyBox() ;
+class Child(positive-int $id,public non-empty-string $name)extends Base($id)implements \JsonSerializable ;
+final readonly class Braced(public positive-int $z){}
+$after = new Point(1,2);
+TPHP;
+
+        $expected = <<<'TPHP'
+<?php
+
+final readonly class Point(public positive-int $x, public positive-int $y);
+
+final class EmptyBox();
+
+class Child(positive-int $id, public non-empty-string $name) extends Base($id) implements \JsonSerializable;
+
+final readonly class Braced(public positive-int $z) {}
+
+$after = new Point(1, 2);
+
+TPHP;
+
+        assertPrimaryCtorFormatted($dirty, $expected, file: 'src/PrimarySemi.tphp');
+
+        $longSemi = <<<'TPHP'
+<?php
+
+final readonly class LongUserDto(public positive-int $id, public non-empty-string $name, public array<string, positive-int> $scores, public ?non-empty-string $phone = null);
+TPHP;
+
+        $longSemiExpected = <<<'TPHP'
+<?php
+
+final readonly class LongUserDto(
+    public positive-int $id,
+    public non-empty-string $name,
+    public array<string, positive-int> $scores,
+    public ?non-empty-string $phone = null,
+);
+
+TPHP;
+
+        assertPrimaryCtorFormatted($longSemi, $longSemiExpected, new FormatOptions(maxLineLength: 100), 'src/PrimarySemiWrap.tphp');
+    });
+
+    test('primary_constructor_body supports preserve (default), semicolon, and braces with comment safety and exact target scoping', function () {
+        // Config normalization, cacheHash(), and immutable copy forwarding
+        $defaults = FormatOptions::defaultConfigArray();
+        expect($defaults['primary_constructor_body'])->toBe('preserve')
+            ->and(FormatOptions::normalizeConfigArray($defaults, ['primary_constructor_body' => ' SEMICOLON '])['primary_constructor_body'])
+            ->toBe('semicolon')
+            ->and(FormatOptions::normalizeConfigArray($defaults, ['primary_constructor_body' => 'braces'])['primary_constructor_body'])
+            ->toBe('braces')
+            ->and(FormatOptions::normalizeConfigArray($defaults, ['primary_constructor_body' => 'invalid'])['primary_constructor_body'])
+            ->toBe('preserve')
+        ;
+
+        $preserveOpts = new FormatOptions(primaryConstructorBody: 'preserve', sortImports: 'alpha', sortMethods: ['public']);
+        $semiOpts = new FormatOptions(primaryConstructorBody: 'semicolon');
+        $bracesOpts = new FormatOptions(primaryConstructorBody: 'braces');
+
+        expect($preserveOpts->cacheHash())->not()->toBe($semiOpts->cacheHash())
+            ->and($preserveOpts->cacheHash())->not()->toBe($bracesOpts->cacheHash())
+            ->and($semiOpts->cacheHash())->not()->toBe($bracesOpts->cacheHash())
+            ->and($semiOpts->withIndentOverrides(tabSize: 2)->primaryConstructorBody)->toBe('semicolon')
+            ->and($preserveOpts->withoutImportSorting()->primaryConstructorBody)->toBe('preserve')
+            ->and($semiOpts->withIndentOverrides(tabSize: 2)->withoutRangeUnsafeTransforms()->primaryConstructorBody)->toBe('semicolon')
+            ->and((new FormatOptions(primaryConstructorBody: 'braces', sortImports: 'alpha'))->withoutImportSorting()->primaryConstructorBody)->toBe('braces')
+            ->and((new FormatOptions(primaryConstructorBody: 'braces', sortMethods: ['public']))->withoutRangeUnsafeTransforms()->primaryConstructorBody)->toBe('braces')
+        ;
+
+        // Default ('preserve') leaves both forms untouched
+        $mixed = <<<'TPHP'
+<?php
+
+class Braced(public positive-int $x) {}
+
+class Semi(public positive-int $y);
+
+TPHP;
+        assertPrimaryCtorFormatted($mixed, $mixed, file: 'src/PrimaryBodyPreserve.tphp');
+
+        // 'semicolon': collapses empty {} on primary ctor classes, keeps comments & non-targets untouched
+        $semiInput = <<<'TPHP'
+<?php
+
+final readonly class Point(public positive-int $x, public positive-int $y) {}
+class Spaced(public positive-int $x) {   }
+class Multiline(public positive-int $x)
+{
+}
+class Box<T>(public T $v) {}
+class Child(positive-int $id) extends Base($id) implements \JsonSerializable {}
+class InlineComment(public positive-int $id) { /* keep */ }
+class LineComment(public positive-int $id) {
+    // keep
+}
+class HeaderComment(public positive-int $id) // keep
+{}
+class HeaderBlockComment(public positive-int $id) /* keep */ {}
+class NonEmpty(public positive-int $id)
+{
+    public function id(): positive-int
+    {
+        return $this->id;
+    }
+}
+class OuterWithAnon(public object $anon = new class(1) {}) {}
+class PlainEmpty {}
+$a = new class(1) {};
+$b = new readonly class(1) {};
+$c = new #[SomeAttr] class(1) {};
+$cls = Foo::class;
+$m = $obj->class();
+TPHP;
+
+        $semiExpected = <<<'TPHP'
+<?php
+
+final readonly class Point(public positive-int $x, public positive-int $y);
+
+class Spaced(public positive-int $x);
+
+class Multiline(public positive-int $x);
+
+class Box<T>(public T $v);
+
+class Child(positive-int $id) extends Base($id) implements \JsonSerializable;
+
+class InlineComment(public positive-int $id)
+{ /* keep */
+}
+
+class LineComment(public positive-int $id)
+{
+    // keep
+}
+
+class HeaderComment(public positive-int $id) // keep
+;
+
+class HeaderBlockComment(public positive-int $id) /* keep */;
+
+class NonEmpty(public positive-int $id)
+{
+    public function id(): positive-int
+    {
+        return $this->id;
+    }
+}
+
+class OuterWithAnon(public object $anon = new class(1) {});
+
+class PlainEmpty {}
+
+$a = new class(1) {};
+$b = new readonly class(1) {};
+$c = new #[SomeAttr] class(1) {};
+$cls = Foo::class;
+$m = $obj->class();
+
+TPHP;
+
+        assertPrimaryCtorFormatted(
+            $semiInput,
+            $semiExpected,
+            new FormatOptions(primaryConstructorBody: 'semicolon', primaryConstructorBrace: 'new_line'),
+            'src/PrimaryBodySemi.tphp',
+        );
+
+        // 'semicolon' composes with LineWrapper at max_line_length
+        $longBraced = <<<'TPHP'
+<?php
+
+final readonly class LongUserDto(public positive-int $id, public non-empty-string $name, public array<string, positive-int> $scores, public ?non-empty-string $phone = null) {}
+TPHP;
+        $longBracedExpected = <<<'TPHP'
+<?php
+
+final readonly class LongUserDto(
+    public positive-int $id,
+    public non-empty-string $name,
+    public array<string, positive-int> $scores,
+    public ?non-empty-string $phone = null,
+);
+
+TPHP;
+        assertPrimaryCtorFormatted(
+            $longBraced,
+            $longBracedExpected,
+            new FormatOptions(maxLineLength: 100, primaryConstructorBody: 'semicolon'),
+            'src/PrimaryBodySemiWrap.tphp',
+        );
+
+        // 'braces': converts ; -> {} and composes with primary_constructor_brace
+        $bracesInput = <<<'TPHP'
+<?php
+
+final readonly class Point(public positive-int $x, public positive-int $y);
+final class EmptyBox();
+class Box<T>(public T $v);
+class Child(positive-int $id) extends Base($id) implements \JsonSerializable;
+class HeaderComment(public positive-int $id) // keep
+;
+class HeaderBlockComment(public positive-int $id) /* keep */;
+TPHP;
+
+        $bracesExpected = <<<'TPHP'
+<?php
+
+final readonly class Point(public positive-int $x, public positive-int $y) {}
+
+final class EmptyBox() {}
+
+class Box<T>(public T $v) {}
+
+class Child(positive-int $id) extends Base($id) implements \JsonSerializable {}
+
+class HeaderComment(public positive-int $id) // keep
+{}
+
+class HeaderBlockComment(public positive-int $id) /* keep */ {}
+
+TPHP;
+
+        assertPrimaryCtorFormatted(
+            $bracesInput,
+            $bracesExpected,
+            new FormatOptions(primaryConstructorBody: 'braces', primaryConstructorBrace: 'new_line'),
+            'src/PrimaryBodyBraces.tphp',
+        );
+
+        // Direct unit calls
+        $unitBraced = "<?php\nclass A(public int \$x) {}\n";
+        $unitSemi = "<?php\nclass A(public int \$x);\n";
+        expect(PrimaryConstructorFormatter::normalizeBody($unitBraced, 'preserve'))->toBe($unitBraced)
+            ->and(PrimaryConstructorFormatter::normalizeBody($unitBraced, 'semicolon'))->toBe($unitSemi)
+            ->and(PrimaryConstructorFormatter::normalizeBody($unitSemi, 'braces'))->toBe($unitBraced)
         ;
     });
 });

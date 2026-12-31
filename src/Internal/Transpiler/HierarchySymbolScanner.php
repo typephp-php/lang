@@ -787,7 +787,7 @@ final class HierarchySymbolScanner
                 while (! $stream->eof()) {
                     $stream->skipTrivia();
                     $c = $stream->current();
-                    if ($c === null || TokenStream::isOpenBrace($c)) {
+                    if ($c === null || TokenStream::isOpenBrace($c) || $c->text === ';') {
                         break;
                     }
 
@@ -852,6 +852,15 @@ final class HierarchySymbolScanner
                         $stream->rollback($bodyCp);
                     }
                     self::scanClassBodySignatures($stream, $namespace, $useImports, $classTemplates, $classAliases, $parents, $methods, $invariantProps);
+                } elseif ($primaryCtorCp !== null && $openBrace !== null && $openBrace->text === ';') {
+                    $semiCp = $stream->checkpoint();
+                    $stream->rollback($primaryCtorCp);
+                    foreach (FeatureRegistry::hierarchyHandlers() as $hierarchyHandler) {
+                        $hierarchyHandler->extractClassMembers($stream, $classTemplates, $fileAliases, $invariantProps);
+                        $stream->rollback($primaryCtorCp);
+                    }
+                    $stream->rollback($semiCp);
+                    $stream->advance();
                 }
 
                 $classes[$lowerFqcn] = [

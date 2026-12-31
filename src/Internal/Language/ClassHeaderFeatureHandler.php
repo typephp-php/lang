@@ -84,5 +84,6 @@ interface ClassHeaderFeatureHandler extends TranspilerFeatureHandler
         ?array $relocatedParentArgs,
         ?int $parentArgsStart,
         ?int $parentArgsEnd,
+        bool $isBodylessSemi = false,
     ): void;
 }

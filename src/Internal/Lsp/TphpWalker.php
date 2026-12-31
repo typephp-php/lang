@@ -1102,7 +1102,7 @@ abstract class TphpWalker
             while (! $stream->eof()) {
                 $stream->skipTrivia();
                 $curr = $stream->current();
-                if ($curr === null || TokenStream::isOpenBrace($curr)) {
+                if ($curr === null || TokenStream::isOpenBrace($curr) || $curr->text === ';') {
                     break;
                 }
 
@@ -1156,6 +1156,9 @@ abstract class TphpWalker
                 $isNonEmpty = $hasPrimaryCtorParams || ($stream->current() !== null && ! TokenStream::isCloseBrace($stream->current()));
                 $this->onClassLikeBodyOpened($isNonEmpty);
                 $this->scanBlock(stopAtCloseBrace: true);
+            } elseif ($isClass && $openBrace !== null && $openBrace->text === ';') {
+                $this->onClassLikeBodyOpened($hasPrimaryCtorParams);
+                $stream->advance();
             }
         } finally {
             $this->onExitClassLike();
@@ -1194,7 +1197,7 @@ abstract class TphpWalker
             while (! $stream->eof()) {
                 $stream->skipTrivia();
                 $curr = $stream->current();
-                if ($curr === null || TokenStream::isOpenBrace($curr)) {
+                if ($curr === null || TokenStream::isOpenBrace($curr) || $curr->text === ';') {
                     break;
                 }
 

@@ -190,6 +190,9 @@ final readonly class Formatter
         if ($opts->shouldRemoveNewParentheses()) {
             $working = NewParenSimplifier::simplify($working);
         }
+        if ($opts->primaryConstructorBody !== 'preserve') {
+            $working = PrimaryConstructorFormatter::normalizeBody($working, $opts->primaryConstructorBody);
+        }
 
         /** @var list<PhpToken> $rawTokens */
         $rawTokens = $working === $source ? $initialTokens : PhpToken::tokenize($working);
@@ -910,7 +913,7 @@ final readonly class Formatter
                 } elseif ($pendingFileUseStmt && $topKind === null) {
                     $prevWasFileUseStmt = true;
                     $pendingFileUseStmt = false;
-                } elseif ($pendingShortNamedDecl && $topKind === null) {
+                } elseif (($pendingShortNamedDecl || ($pendingClassLike && $pendingDeclBlock)) && $topKind === null) {
                     $prevWasDeclBlockClose = true;
                     $pendingShortNamedDecl = false;
                 } else {

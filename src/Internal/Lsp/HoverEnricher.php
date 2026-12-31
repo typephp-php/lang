@@ -789,7 +789,7 @@ final class HoverEnricher
 
                 while (! $stream->eof()) {
                     $c = $stream->current();
-                    if ($c === null || TokenStream::isOpenBrace($c)) {
+                    if ($c === null || TokenStream::isOpenBrace($c) || $c->text === ';') {
                         break;
                     }
                     $stream->advance();
@@ -2048,7 +2048,7 @@ final class HoverEnricher
                 while (! $stream->eof()) {
                     $stream->skipTrivia();
                     $c = $stream->current();
-                    if ($c === null || TokenStream::isOpenBrace($c)) {
+                    if ($c === null || TokenStream::isOpenBrace($c) || $c->text === ';') {
                         break;
                     }
 
