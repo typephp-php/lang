@@ -694,7 +694,10 @@ final class TypeParser
 
         $cp = $stream->checkpoint();
         $stream->skipTrivia();
-        if ($stream->currentId() === \T_DOUBLE_ARROW) {
+        if (
+            $stream->currentId() === \T_DOUBLE_ARROW
+            && ! ($isBareReturn && self::isReturnOnlyType($innerName, $templates, $aliasNativeTypes))
+        ) {
             $stream->advance();
             $stream->skipTrivia();
 
@@ -954,7 +957,13 @@ final class TypeParser
 
         $stream->rollback($openCp);
 
-        if ($isArrowCallable && self::looksLikeConditionalTypeInParens($stream)) {
+        if (
+            $isArrowCallable
+            && (
+                self::looksLikeConditionalTypeInParens($stream)
+                || ($isBareReturn && self::isSingleReturnOnlyTypeInParens($stream, $templates, $aliasNativeTypes))
+            )
+        ) {
             $isArrowCallable = false;
         }
 
@@ -1141,6 +1150,62 @@ final class TypeParser
             'endOffset' => $closeTok->pos + 1,
             'endLine' => $closeTok->line,
         ];
+    }
+
+    /**
+     * Returns true when `$stream` starts at `(` and its balanced contents consist solely
+     * of a single return-only type (`void`, `never`, `never-return`, `never-returns`, `no-return`),
+     * e.g. `(void)`, `( void )`, or `(never-return)`.
+     *
+     * @param array<string, true> $templates
+     * @param array<string, string> $aliasNativeTypes
+     */
+    private static function isSingleReturnOnlyTypeInParens(
+        TokenStream $stream,
+        array $templates,
+        array $aliasNativeTypes,
+    ): bool {
+        if ($stream->currentText() !== '(') {
+            return false;
+        }
+
+        $cp = $stream->checkpoint();
+
+        try {
+            $stream->advance();
+            $inner = '';
+            $depth = 1;
+
+            while (! $stream->eof()) {
+                $tok = $stream->current();
+                if ($tok === null) {
+                    return false;
+                }
+
+                if ($tok->text === '(') {
+                    $depth++;
+                    $inner .= $tok->text;
+                } elseif ($tok->text === ')') {
+                    $depth--;
+                    if ($depth === 0) {
+                        break;
+                    }
+                    $inner .= $tok->text;
+                } elseif (! TokenStream::isTrivia($tok)) {
+                    $inner .= $tok->text;
+                }
+
+                $stream->advance();
+            }
+
+            if ($depth !== 0) {
+                return false;
+            }
+
+            return self::isReturnOnlyType($inner, $templates, $aliasNativeTypes);
+        } finally {
+            $stream->rollback($cp);
+        }
     }
 
     /**

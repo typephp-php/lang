@@ -22,7 +22,7 @@ use TypePHP\Lang\TranspileResult;
  */
 final class Transpiler
 {
-    public const CACHE_VERSION = '5';
+    public const CACHE_VERSION = '7';
 
     private const CONTROL_PAREN_TOKENS = [
         \T_IF => true,
@@ -2221,9 +2221,19 @@ final class Transpiler
         }
     }
 
+    private function shouldDiscardShortBodyReturn(?TypeExpression $parsedReturnType): bool
+    {
+        return $parsedReturnType !== null && (
+            TypeParser::isReturnOnlyType($parsedReturnType->phpDocType, $this->templates, $this->aliasNativeTypes)
+            || $parsedReturnType->nativePhpType === 'void'
+            || $parsedReturnType->nativePhpType === 'never'
+        );
+    }
+
     /**
      * Lowers a short function or closure body (`=> expr;` or `=> expr`) to `{ return expr; }`
-     * while preserving exact 1:1 line numbers.
+     * (or `{ expr; }` when the return type is `void` / `never` / return-only) while preserving
+     * exact 1:1 line numbers.
      *
      * @throws TranspileError
      */
@@ -2274,22 +2284,7 @@ final class Transpiler
             }
         }
 
-        if (
-            ! $hasError
-            && $parsedReturnType !== null
-            && TypeParser::isReturnOnlyType($parsedReturnType->phpDocType, $this->templates, $this->aliasNativeTypes)
-        ) {
-            $retName = TphpSyntax::unwrapOuterParens(trim($parsedReturnType->phpDocType));
-            $hasError = true;
-            $this->reportOrThrow(new TranspileError(
-                "Short function syntax (`=>`) cannot be used with return type '{$retName}'; use a block body `{ ... }` instead",
-                $stream->sourceFile(),
-                $parsedReturnType->startLine,
-                'invalid_short_function',
-                $parsedReturnType->startOffset,
-                $parsedReturnType->endOffset,
-            ));
-        }
+        $discardsReturnValue = $this->shouldDiscardShortBodyReturn($parsedReturnType);
 
         $lastExprEndOffset = null;
         $this->scanArrowBody($lastExprEndOffset);
@@ -2328,9 +2323,10 @@ final class Transpiler
 
             if (! $hasError) {
                 $nextByte = $this->source[$arrowEnd] ?? '';
-                $arrowReplacement = ($nextByte === '' || $nextByte === ' ' || $nextByte === "\t" || $nextByte === "\n" || $nextByte === "\r")
-                    ? '{ return'
-                    : '{ return ';
+                $hasSpace = $nextByte === '' || $nextByte === ' ' || $nextByte === "\t" || $nextByte === "\n" || $nextByte === "\r";
+                $arrowReplacement = $discardsReturnValue
+                    ? ($hasSpace ? '{' : '{ ')
+                    : ($hasSpace ? '{ return' : '{ return ');
                 $this->patches->add($arrowStart, $arrowEnd, $arrowReplacement);
                 $this->patches->add($semiTok->pos, $semiTok->pos + 1, '; }');
             }
@@ -2341,9 +2337,10 @@ final class Transpiler
 
         if (! $hasError) {
             $nextByte = $this->source[$arrowEnd] ?? '';
-            $arrowReplacement = ($nextByte === '' || $nextByte === ' ' || $nextByte === "\t" || $nextByte === "\n" || $nextByte === "\r")
-                ? '{ return'
-                : '{ return ';
+            $hasSpace = $nextByte === '' || $nextByte === ' ' || $nextByte === "\t" || $nextByte === "\n" || $nextByte === "\r";
+            $arrowReplacement = $discardsReturnValue
+                ? ($hasSpace ? '{' : '{ ')
+                : ($hasSpace ? '{ return' : '{ return ');
             $this->patches->add($arrowStart, $arrowEnd, $arrowReplacement);
             $this->patches->add($lastExprEndOffset, $lastExprEndOffset, '; }');
         }
@@ -2660,6 +2657,40 @@ final class Transpiler
 
                 $stream->advance();
                 $this->scanBlock(stopAtCloseBrace: true);
+            } elseif (
+                $bodyStart !== null
+                && $bodyStart->id === \T_DOUBLE_ARROW
+                && $this->shouldDiscardShortBodyReturn($parsedReturnType)
+            ) {
+                $captures = ClosureCaptureScanner::findCapturesInArrowExpr($stream, $paramNames, $outerVars);
+                $arrowStart = $bodyStart->pos;
+                $arrowEnd = $arrowStart + \strlen($bodyStart->text);
+
+                $this->enclosingScopeStartIdx = $stream->index() + 1;
+                $this->inheritedOuterVars = $innerInherited;
+
+                $lastExprEndOffset = null;
+                $this->scanArrowBody($lastExprEndOffset);
+
+                if ($lastExprEndOffset === null) {
+                    $this->reportOrThrow(new TranspileError(
+                        'Expected expression after `=>` in short function body',
+                        $stream->sourceFile(),
+                        $bodyStart->line,
+                        'missing_short_function_expression',
+                        $arrowStart,
+                        $arrowEnd,
+                    ));
+                } else {
+                    $this->patches->add($fnTok->pos, $fnTok->pos + \strlen($fnTok->text), 'function');
+                    if ($captures !== []) {
+                        $this->patches->add($afterCloseParenOffset, $afterCloseParenOffset, ' use (' . implode(', ', $captures) . ')');
+                    }
+                    $nextByte = $this->source[$arrowEnd] ?? '';
+                    $hasSpace = $nextByte === '' || $nextByte === ' ' || $nextByte === "\t" || $nextByte === "\n" || $nextByte === "\r";
+                    $this->patches->add($arrowStart, $arrowEnd, $hasSpace ? '{' : '{ ');
+                    $this->patches->add($lastExprEndOffset, $lastExprEndOffset, '; }');
+                }
             } else {
                 $this->enclosingScopeStartIdx = $stream->index() + 1;
                 $this->inheritedOuterVars = $innerInherited;
@@ -2802,6 +2833,7 @@ final class Transpiler
             foreach ($this->processParameterList([], $paramMixedFlags, null, $paramNames, callableParamDocs: $callableParamDocs) as $tag) {
                 $arrowTags[] = $tag;
             }
+            $afterCloseParenOffset = $stream->currentOffset();
 
             /** @var TypeExpression|null $parsedReturnType */
             $parsedReturnType = null;
@@ -2841,18 +2873,57 @@ final class Transpiler
             foreach ($paramNames as $pName) {
                 $innerInherited[$pName] = true;
             }
+            $stream->skipTrivia();
+            $bodyStart = $stream->current();
             $this->enclosingScopeStartIdx = $stream->index() + 1;
             $this->inheritedOuterVars = $innerInherited;
 
-            $this->scanArrowBody();
+            if (
+                $bodyStart !== null
+                && $bodyStart->id === \T_DOUBLE_ARROW
+                && $this->shouldDiscardShortBodyReturn($parsedReturnType)
+            ) {
+                $captures = ClosureCaptureScanner::findCapturesInArrowExpr($stream, $paramNames, $outerVars);
+                $arrowStart = $bodyStart->pos;
+                $arrowEnd = $arrowStart + \strlen($bodyStart->text);
+
+                $lastExprEndOffset = null;
+                $this->scanArrowBody($lastExprEndOffset);
+
+                if ($lastExprEndOffset === null) {
+                    $this->reportOrThrow(new TranspileError(
+                        'Expected expression after `=>` in short function body',
+                        $stream->sourceFile(),
+                        $bodyStart->line,
+                        'missing_short_function_expression',
+                        $arrowStart,
+                        $arrowEnd,
+                    ));
+                } else {
+                    if ($captures !== []) {
+                        $this->patches->add($afterCloseParenOffset, $afterCloseParenOffset, ' use (' . implode(', ', $captures) . ')');
+                    }
+                    $nextByte = $this->source[$arrowEnd] ?? '';
+                    $hasSpace = $nextByte === '' || $nextByte === ' ' || $nextByte === "\t" || $nextByte === "\n" || $nextByte === "\r";
+                    $this->patches->add($arrowStart, $arrowEnd, $hasSpace ? '{' : '{ ');
+                    $this->patches->add($lastExprEndOffset, $lastExprEndOffset, '; }');
+                }
+
+                $fnReplacement = ($staticTok !== null && $staticTok->pos + \strlen($staticTok->text) === $openTok->pos)
+                    ? ' function '
+                    : 'function ';
+            } else {
+                $this->scanArrowBody();
+
+                $fnReplacement = ($staticTok !== null && $staticTok->pos + \strlen($staticTok->text) === $openTok->pos)
+                    ? ' fn '
+                    : 'fn ';
+            }
 
             if ($isTopLevelDecl) {
                 $this->appendHoistedFileAliases($arrowTags);
             }
             $this->addDocblock($declOffset, $existingDoc, $arrowTags);
-            $fnReplacement = ($staticTok !== null && $staticTok->pos + \strlen($staticTok->text) === $openTok->pos)
-                ? ' fn '
-                : 'fn ';
             $this->replacePreservingLines($openTok->pos, $tpl['endOffset'], $fnReplacement);
 
             return true;

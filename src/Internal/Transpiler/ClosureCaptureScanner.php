@@ -364,6 +364,53 @@ final class ClosureCaptureScanner
     }
 
     /**
+     * Scans an arrow-function expression body starting at `=>` and returns the ordered list
+     * of outer variable names (e.g. `['$logger', '$prefix']`) to place in `use (...)`.
+     *
+     * @param list<string> $paramNames Parameter variable names including `$`
+     * @param array<string, true> $availableOuterVars Outer variables visible in the enclosing scope
+     *
+     * @return list<string>
+     */
+    public static function findCapturesInArrowExpr(
+        TokenStream $stream,
+        array $paramNames,
+        array $availableOuterVars,
+    ): array {
+        if ($stream->currentId() !== \T_DOUBLE_ARROW || $availableOuterVars === []) {
+            return [];
+        }
+
+        $cp = $stream->checkpoint();
+
+        try {
+            $stream->advance();
+
+            /** @var array<string, true> $locals */
+            $locals = [];
+            foreach ($paramNames as $name) {
+                $locals[$name] = true;
+            }
+
+            /** @var array<string, true> $captures */
+            $captures = [];
+            self::scanArrowExpr($stream, $locals, $captures);
+
+            /** @var list<string> $filtered */
+            $filtered = [];
+            foreach (array_keys($captures) as $varName) {
+                if (isset($availableOuterVars[$varName])) {
+                    $filtered[] = $varName;
+                }
+            }
+
+            return $filtered;
+        } finally {
+            $stream->rollback($cp);
+        }
+    }
+
+    /**
      * Scans a parenthesized call argument list starting at `(` (such as `extends Parent(...)`)
      * and returns the subset of `$availableOuterVars` referenced inside it.
      *
@@ -1704,6 +1751,12 @@ final class ClosureCaptureScanner
                 return;
             }
 
+            if ($tok->id === \T_ENCAPSED_AND_WHITESPACE) {
+                $stream->advance();
+
+                continue;
+            }
+
             if (
                 $paren === 0
                 && $bracket === 0
@@ -1718,12 +1771,6 @@ final class ClosureCaptureScanner
                 )
             ) {
                 return;
-            }
-
-            if ($tok->id === \T_ENCAPSED_AND_WHITESPACE) {
-                $stream->advance();
-
-                continue;
             }
 
             if ($tok->id === \T_ATTRIBUTE) {
