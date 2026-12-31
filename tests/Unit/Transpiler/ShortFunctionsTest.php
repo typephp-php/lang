@@ -245,6 +245,8 @@ class Sink
 
     public function pushParen(string $item): (void) =>$this->log[] = $item;
 
+    public function pushParenSpaces(string $item): ( void ) => $this->log[] = $item;
+
     public function pushAlias(string $item): VoidRet => $this->log[] = $item;
 
     public function pushComment(string $item): void => // append item
@@ -252,6 +254,10 @@ class Sink
     ;
 
     public function fail(string $msg): never => throw new \RuntimeException($msg);
+
+    public function failParen(string $msg): (never) => throw new \RuntimeException($msg);
+
+    public function failParenAlias(string $msg): (never-return) => $this->fail($msg);
 
     public function failAlias(string $msg): never-return => $this->fail($msg);
 
@@ -278,6 +284,7 @@ class Sink
         $shorthandVoid('e');
         $this->push('f');
         $this->pushParen('g');
+        $this->pushParenSpaces('g2');
         $this->pushAlias('h');
         $this->pushComment('i');
 
@@ -292,9 +299,12 @@ TPHP;
             ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()
             ->and($php)->toContain('public function push(string $item): void { array_push($this->log, $item); }')
             ->and($php)->toContain('public function pushParen(string $item): void { $this->log[] = $item; }')
+            ->and($php)->toContain('public function pushParenSpaces(string $item): void { $this->log[] = $item; }')
             ->and($php)->toContain('public function pushAlias(string $item): void { $this->log[] = $item; }')
             ->and($php)->toContain("public function pushComment(string \$item): void { // append item\n        \$this->log[] = \$item // trailing\n    ; }")
             ->and($php)->toContain('public function fail(string $msg): never { throw new \RuntimeException($msg); }')
+            ->and($php)->toContain('public function failParen(string $msg): never { throw new \RuntimeException($msg); }')
+            ->and($php)->toContain('public function failParenAlias(string $msg): never { $this->fail($msg); }')
             ->and($php)->toContain('public function failAlias(string $msg): never { $this->fail($msg); }')
             ->and($php)->toContain('public function failReturns(string $msg): never { $this->fail($msg); }')
             ->and($php)->toContain('public function failNoReturn(string $msg): never { $this->fail($msg); }')
@@ -317,9 +327,11 @@ TPHP;
         $sink = new VoidShortFn\Sink();
         [$log, $doubled, $anonNever, $arrowNever] = $sink->runClosures();
 
-        expect($log)->toBe(['evt:a', 'evt:b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'])
+        expect($log)->toBe(['evt:a', 'evt:b', 'c', 'd', 'e', 'f', 'g', 'g2', 'h', 'i'])
             ->and($doubled)->toBe(42)
             ->and(static fn () => $sink->fail('boom1'))->toThrow(RuntimeException::class, 'boom1')
+            ->and(static fn () => $sink->failParen('boom1p'))->toThrow(RuntimeException::class, 'boom1p')
+            ->and(static fn () => $sink->failParenAlias('boom1a'))->toThrow(RuntimeException::class, 'boom1a')
             ->and(static fn () => $anonNever('boom2'))->toThrow(RuntimeException::class, 'boom2')
             ->and(static fn () => $arrowNever('boom3'))->toThrow(RuntimeException::class, 'boom3')
         ;
