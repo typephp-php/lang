@@ -910,7 +910,7 @@ final readonly class Formatter
                 } elseif ($pendingFileUseStmt && $topKind === null) {
                     $prevWasFileUseStmt = true;
                     $pendingFileUseStmt = false;
-                } elseif ($pendingShortNamedDecl && $topKind === null) {
+                } elseif (($pendingShortNamedDecl || ($pendingClassLike && $pendingDeclBlock)) && $topKind === null) {
                     $prevWasDeclBlockClose = true;
                     $pendingShortNamedDecl = false;
                 } else {

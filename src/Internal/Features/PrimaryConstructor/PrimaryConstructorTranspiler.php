@@ -16,7 +16,7 @@ use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
 
 /**
- * Lowers primary constructor declarations (`class Foo(...) [extends Parent(...)] {}`)
+ * Lowers primary constructor declarations (`class Foo(...) [extends Parent(...)] {}` or `;`)
  * either in-place (exact 1:1 lines), relocated after `{`, or handed off to `InitBlock`
  * via `PrimaryConstructorState`.
  *
@@ -147,20 +147,21 @@ final class PrimaryConstructorTranspiler implements ClassHeaderFeatureHandler
             $stream->skipTrivia();
             $bodyTok = $stream->current();
             if ($bodyTok !== null && $bodyTok->text === ';') {
-                throw new TranspileError(
-                    'Primary constructor class declarations require a `{}` body (use `{}`, not `;`)',
-                    $stream->sourceFile(),
-                    $bodyTok->line,
-                    'missing_class_body',
-                    $bodyTok->pos,
-                    $bodyTok->pos + 1,
-                );
+                return [
+                    'hasExtendsOrImplements' => $hasExtendsOrImplements,
+                    'hasParentCtorArgs' => $hasParentCtorArgs,
+                    'parents' => $parents,
+                    'aliases' => $baseAliases,
+                    'declaredAliases' => [],
+                    'duplicateCtorTok' => null,
+                    'initBlocks' => [],
+                ];
             }
             if ($bodyTok === null || ! TokenStream::isOpenBrace($bodyTok)) {
                 $errTok = $bodyTok ?? $openParenTok;
 
                 throw new TranspileError(
-                    "Expected `{` to open body of class '{$className}'",
+                    "Expected `{` or `;` to open or terminate body of class '{$className}'",
                     $stream->sourceFile(),
                     $errTok->line,
                     'missing_class_body',
@@ -286,6 +287,7 @@ final class PrimaryConstructorTranspiler implements ClassHeaderFeatureHandler
         ?array $relocatedParentArgs,
         ?int $parentArgsStart,
         ?int $parentArgsEnd,
+        bool $isBodylessSemi = false,
     ): void {
         if ($hasInitBlock && $relocatedParams !== null) {
             $this->stripHeaderForInit(
@@ -326,6 +328,7 @@ final class PrimaryConstructorTranspiler implements ClassHeaderFeatureHandler
             $relocatedParentArgs,
             $parentArgsStart,
             $parentArgsEnd,
+            $isBodylessSemi,
         );
     }
 
@@ -348,6 +351,7 @@ final class PrimaryConstructorTranspiler implements ClassHeaderFeatureHandler
         ?array $relocatedParentArgs,
         ?int $parentArgsStart,
         ?int $parentArgsEnd,
+        bool $isBodylessSemi = false,
     ): void {
         $source = $ctx->source();
         $nl = $ctx->nl();
@@ -382,6 +386,20 @@ final class PrimaryConstructorTranspiler implements ClassHeaderFeatureHandler
 
             $patches->add($ctorOpenPos, $ctorOpenPos + 1, $replacement, $openRels);
             $patches->add($ctorClosePos, $ctorClosePos + 1, ') {}');
+            if ($isBodylessSemi) {
+                if ($lspMode) {
+                    $bodyReplacement = $nl . $classIndent . '}';
+                } else {
+                    $prevBeforeSemi = $bodyOpenPos > 0 ? $source[$bodyOpenPos - 1] : '';
+                    $bodyReplacement = ($prevBeforeSemi !== '' && $prevBeforeSemi !== ' ' && $prevBeforeSemi !== "\t" && $prevBeforeSemi !== "\n" && $prevBeforeSemi !== "\r")
+                        ? ' }'
+                        : '}';
+                }
+                $patches->add($bodyOpenPos, $bodyOpenPos + 1, $bodyReplacement);
+
+                return;
+            }
+
             $nextAfterBrace = $source[$bodyOpenPos + 1] ?? '';
             $braceReplacement = ($ctorClosePos + 1 === $bodyOpenPos && $nextAfterBrace === '}') ? ' ' : '';
             $patches->add($bodyOpenPos, $bodyOpenPos + 1, $braceReplacement);
@@ -405,7 +423,9 @@ final class PrimaryConstructorTranspiler implements ClassHeaderFeatureHandler
             $trailingSpace = ($nextAfterBrace !== '' && $nextAfterBrace !== ' ' && $nextAfterBrace !== "\t" && $nextAfterBrace !== "\n" && $nextAfterBrace !== "\r")
                 ? ' '
                 : '';
-            $insertion = ' ' . $doc['text'] . 'public function __construct' . $squishedParams . $ctorBody . $trailingSpace;
+            $insertion = $isBodylessSemi
+                ? ('{ ' . $doc['text'] . 'public function __construct' . $squishedParams . $ctorBody . ' }')
+                : (' ' . $doc['text'] . 'public function __construct' . $squishedParams . $ctorBody . $trailingSpace);
 
             $stream = $ctx->stream();
             $ctorOrigNewlines = substr_count($stream->slice($ctorOpenPos, $ctorEnd), "\n");
@@ -436,6 +456,17 @@ final class PrimaryConstructorTranspiler implements ClassHeaderFeatureHandler
                 );
             }
 
+            if ($isBodylessSemi) {
+                $prevBeforeSemi = $bodyOpenPos > 0 ? $source[$bodyOpenPos - 1] : '';
+                $parentEmittedNewlineAtSemi = $parentArgsEnd === $bodyOpenPos && $parentKeepNewlines > 0;
+                $leadingSpace = (! $parentEmittedNewlineAtSemi && $prevBeforeSemi !== '' && $prevBeforeSemi !== ' ' && $prevBeforeSemi !== "\t" && $prevBeforeSemi !== "\n" && $prevBeforeSemi !== "\r")
+                    ? ' '
+                    : '';
+                $patches->add($bodyOpenPos, $bodyOpenPos + 1, $leadingSpace . $insertion);
+
+                return;
+            }
+
             $patches->add($bodyOpenPos + 1, $bodyOpenPos + 1, $insertion);
 
             return;
@@ -448,7 +479,7 @@ final class PrimaryConstructorTranspiler implements ClassHeaderFeatureHandler
 
         /** @var list<RelativeRelocation> $relocations */
         $relocations = [];
-        $buf = $nl . $memberIndent;
+        $buf = ($isBodylessSemi ? ($nl . $classIndent . '{') : '') . $nl . $memberIndent;
 
         $docOffset = \strlen($buf);
         $buf .= $doc['text'];
@@ -490,6 +521,12 @@ final class PrimaryConstructorTranspiler implements ClassHeaderFeatureHandler
             $buf .= '; }';
         } else {
             $buf .= ' {}';
+        }
+
+        if ($isBodylessSemi) {
+            $patches->add($bodyOpenPos, $bodyOpenPos + 1, $buf . $nl . $classIndent . '}', $relocations);
+
+            return;
         }
 
         $patches->add($bodyOpenPos + 1, $bodyOpenPos + 1, $buf, $relocations);

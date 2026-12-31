@@ -29,7 +29,7 @@ use TypePHP\Lang\TranspileResult;
  */
 final class Transpiler
 {
-    public const string CACHE_VERSION = '8';
+    public const string CACHE_VERSION = '9';
 
     private const array CONTROL_PAREN_TOKENS = [
         \T_IF => true,
@@ -1509,7 +1509,9 @@ final class Transpiler
 
             $stream->skipTrivia();
             $openBrace = $stream->current();
-            if ($openBrace !== null && TokenStream::isOpenBrace($openBrace)) {
+            $hasBodyBrace = $openBrace !== null && TokenStream::isOpenBrace($openBrace);
+            $isBodylessSemi = $hasPrimaryCtor && $openBrace !== null && $openBrace->text === ';';
+            if ($openBrace !== null && ($hasBodyBrace || $isBodylessSemi)) {
                 if ($hasPrimaryCtor && $classHeaderHandler !== null) {
                     if ($unpromotedPrimaryParams !== []) {
                         $classHeaderHandler->validateUnpromotedParams(
@@ -1539,22 +1541,27 @@ final class Transpiler
                         $relocatedParentArgs,
                         $parentArgsStart,
                         $parentArgsEnd,
+                        isBodylessSemi: $isBodylessSemi,
                     );
                 }
 
-                if (! $prescannedBodyAliases) {
-                    $bodyCp = $stream->checkpoint();
-                    /** @var array<string, true> $declaredInClass */
-                    $declaredInClass = [];
-                    $this->aliasNativeTypes = $this->prescanScopeAliasNatives($this->templates, $prevAliases, $declaredInClass);
-                    $this->localDeclaredAliases = [...$prevLocalDeclared, ...$declaredInClass];
-                    $stream->rollback($bodyCp);
-                }
+                if ($hasBodyBrace) {
+                    if (! $prescannedBodyAliases) {
+                        $bodyCp = $stream->checkpoint();
+                        /** @var array<string, true> $declaredInClass */
+                        $declaredInClass = [];
+                        $this->aliasNativeTypes = $this->prescanScopeAliasNatives($this->templates, $prevAliases, $declaredInClass);
+                        $this->localDeclaredAliases = [...$prevLocalDeclared, ...$declaredInClass];
+                        $stream->rollback($bodyCp);
+                    }
 
-                $this->enclosingScopeStartIdx = $stream->index();
-                $this->inheritedOuterVars = [];
-                $stream->advance();
-                $this->scanBlock(stopAtCloseBrace: true);
+                    $this->enclosingScopeStartIdx = $stream->index();
+                    $this->inheritedOuterVars = [];
+                    $stream->advance();
+                    $this->scanBlock(stopAtCloseBrace: true);
+                } else {
+                    $stream->advance();
+                }
             }
 
             $lowerFqcn = strtolower($classFqcn);
