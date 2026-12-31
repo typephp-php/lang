@@ -6,6 +6,7 @@ namespace TypePHP\Lang\Internal\Formatter;
 
 use PhpToken;
 use TypePHP\Lang\Exception\TranspileError;
+use TypePHP\Lang\Internal\Language\FeatureRegistry;
 use TypePHP\Lang\Internal\Transpiler\PatchSet;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
@@ -546,9 +547,14 @@ final class ClassPropertySorter
         }
 
         $isTraitUse = $first->id === \T_USE;
-        $isInitBlock = $first->id === \T_STRING
-            && strtolower($first->text) === 'init'
-            && $stream->peekSignificant(1)?->id === \ord('{');
+        $isFeatureBlockMember = false;
+        foreach (FeatureRegistry::formatterHandlers() as $handler) {
+            if ($handler->isBraceBlockClassMember($stream, $first)) {
+                $isFeatureBlockMember = true;
+
+                break;
+            }
+        }
         $isMethod = false;
 
         while (! $stream->eof()) {
@@ -622,8 +628,13 @@ final class ClassPropertySorter
                 continue;
             }
 
-            if ($isMethod && $tok->id === \T_DOUBLE_ARROW) {
-                return TphpSyntax::skipArrowExpression($stream, consumeTrailingSemicolon: true);
+            if ($isMethod) {
+                foreach (FeatureRegistry::formatterHandlers() as $handler) {
+                    $featureBodyEnd = $handler->measureMethodBodyEnd($stream, $tok);
+                    if ($featureBodyEnd !== null) {
+                        return $featureBodyEnd;
+                    }
+                }
             }
 
             if ($tok->id === \ord('{')) {
@@ -631,7 +642,7 @@ final class ClassPropertySorter
                     return null;
                 }
 
-                if ($isTraitUse || $isInitBlock || $isMethod) {
+                if ($isTraitUse || $isFeatureBlockMember || $isMethod) {
                     return $stream->currentOffset();
                 }
 

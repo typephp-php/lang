@@ -9,6 +9,7 @@ use ReflectionClass;
 use ReflectionNamedType;
 use TypePHP\Lang\Exception\TranspileError;
 use TypePHP\Lang\Internal\Autoload\TphpAutoloader;
+use TypePHP\Lang\Internal\Language\FeatureRegistry;
 
 /**
  * Resolves ancestor class/interface/trait method parameters and invariant property types across
@@ -844,7 +845,10 @@ final class HierarchySymbolScanner
                     if ($primaryCtorCp !== null) {
                         $bodyCp = $stream->checkpoint();
                         $stream->rollback($primaryCtorCp);
-                        self::parsePrimaryConstructorPropsIntoMap($stream, $classTemplates, $classAliases, $invariantProps);
+                        foreach (FeatureRegistry::hierarchyHandlers() as $hierarchyHandler) {
+                            $hierarchyHandler->extractClassMembers($stream, $classTemplates, $classAliases, $invariantProps);
+                            $stream->rollback($primaryCtorCp);
+                        }
                         $stream->rollback($bodyCp);
                     }
                     self::scanClassBodySignatures($stream, $namespace, $useImports, $classTemplates, $classAliases, $parents, $methods, $invariantProps);
@@ -1041,8 +1045,12 @@ final class HierarchySymbolScanner
             if ($methodLower === '__construct') {
                 $paramCp = $stream->checkpoint();
                 $methods[$methodLower] = self::extractParamMixedFlags($stream, $methodTemplates, $classAliases);
-                $stream->rollback($paramCp);
-                self::parsePrimaryConstructorPropsIntoMap($stream, $methodTemplates, $classAliases, $invariantProps);
+                $afterParamCp = $stream->checkpoint();
+                foreach (FeatureRegistry::hierarchyHandlers() as $hierarchyHandler) {
+                    $stream->rollback($paramCp);
+                    $hierarchyHandler->extractClassMembers($stream, $methodTemplates, $classAliases, $invariantProps);
+                }
+                $stream->rollback($afterParamCp);
             } else {
                 $methods[$methodLower] = self::extractParamMixedFlags($stream, $methodTemplates, $classAliases);
             }
@@ -1097,142 +1105,6 @@ final class HierarchySymbolScanner
             self::skipStatementToSemi($stream);
         } elseif ($bodyTok !== null && $bodyTok->text === ';') {
             $stream->advance();
-        }
-    }
-
-    /**
-     * Scans promoted properties declared inside a primary constructor `class Foo(...)`
-     * into `$invariantProps` (handling untyped, `mixed`/template, and PHP 8.4 hooks).
-     *
-     * @param array<string, true> $classTemplates
-     * @param array<string, string> $classAliases
-     * @param array<string, 'untyped'|'mixed'> $invariantProps
-     */
-    private static function parsePrimaryConstructorPropsIntoMap(
-        TokenStream $stream,
-        array $classTemplates,
-        array $classAliases,
-        array &$invariantProps,
-    ): void {
-        if ($stream->currentText() !== '(') {
-            return;
-        }
-
-        $stream->advance();
-
-        while (! $stream->eof()) {
-            $stream->skipAttributeGroups();
-            $stream->skipTrivia();
-            if ($stream->currentText() === ')') {
-                $stream->advance();
-
-                return;
-            }
-
-            $hasVisibility = false;
-            while (true) {
-                $curr = $stream->current();
-                if ($curr !== null && TphpSyntax::isModifierToken($curr) && $stream->rawPeek(1)?->text !== '-') {
-                    if (TphpSyntax::isVisibilityToken($curr)) {
-                        $hasVisibility = true;
-                    }
-                    $stream->advance();
-                    $stream->skipTrivia();
-                    TphpSyntax::skipAsymmetricVisibilityParens($stream);
-
-                    continue;
-                }
-
-                break;
-            }
-
-            $propType = null;
-            $propName = null;
-
-            if ($hasVisibility) {
-                $curr = $stream->current();
-                if ($curr !== null && $curr->id !== \T_VARIABLE && $curr->text !== '&' && $curr->id !== \T_ELLIPSIS) {
-                    try {
-                        $propType = TypeParser::parse($stream, $classTemplates, $classAliases, isProperty: true, isReturn: false, deferUnknownError: true);
-                    } catch (TranspileError) {
-                        $propType = null;
-                    }
-                    $stream->skipTrivia();
-                }
-
-                if ($stream->currentText() === '&') {
-                    $stream->advance();
-                    $stream->skipTrivia();
-                }
-                if ($stream->currentId() === \T_ELLIPSIS) {
-                    $stream->advance();
-                    $stream->skipTrivia();
-                }
-                $varTok = $stream->current();
-                if ($varTok !== null && $varTok->id === \T_VARIABLE) {
-                    $propName = ltrim($varTok->text, '$');
-                    $stream->advance();
-                }
-            }
-
-            $hasHooks = false;
-            $hasSet = false;
-            $paren = 0;
-            $bracket = 0;
-            $brace = 0;
-
-            while (! $stream->eof()) {
-                $t = $stream->current();
-                if ($t === null) {
-                    return;
-                }
-                if ($hasVisibility && $paren === 0 && $bracket === 0 && $brace === 0 && $t->id === \ord('{')) {
-                    $hasHooks = true;
-                    $hasSet = self::scanHookBlockHasSet($stream);
-
-                    continue;
-                }
-                if ($t->text === '(') {
-                    $paren++;
-                } elseif ($t->text === ')') {
-                    if ($paren === 0 && $bracket === 0 && $brace === 0) {
-                        break;
-                    }
-                    if ($paren > 0) {
-                        $paren--;
-                    }
-                } elseif ($t->text === '[') {
-                    $bracket++;
-                } elseif ($t->text === ']' && $bracket > 0) {
-                    $bracket--;
-                } elseif (TokenStream::isOpenBrace($t)) {
-                    $brace++;
-                } elseif (TokenStream::isCloseBrace($t) && $brace > 0) {
-                    $brace--;
-                } elseif ($t->text === ',' && $paren === 0 && $bracket === 0 && $brace === 0) {
-                    break;
-                }
-                $stream->advance();
-            }
-
-            if ($propName !== null) {
-                if ($propType === null) {
-                    $invariantProps[$propName] = 'untyped';
-                } elseif ($propType->nativePhpType === 'mixed' && (! $hasHooks || $hasSet)) {
-                    $invariantProps[$propName] = 'mixed';
-                }
-            }
-
-            if ($stream->currentText() === ',') {
-                $stream->advance();
-
-                continue;
-            }
-            if ($stream->currentText() === ')') {
-                $stream->advance();
-
-                return;
-            }
         }
     }
 
@@ -1301,7 +1173,7 @@ final class HierarchySymbolScanner
             }
             if (! $seenEquals && $t->id === \ord('{')) {
                 $hasHooks = true;
-                $hasSet = self::scanHookBlockHasSet($stream);
+                $hasSet = self::internalScanHookBlockHasSet($stream);
 
                 break;
             }
@@ -1334,7 +1206,10 @@ final class HierarchySymbolScanner
         }
     }
 
-    private static function scanHookBlockHasSet(TokenStream $stream): bool
+    /**
+     * @internal
+     */
+    public static function internalScanHookBlockHasSet(TokenStream $stream): bool
     {
         $stream->advance();
         $hasSet = false;

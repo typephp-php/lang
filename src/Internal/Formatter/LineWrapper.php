@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TypePHP\Lang\Internal\Formatter;
 
 use PhpToken;
+use TypePHP\Lang\Internal\Features\PrimaryConstructor\PrimaryConstructorFormatter;
 use TypePHP\Lang\Internal\Transpiler\PatchSet;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
@@ -158,8 +159,8 @@ final class LineWrapper
             $replacement = "\n" . $itemIndent . implode(",\n" . $itemIndent, $items) . ",\n" . $baseIndent;
             $patches->add($list['openPos'] + 1, $list['closePos'], $replacement);
 
-            if ($list['isParamList'] && ! ($list['isPrimaryCtor'] && $primaryConstructorBrace === 'new_line')) {
-                $stopAtInheritance = $list['isPrimaryCtor'] && $primaryConstructorBrace === 'auto';
+            if ($list['isParamList'] && ! ($list['isPrimaryCtor'] && PrimaryConstructorFormatter::shouldForceNewLineBrace($primaryConstructorBrace))) {
+                $stopAtInheritance = $list['isPrimaryCtor'] && PrimaryConstructorFormatter::shouldStopBeforeInheritance($primaryConstructorBrace);
                 $bodyBracePull = self::findMethodHeaderNewlineBeforeBrace($stream, $list['closeTokenIdx'], $stopAtInheritance);
                 if ($bodyBracePull !== null) {
                     $patches->add($bodyBracePull['start'], $bodyBracePull['end'], ' ');

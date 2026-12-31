@@ -7,6 +7,8 @@ namespace TypePHP\Lang\Internal\Lsp;
 use PhpToken;
 use ReflectionClass;
 use ReflectionFunction;
+use TypePHP\Lang\Internal\Features\ShortFunction\ShortFunctionSyntax;
+use TypePHP\Lang\Internal\Language\FeatureRegistry;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
@@ -2264,31 +2266,19 @@ final class HoverEnricher
                 continue;
             }
 
-            if (
-                $depth === 1
-                && $tok->id === \T_STRING
-                && strtolower($tok->text) === 'init'
-                && $stream->peekSignificant(1)?->id === \ord('{')
-            ) {
-                $docSearchIdx = $pendingAttrIdx ?? $stream->index();
-                $pendingAttrIdx = null;
-                $initDoc = $stream->findPrecedingDocblock($docSearchIdx);
+            if ($depth === 1) {
+                $handledByFeature = false;
+                foreach (FeatureRegistry::hoverHandlers() as $hoverHandler) {
+                    if ($hoverHandler->inspectClassMember($stream, $pendingAttrIdx, $methods)) {
+                        $pendingAttrIdx = null;
+                        $handledByFeature = true;
 
-                if (
-                    $initDoc !== null
-                    && isset($methods['__construct'])
-                    && $methods['__construct']['docText'] === null
-                ) {
-                    $methods['__construct']['docText'] = $initDoc->text;
+                        break;
+                    }
                 }
-
-                $stream->advance();
-                $stream->skipTrivia();
-                if ($stream->current()?->id === \ord('{')) {
-                    $stream->skipBalanced('{', '}');
+                if ($handledByFeature) {
+                    continue;
                 }
-
-                continue;
             }
 
             if ($depth === 1 && (TphpSyntax::isModifierToken($tok) || $tok->id === \T_FUNCTION || $tok->id === \T_CONST)) {
@@ -2418,7 +2408,7 @@ final class HoverEnricher
         } elseif ($body !== null && $body->text === ';') {
             $stream->advance();
         } elseif ($body !== null && $body->id === \T_DOUBLE_ARROW) {
-            TphpSyntax::skipArrowExpression($stream, consumeTrailingSemicolon: true);
+            ShortFunctionSyntax::skipArrowExpression($stream, consumeTrailingSemicolon: true);
         }
 
         return [

@@ -6,6 +6,8 @@ namespace TypePHP\Lang\Internal\Lsp;
 
 use PhpToken;
 use TypePHP\Lang\Exception\TranspileError;
+use TypePHP\Lang\Internal\Language\FeatureRegistry;
+use TypePHP\Lang\Internal\Language\WalkerContext;
 use TypePHP\Lang\Internal\Transpiler\HierarchySymbolScanner;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\TphpSyntax;
@@ -90,6 +92,48 @@ abstract class TphpWalker
         string $filePath = '',
     ) {
         $this->stream = TokenStream::fromSource($source, $filePath);
+        $this->walkerContext = new WalkerContext($this);
+    }
+
+    private readonly WalkerContext $walkerContext;
+
+    /**
+     * @internal
+     */
+    public function internalStream(): TokenStream
+    {
+        return $this->stream;
+    }
+
+    /**
+     * @return 'file'|'classlike'|'callable'|'hook'
+     *
+     * @internal
+     */
+    public function internalScopeKind(): string
+    {
+        return $this->scopeKind;
+    }
+
+    /**
+     * @internal
+     */
+    public function internalRunInInitBlockScope(?PhpToken $precedingDoc): void
+    {
+        $prevScopeKind = $this->scopeKind;
+        $prevCallableKind = $this->callableKind;
+        $this->scopeKind = 'callable';
+        $this->callableKind = 'function';
+        $this->onEnterInitBlock($precedingDoc);
+
+        try {
+            $this->stream->advance();
+            $this->scanBlock(stopAtCloseBrace: true);
+        } finally {
+            $this->onExitInitBlock();
+            $this->scopeKind = $prevScopeKind;
+            $this->callableKind = $prevCallableKind;
+        }
     }
 
     protected function skipTrivia(): void
@@ -556,23 +600,20 @@ abstract class TphpWalker
 
                         continue;
                     }
+                    $walkerByKeyword = FeatureRegistry::walkerHandlersByKeyword();
+                    if (isset($walkerByKeyword[$lower])) {
+                        foreach ($walkerByKeyword[$lower] as $handler) {
+                            if (\in_array($this->scopeKind, $handler::scopes(), true) && $handler->handleStatement($this->walkerContext)) {
+                                $atStatementStart = true;
+
+                                continue 2;
+                            }
+                        }
+                    }
                 }
 
                 if ($atStatementStart && $this->scopeKind === 'classlike' && $tok->id === \T_USE) {
                     $this->processTraitUse();
-                    $atStatementStart = true;
-
-                    continue;
-                }
-
-                if (
-                    $atStatementStart
-                    && $this->scopeKind === 'classlike'
-                    && $tok->id === \T_STRING
-                    && strtolower($tok->text) === 'init'
-                    && $stream->peekSignificant(1)?->id === \ord('{')
-                ) {
-                    $this->processInitBlock();
                     $atStatementStart = true;
 
                     continue;
@@ -1165,34 +1206,6 @@ abstract class TphpWalker
             $stream->skipBalanced('{', '}');
         } elseif ($stream->currentText() === ';') {
             $stream->advance();
-        }
-    }
-
-    private function processInitBlock(): void
-    {
-        $stream = $this->stream;
-        $doc = $stream->findPrecedingDocblock($stream->index());
-        $stream->advance();
-        $stream->skipTrivia();
-
-        $openBrace = $stream->current();
-        if ($openBrace === null || ! TokenStream::isOpenBrace($openBrace)) {
-            return;
-        }
-
-        $prevScopeKind = $this->scopeKind;
-        $prevCallableKind = $this->callableKind;
-        $this->scopeKind = 'callable';
-        $this->callableKind = 'function';
-        $this->onEnterInitBlock($doc);
-
-        try {
-            $stream->advance();
-            $this->scanBlock(stopAtCloseBrace: true);
-        } finally {
-            $this->onExitInitBlock();
-            $this->scopeKind = $prevScopeKind;
-            $this->callableKind = $prevCallableKind;
         }
     }
 
