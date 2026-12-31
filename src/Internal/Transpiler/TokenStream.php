@@ -24,10 +24,10 @@ final class TokenStream
     private int $index = 0;
 
     /**
-     * True when the first half of a split `T_SR` (`>>`) or `T_COALESCE` (`??`) token
-     * has been consumed and the second character remains.
+     * Byte offset consumed within a split multi-character token (`T_SR` `>>`,
+     * `T_IS_GREATER_OR_EQUAL` `>=`, `T_SR_EQUAL` `>>=`, or `T_COALESCE` `??`).
      */
-    private bool $srHalf = false;
+    private int $splitOffset = 0;
 
     /**
      * @param list<PhpToken> $tokens
@@ -90,19 +90,19 @@ final class TokenStream
     }
 
     /**
-     * @return array{0: int, 1: bool}
+     * @return array{0: int, 1: int}
      */
     public function checkpoint(): array
     {
-        return [$this->index, $this->srHalf];
+        return [$this->index, $this->splitOffset];
     }
 
     /**
-     * @param array{0: int, 1: bool} $checkpoint
+     * @param array{0: int, 1: int} $checkpoint
      */
     public function rollback(array $checkpoint): void
     {
-        [$this->index, $this->srHalf] = $checkpoint;
+        [$this->index, $this->splitOffset] = $checkpoint;
     }
 
     /**
@@ -111,7 +111,7 @@ final class TokenStream
     public function seek(int $index): void
     {
         $this->index = max(0, min($index, $this->count));
-        $this->srHalf = false;
+        $this->splitOffset = 0;
     }
 
     public function current(): ?PhpToken
@@ -121,8 +121,8 @@ final class TokenStream
         }
 
         $tok = $this->tokens[$this->index];
-        if ($this->srHalf) {
-            return self::secondHalfToken($tok);
+        if ($this->splitOffset > 0) {
+            return self::virtualSplitToken($tok, $this->splitOffset);
         }
 
         return $tok;
@@ -148,9 +148,7 @@ final class TokenStream
             return \strlen($this->source);
         }
 
-        $tok = $this->tokens[$this->index];
-
-        return $this->srHalf ? $tok->pos + 1 : $tok->pos;
+        return $this->tokens[$this->index]->pos + $this->splitOffset;
     }
 
     public function currentLine(): int
@@ -174,6 +172,15 @@ final class TokenStream
     {
         if ($offset === 0) {
             return $this->current();
+        }
+
+        if ($offset > 0 && $this->splitOffset === 1 && $this->index < $this->count && $this->tokens[$this->index]->id === \T_SR_EQUAL) {
+            if ($offset === 1) {
+                return self::virtualSplitToken($this->tokens[$this->index], 2);
+            }
+            $target = $this->index + $offset - 1;
+
+            return ($target >= 0 && $target < $this->count) ? $this->tokens[$target] : null;
         }
 
         $target = $this->index + $offset;
@@ -205,11 +212,13 @@ final class TokenStream
         }
 
         $seen = 0;
-        if ($this->srHalf) {
-            if ($offset === 0) {
-                return self::secondHalfToken($this->tokens[$this->index]);
+        if ($this->splitOffset > 0) {
+            $curTok = $this->tokens[$this->index];
+            $virtualCount = ($curTok->id === \T_SR_EQUAL && $this->splitOffset === 1) ? 2 : 1;
+            if ($offset < $virtualCount) {
+                return self::virtualSplitToken($curTok, $this->splitOffset + $offset);
             }
-            $seen = 1;
+            $seen = $virtualCount;
             $i = $this->index + 1;
         } else {
             $i = $this->index;
@@ -239,11 +248,16 @@ final class TokenStream
         }
 
         $tok = $this->tokens[$this->index];
-        if ($this->srHalf) {
-            $this->srHalf = false;
-            $this->index++;
+        if ($this->splitOffset > 0) {
+            $virtual = self::virtualSplitToken($tok, $this->splitOffset);
+            if ($tok->id === \T_SR_EQUAL && $this->splitOffset === 1) {
+                $this->splitOffset = 2;
+            } else {
+                $this->splitOffset = 0;
+                $this->index++;
+            }
 
-            return self::secondHalfToken($tok);
+            return $virtual;
         }
 
         $this->index++;
@@ -252,7 +266,7 @@ final class TokenStream
     }
 
     /**
-     * Returns true if the current token is a closing angle bracket (`>` or split `>>`).
+     * Returns true if the current token is a closing angle bracket (`>`, split `>>`, `>=`, or `>>=`).
      */
     public function isClosingAngle(): bool
     {
@@ -261,16 +275,19 @@ final class TokenStream
         }
 
         $tok = $this->tokens[$this->index];
-        if ($this->srHalf) {
-            return $tok->id === \T_SR;
+        if ($this->splitOffset > 0) {
+            return ($tok->id === \T_SR || $tok->id === \T_SR_EQUAL) && $this->splitOffset === 1;
         }
 
-        return $tok->text === '>' || $tok->id === \T_SR;
+        return $tok->text === '>'
+            || $tok->id === \T_SR
+            || $tok->id === \T_IS_GREATER_OR_EQUAL
+            || $tok->id === \T_SR_EQUAL;
     }
 
     /**
-     * Consumes a single closing `>`, splitting a `T_SR` (`>>`) token into two virtual `>` tokens
-     * with exact byte offsets so nested generics like `Box<List<int>>` parse cleanly.
+     * Consumes a single closing `>`, splitting `T_SR` (`>>`), `T_IS_GREATER_OR_EQUAL` (`>=`),
+     * and `T_SR_EQUAL` (`>>=`) into virtual single-byte tokens with exact byte offsets.
      */
     public function consumeClosingAngle(): ?PhpToken
     {
@@ -280,18 +297,25 @@ final class TokenStream
 
         $tok = $this->tokens[$this->index];
 
-        if ($this->srHalf) {
-            if ($tok->id !== \T_SR) {
-                return null;
-            }
-            $this->srHalf = false;
-            $this->index++;
+        if ($this->splitOffset > 0) {
+            if ($tok->id === \T_SR && $this->splitOffset === 1) {
+                $this->splitOffset = 0;
+                $this->index++;
 
-            return new PhpToken(\ord('>'), '>', $tok->line, $tok->pos + 1);
+                return new PhpToken(\ord('>'), '>', $tok->line, $tok->pos + 1);
+            }
+
+            if ($tok->id === \T_SR_EQUAL && $this->splitOffset === 1) {
+                $this->splitOffset = 2;
+
+                return new PhpToken(\ord('>'), '>', $tok->line, $tok->pos + 1);
+            }
+
+            return null;
         }
 
-        if ($tok->id === \T_SR) {
-            $this->srHalf = true;
+        if ($tok->id === \T_SR || $tok->id === \T_IS_GREATER_OR_EQUAL || $tok->id === \T_SR_EQUAL) {
+            $this->splitOffset = 1;
 
             return new PhpToken(\ord('>'), '>', $tok->line, $tok->pos);
         }
@@ -317,18 +341,18 @@ final class TokenStream
 
         $tok = $this->tokens[$this->index];
 
-        if ($this->srHalf) {
+        if ($this->splitOffset > 0) {
             if ($tok->id !== \T_COALESCE) {
                 return null;
             }
-            $this->srHalf = false;
+            $this->splitOffset = 0;
             $this->index++;
 
             return new PhpToken(\ord('?'), '?', $tok->line, $tok->pos + 1);
         }
 
         if ($tok->id === \T_COALESCE) {
-            $this->srHalf = true;
+            $this->splitOffset = 1;
 
             return new PhpToken(\ord('?'), '?', $tok->line, $tok->pos);
         }
@@ -342,10 +366,22 @@ final class TokenStream
         return null;
     }
 
-    private static function secondHalfToken(PhpToken $tok): PhpToken
+    private static function virtualSplitToken(PhpToken $tok, int $splitOffset): PhpToken
     {
         if ($tok->id === \T_COALESCE) {
             return new PhpToken(\ord('?'), '?', $tok->line, $tok->pos + 1);
+        }
+
+        if ($tok->id === \T_IS_GREATER_OR_EQUAL) {
+            return new PhpToken(\ord('='), '=', $tok->line, $tok->pos + 1);
+        }
+
+        if ($tok->id === \T_SR_EQUAL) {
+            if ($splitOffset === 1) {
+                return new PhpToken(\ord('>'), '>', $tok->line, $tok->pos + 1);
+            }
+
+            return new PhpToken(\ord('='), '=', $tok->line, $tok->pos + 2);
         }
 
         return new PhpToken(\ord('>'), '>', $tok->line, $tok->pos + 1);
@@ -356,7 +392,7 @@ final class TokenStream
      */
     public function skipTrivia(): void
     {
-        if ($this->srHalf) {
+        if ($this->splitOffset > 0) {
             return;
         }
 

@@ -76,6 +76,8 @@ abstract class TphpWalker
 
     protected bool $inBracelessControl = false;
 
+    private bool $inInterface = false;
+
     /**
      * Lazily computed line start byte offsets (only allocated if diagnostics are emitted).
      *
@@ -830,11 +832,23 @@ abstract class TphpWalker
         }
 
         $prevSig = TphpSyntax::previousSignificantToken($stream, $firstTokenIdx);
-        if ($prevSig !== null && $prevSig->id === \T_DOUBLE_COLON) {
+        if (
+            $prevSig !== null
+            && (
+                $prevSig->id === \T_DOUBLE_COLON
+                || $prevSig->id === \T_OBJECT_OPERATOR
+                || $prevSig->id === \T_NULLSAFE_OBJECT_OPERATOR
+            )
+        ) {
+            return false;
+        }
+
+        if ($stream->peekSignificant(1)?->text === ':') {
             return false;
         }
 
         $isStatic = false;
+        $isAbstract = false;
         $hasModifiers = false;
 
         while (true) {
@@ -846,6 +860,8 @@ abstract class TphpWalker
                 $hasModifiers = true;
                 if ($curr->id === \T_STATIC) {
                     $isStatic = true;
+                } elseif ($curr->id === \T_ABSTRACT) {
+                    $isAbstract = true;
                 }
                 $stream->advance();
                 $stream->skipTrivia();
@@ -880,7 +896,7 @@ abstract class TphpWalker
             if ($isClosure) {
                 $this->processClosure($existingDoc);
             } else {
-                $this->processFunctionOrMethod($isStatic, $existingDoc);
+                $this->processFunctionOrMethod($isStatic, $existingDoc, $isAbstract);
             }
 
             return true;
@@ -935,6 +951,8 @@ abstract class TphpWalker
 
         $prevScopeKind = $this->scopeKind;
         $prevTemplates = $this->templates;
+        $prevInInterface = $this->inInterface;
+        $this->inInterface = $kindTok !== null && $kindTok->id === \T_INTERFACE;
         $this->scopeKind = 'classlike';
         $this->onEnterClassLike($nameTok->text, $existingDoc);
 
@@ -1036,6 +1054,7 @@ abstract class TphpWalker
             $this->onExitClassLike();
             $this->scopeKind = $prevScopeKind;
             $this->templates = $prevTemplates;
+            $this->inInterface = $prevInInterface;
         }
     }
 
@@ -1177,7 +1196,7 @@ abstract class TphpWalker
         }
     }
 
-    private function processFunctionOrMethod(bool $isStatic, ?PhpToken $existingDoc): void
+    private function processFunctionOrMethod(bool $isStatic, ?PhpToken $existingDoc, bool $isAbstract = false): void
     {
         $stream = $this->stream;
         $stream->advance();
@@ -1219,7 +1238,7 @@ abstract class TphpWalker
 
             $stream->skipTrivia();
             if ($stream->currentText() === ':') {
-                $this->processReturnType();
+                $this->processReturnType($isAbstract || $this->inInterface);
             }
 
             $stream->skipTrivia();
@@ -1295,7 +1314,7 @@ abstract class TphpWalker
 
             $stream->skipTrivia();
             if ($stream->currentText() === ':') {
-                $this->processReturnType();
+                $this->processReturnType(false);
             }
 
             $stream->skipTrivia();
@@ -1349,7 +1368,7 @@ abstract class TphpWalker
 
             $stream->skipTrivia();
             if ($stream->currentText() === ':') {
-                $this->processReturnType();
+                $this->processReturnType(false);
             }
 
             $stream->skipTrivia();
@@ -1407,7 +1426,7 @@ abstract class TphpWalker
             $stream->skipTrivia();
 
             try {
-                $retTest = TypeParser::parse($stream, $this->templates, $this->dummyAliasNatives, false, true, true);
+                $retTest = TypeParser::parse($stream, $this->templates, $this->dummyAliasNatives, false, true, true, allowBodylessReturn: false);
             } catch (TranspileError) {
                 $retTest = null;
             }
@@ -1439,7 +1458,7 @@ abstract class TphpWalker
             $this->processParameterList();
             $stream->skipTrivia();
             if ($stream->currentText() === ':') {
-                $this->processReturnType();
+                $this->processReturnType(false);
             }
             $this->scanArrowBody();
 
@@ -1732,13 +1751,13 @@ abstract class TphpWalker
         }
     }
 
-    private function processReturnType(): void
+    private function processReturnType(bool $allowBodylessReturn = true): void
     {
         $stream = $this->stream;
         $stream->advance();
         $stream->skipTrivia();
 
-        $this->parseAndInspectType(false, true);
+        $this->parseAndInspectType(false, true, $allowBodylessReturn);
     }
 
     private function processMutatesClause(bool $isStatic): void
@@ -2485,13 +2504,13 @@ abstract class TphpWalker
         return $entries;
     }
 
-    protected function parseAndInspectType(bool $isProperty, bool $isReturn): ?TypeExpression
+    protected function parseAndInspectType(bool $isProperty, bool $isReturn, bool $allowBodylessReturn = true): ?TypeExpression
     {
         $stream = $this->stream;
         $cp = $stream->checkpoint();
 
         try {
-            $expr = TypeParser::parse($stream, $this->templates, $this->dummyAliasNatives, $isProperty, $isReturn, true);
+            $expr = TypeParser::parse($stream, $this->templates, $this->dummyAliasNatives, $isProperty, $isReturn, true, allowBodylessReturn: $allowBodylessReturn);
         } catch (TranspileError) {
             $stream->rollback($cp);
 

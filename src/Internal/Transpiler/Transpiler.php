@@ -1063,7 +1063,18 @@ final class Transpiler
         }
 
         $prevSig = TphpSyntax::previousSignificantToken($stream, $firstTokenIdx);
-        if ($prevSig !== null && $prevSig->id === \T_DOUBLE_COLON) {
+        if (
+            $prevSig !== null
+            && (
+                $prevSig->id === \T_DOUBLE_COLON
+                || $prevSig->id === \T_OBJECT_OPERATOR
+                || $prevSig->id === \T_NULLSAFE_OBJECT_OPERATOR
+            )
+        ) {
+            return false;
+        }
+
+        if ($stream->peekSignificant(1)?->text === ':') {
             return false;
         }
 
@@ -1355,7 +1366,7 @@ final class Transpiler
             $parentArgsEnd = null;
             $prescannedBodyAliases = false;
             $hasInitBlock = false;
-            /** @var array{0: int, 1: bool}|null $firstInitBraceCp */
+            /** @var array{0: int, 1: int}|null $firstInitBraceCp */
             $firstInitBraceCp = null;
             /** @var list<string> $ctorParamNames */
             $ctorParamNames = [];
@@ -2169,7 +2180,7 @@ final class Transpiler
             $parsedReturnType = null;
             $stream->skipTrivia();
             if ($stream->currentText() === ':') {
-                $retTag = $this->processReturnType($parsedReturnType);
+                $retTag = $this->processReturnType($parsedReturnType, $isAbstract || $this->currentClassKind === 'interface');
                 if ($retTag !== null) {
                     $this->headerTags[] = $retTag;
                 }
@@ -2454,7 +2465,7 @@ final class Transpiler
             $parsedReturnType = null;
             $stream->skipTrivia();
             if ($stream->currentText() === ':') {
-                $retTag = $this->processReturnType($parsedReturnType);
+                $retTag = $this->processReturnType($parsedReturnType, false);
                 if ($retTag !== null) {
                     $this->headerTags[] = $retTag;
                 }
@@ -2606,7 +2617,7 @@ final class Transpiler
             $parsedReturnType = null;
             $stream->skipTrivia();
             if ($stream->currentText() === ':') {
-                $retTag = $this->processReturnType($parsedReturnType);
+                $retTag = $this->processReturnType($parsedReturnType, false);
                 if ($retTag !== null) {
                     $this->headerTags[] = $retTag;
                 }
@@ -2783,7 +2794,7 @@ final class Transpiler
             $stream->skipTrivia();
 
             try {
-                $retTest = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes, false, true);
+                $retTest = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes, false, true, allowBodylessReturn: false);
             } catch (TranspileError) {
                 $this->templates = $prevTemplates;
                 $stream->rollback($cp);
@@ -2839,7 +2850,7 @@ final class Transpiler
             $parsedReturnType = null;
             $stream->skipTrivia();
             if ($stream->currentText() === ':') {
-                $retTag = $this->processReturnType($parsedReturnType);
+                $retTag = $this->processReturnType($parsedReturnType, false);
                 if ($retTag !== null) {
                     $arrowTags[] = $retTag;
                 }
@@ -3616,13 +3627,20 @@ final class Transpiler
      *
      * @param-out TypeExpression $parsedReturnType
      */
-    private function processReturnType(?TypeExpression &$parsedReturnType = null): ?DocblockTag
+    private function processReturnType(?TypeExpression &$parsedReturnType = null, bool $allowBodylessReturn = true): ?DocblockTag
     {
         $stream = $this->stream;
         $stream->advance();
         $stream->skipTrivia();
 
-        $retType = TypeParser::parse($stream, $this->templates, $this->aliasNativeTypes, isProperty: false, isReturn: true);
+        $retType = TypeParser::parse(
+            $stream,
+            $this->templates,
+            $this->aliasNativeTypes,
+            isProperty: false,
+            isReturn: true,
+            allowBodylessReturn: $allowBodylessReturn,
+        );
         if ($retType === null) {
             throw new TranspileError('Expected return type after `:`', $stream->sourceFile(), $stream->currentLine());
         }
@@ -4828,7 +4846,7 @@ final class Transpiler
      * `$obj->map<string($fn)`, or `foo<int, string([1])` without misclassifying PHP comparisons
      * like `$a<B && $c>D`, `$a<getItems([1])`, `bar($a<int, $b)`, or `$a < string([1])`.
      *
-     * @param array{0: int, 1: bool} $genStartCp
+     * @param array{0: int, 1: int} $genStartCp
      */
     private function looksLikeBrokenGenericCall(array $genStartCp, PhpToken $targetTok): bool
     {
@@ -5298,7 +5316,7 @@ final class Transpiler
         $cp = $stream->checkpoint();
 
         try {
-            /** @var list<array{name: string, nameStart: int, nameEnd: int, isGeneric: bool, templateSuffix: string, templates: array<string, true>, rhsCheckpoint: array{0: int, 1: bool}}> $deferredTypes */
+            /** @var list<array{name: string, nameStart: int, nameEnd: int, isGeneric: bool, templateSuffix: string, templates: array<string, true>, rhsCheckpoint: array{0: int, 1: int}}> $deferredTypes */
             $deferredTypes = [];
             $depth = 0;
             $atStmtStart = true;
@@ -6994,7 +7012,7 @@ final class Transpiler
     {
         $stream = $this->stream;
         $aliases = $baseAliases;
-        /** @var list<array{name: string, rhsCheckpoint: array{0: int, 1: bool}}> $deferredAliases */
+        /** @var list<array{name: string, rhsCheckpoint: array{0: int, 1: int}}> $deferredAliases */
         $deferredAliases = [];
         $atStmtStart = true;
 
@@ -7257,6 +7275,9 @@ final class Transpiler
     private function replacePreservingLines(int $startOffset, int $endOffset, string $replacement): void
     {
         $lineCount = substr_count($this->stream->slice($startOffset, $endOffset), "\n");
+        if ($replacement === '' && $lineCount === 0 && $this->needsBoundarySpace($startOffset, $endOffset)) {
+            $replacement = ' ';
+        }
         $this->patches->add(
             $startOffset,
             $endOffset,
@@ -7264,11 +7285,32 @@ final class Transpiler
         );
     }
 
+    private function needsBoundarySpace(int $startOffset, int $endOffset): bool
+    {
+        if ($startOffset <= 0 || $endOffset >= \strlen($this->source)) {
+            return false;
+        }
+
+        return self::isIdentByte($this->source[$startOffset - 1])
+            && self::isIdentByte($this->source[$endOffset]);
+    }
+
+    private static function isIdentByte(string $ch): bool
+    {
+        $b = \ord($ch);
+
+        return ($b >= 65 && $b <= 90)
+            || ($b >= 97 && $b <= 122)
+            || ($b >= 48 && $b <= 57)
+            || $b === 95
+            || $b >= 128;
+    }
+
     /**
      * Measures a `<...>` or `<>` angle list starting at the current stream position
      * without moving the caller's stream cursor.
      *
-     * @return array{start: int, end: int, line: int, afterCheckpoint: array{0: int, 1: bool}}|null
+     * @return array{start: int, end: int, line: int, afterCheckpoint: array{0: int, 1: int}}|null
      */
     private function measureGenericAngleSpan(TokenStream $stream): ?array
     {
@@ -7859,7 +7901,7 @@ final class Transpiler
      *     aliases: array<string, string>,
      *     declaredAliases: array<string, true>,
      *     duplicateCtorTok: ?PhpToken,
-     *     initBlocks: list<array{initTok: PhpToken, braceCheckpoint: array{0: int, 1: bool}}>
+     *     initBlocks: list<array{initTok: PhpToken, braceCheckpoint: array{0: int, 1: int}}>
      * }
      *
      * @throws TranspileError
@@ -8167,14 +8209,18 @@ final class Transpiler
             $this->patches->add(
                 $ctorOpenPos,
                 $ctorEnd,
-                $ctorKeepNewlines > 0 ? str_repeat($this->nl, $ctorKeepNewlines) : '',
+                $ctorKeepNewlines > 0
+                    ? str_repeat($this->nl, $ctorKeepNewlines)
+                    : ($this->needsBoundarySpace($ctorOpenPos, $ctorEnd) ? ' ' : ''),
             );
 
             if ($parentArgsStart !== null && $parentArgsEnd !== null) {
                 $this->patches->add(
                     $parentArgsStart,
                     $parentArgsEnd,
-                    $parentKeepNewlines > 0 ? str_repeat($this->nl, $parentKeepNewlines) : '',
+                    $parentKeepNewlines > 0
+                        ? str_repeat($this->nl, $parentKeepNewlines)
+                        : ($this->needsBoundarySpace($parentArgsStart, $parentArgsEnd) ? ' ' : ''),
                 );
             }
 
@@ -8448,7 +8494,7 @@ final class Transpiler
     /**
      * Scans depth-1 declarations of a class body starting at `{` for `init { ... }` blocks.
      *
-     * @return list<array{initTok: PhpToken, braceCheckpoint: array{0: int, 1: bool}}>
+     * @return list<array{initTok: PhpToken, braceCheckpoint: array{0: int, 1: int}}>
      */
     private static function findDirectInitBlocks(TokenStream $stream): array
     {
@@ -8462,7 +8508,7 @@ final class Transpiler
             $stream->advance();
             $depth = 1;
             $atStmtStart = true;
-            /** @var list<array{initTok: PhpToken, braceCheckpoint: array{0: int, 1: bool}}> $found */
+            /** @var list<array{initTok: PhpToken, braceCheckpoint: array{0: int, 1: int}}> $found */
             $found = [];
 
             while (! $stream->eof() && $depth > 0) {
@@ -8569,14 +8615,18 @@ final class Transpiler
         $this->patches->add(
             $ctorOpenPos,
             $ctorEnd,
-            $ctorKeepNewlines > 0 ? str_repeat($this->nl, $ctorKeepNewlines) : '',
+            $ctorKeepNewlines > 0
+                ? str_repeat($this->nl, $ctorKeepNewlines)
+                : ($this->needsBoundarySpace($ctorOpenPos, $ctorEnd) ? ' ' : ''),
         );
 
         if ($parentArgsStart !== null && $parentArgsEnd !== null) {
             $this->patches->add(
                 $parentArgsStart,
                 $parentArgsEnd,
-                $parentKeepNewlines > 0 ? str_repeat($this->nl, $parentKeepNewlines) : '',
+                $parentKeepNewlines > 0
+                    ? str_repeat($this->nl, $parentKeepNewlines)
+                    : ($this->needsBoundarySpace($parentArgsStart, $parentArgsEnd) ? ' ' : ''),
             );
         }
     }
@@ -8870,7 +8920,7 @@ final class Transpiler
      *
      * @param list<array{name: string, line: int, startOffset: int, endOffset: int}> $unpromotedPrimaryParams
      * @param array<string, true> $referencedInParentArgs
-     * @param array{0: int, 1: bool}|null $firstInitBraceCp
+     * @param array{0: int, 1: int}|null $firstInitBraceCp
      *
      * @throws TranspileError
      */
