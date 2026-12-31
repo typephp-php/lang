@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace TypePHP\Lang\Internal\Transpiler;
 
 use PhpToken;
+use TypePHP\Lang\Internal\Features\ImportType\ImportTypeSyntax;
 use TypePHP\Lang\Internal\Features\ShortFunction\ShortFunctionSyntax;
+use TypePHP\Lang\Internal\Features\TypeAlias\TypeAliasSyntax;
 
 /**
  * Single source of truth for `.tphp` token-classification sets and zero-allocation
@@ -385,26 +387,12 @@ final class TphpSyntax
 
     public static function isTypeAliasDeclarationStart(TokenStream $stream): bool
     {
-        $second = $stream->peekSignificant(1);
-        if ($second === null || ! TokenStream::isIdentifierLike($second)) {
-            return false;
-        }
-
-        $third = $stream->peekSignificant(2);
-
-        return $third !== null && ($third->text === '=' || self::isGenericOpenToken($third));
+        return TypeAliasSyntax::matches($stream);
     }
 
     public static function isImportTypeStart(TokenStream $stream): bool
     {
-        $second = $stream->peekSignificant(1);
-        if ($second === null || strtolower($second->text) !== 'type') {
-            return false;
-        }
-
-        $third = $stream->peekSignificant(2);
-
-        return $third !== null && (TokenStream::isIdentifierLike($third) || $third->text === '{');
+        return ImportTypeSyntax::matches($stream);
     }
 
     public static function isAnonymousClassAfterNew(TokenStream $stream): bool

@@ -8,6 +8,7 @@ use PhpToken;
 use TypePHP\Lang\Exception\TranspileError;
 use TypePHP\Lang\Internal\Language\CallableBodyFeatureHandler;
 use TypePHP\Lang\Internal\Language\TranspilerContext;
+use TypePHP\Lang\Internal\Transpiler\ClosureCaptureScanner;
 use TypePHP\Lang\Internal\Transpiler\TypeExpression;
 
 /**
@@ -143,5 +144,60 @@ final class ShortFunctionTranspiler implements CallableBodyFeatureHandler
         }
 
         return true;
+    }
+
+    /**
+     * Lowers an arrow closure expression body (`=> expr`) whose return type discards values
+     * (`void` / `never` / return-only) into `{ [expr]; }` with auto-captured `use (...)` variables.
+     *
+     * Shared by `ShortClosure` (`fn (...) => ...`) and `ShorthandGenericArrow` (`<T>(...) => ...`).
+     *
+     * @param list<string> $paramNames
+     * @param array<string, true> $outerVars
+     *
+     * @throws TranspileError
+     */
+    public static function lowerDiscardedArrowBody(
+        TranspilerContext $ctx,
+        PhpToken $arrowTok,
+        array $paramNames,
+        array $outerVars,
+        int $afterCloseParenOffset,
+        ?PhpToken $fnKeywordTok = null,
+    ): void {
+        $stream = $ctx->stream();
+        $patches = $ctx->patches();
+        $source = $ctx->source();
+
+        $captures = ClosureCaptureScanner::findCapturesInArrowExpr($stream, $paramNames, $outerVars);
+        $arrowStart = $arrowTok->pos;
+        $arrowEnd = $arrowStart + \strlen($arrowTok->text);
+
+        $lastExprEndOffset = null;
+        $ctx->scanArrowBody($lastExprEndOffset);
+
+        if ($lastExprEndOffset === null) {
+            $ctx->reportOrThrow(new TranspileError(
+                'Expected expression after `=>` in short function body',
+                $stream->sourceFile(),
+                $arrowTok->line,
+                'missing_short_function_expression',
+                $arrowStart,
+                $arrowEnd,
+            ));
+
+            return;
+        }
+
+        if ($fnKeywordTok !== null) {
+            $patches->add($fnKeywordTok->pos, $fnKeywordTok->pos + \strlen($fnKeywordTok->text), 'function');
+        }
+        if ($captures !== []) {
+            $patches->add($afterCloseParenOffset, $afterCloseParenOffset, ' use (' . implode(', ', $captures) . ')');
+        }
+        $nextByte = $source[$arrowEnd] ?? '';
+        $hasSpace = $nextByte === '' || $nextByte === ' ' || $nextByte === "\t" || $nextByte === "\n" || $nextByte === "\r";
+        $patches->add($arrowStart, $arrowEnd, $hasSpace ? '{' : '{ ');
+        $patches->add($lastExprEndOffset, $lastExprEndOffset, '; }');
     }
 }

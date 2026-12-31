@@ -19,6 +19,17 @@ use TypePHP\Lang\Internal\Transpiler\TypeExpression;
  * @phpstan-type RelativeRelocation array{srcStart: int, srcEnd: int, relGenStart: int, relGenEnd: int}
  * @phpstan-type RelocatedSlice array{code: string, relocations: list<RelativeRelocation>}
  * @phpstan-type UnpromotedParam array{name: string, line: int, startOffset: int, endOffset: int}
+ * @phpstan-type TemplatePart array{name: string, nameStart: int, nameEnd: int, bound: ?string, boundStart: ?int, boundEnd: ?int, default: ?string, defaultStart: ?int, defaultEnd: ?int, line: int}
+ * @phpstan-type CallableParamDoc array{type: ?string, isRich: bool, isByRef: bool, isOut: bool, isVariadic: bool, hasDefault: bool, startOffset: ?int, endOffset: ?int, line: int}
+ * @phpstan-type ArrowScopeSnapshot array{
+ *     templates: array<string, true>,
+ *     hasThisScope: bool,
+ *     scopeKind: 'file'|'classlike'|'callable'|'hook',
+ *     referencedFileAliases: array<string, true>,
+ *     typedVars: array<string, true>,
+ *     enclosingScopeStartIdx: int,
+ *     inheritedOuterVars: array<string, true>
+ * }
  *
  * @internal
  */
@@ -82,6 +93,11 @@ final class TranspilerContext
         return $this->transpiler->internalInAnonymousClass();
     }
 
+    public function hasThisScope(): bool
+    {
+        return $this->transpiler->internalHasThisScope();
+    }
+
     public function namespaceName(): string
     {
         return $this->transpiler->internalNamespace();
@@ -101,6 +117,19 @@ final class TranspilerContext
     public function templates(): array
     {
         return $this->transpiler->internalTemplates();
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function aliasNativeTypes(): array
+    {
+        return $this->transpiler->internalAliasNativeTypes();
+    }
+
+    public function isReservedTypeName(string $lowerName): bool
+    {
+        return Transpiler::internalIsReservedTypeName($lowerName);
     }
 
     public function getFeatureState(string $key): mixed
@@ -134,6 +163,11 @@ final class TranspilerContext
         return $this->transpiler->internalNeedsBoundarySpace($startOffset, $endOffset);
     }
 
+    public function scanBlock(bool $stopAtCloseBrace): void
+    {
+        $this->transpiler->internalScanBlock($stopAtCloseBrace);
+    }
+
     public function scanArrowBody(?int &$lastExprEndOffset = null): void
     {
         $this->transpiler->internalScanArrowBody($lastExprEndOffset);
@@ -147,6 +181,14 @@ final class TranspilerContext
     public function buildSynthesizedDocblock(array $tags, string $memberIndent): array
     {
         return $this->transpiler->internalBuildSynthesizedDocblock($tags, $memberIndent);
+    }
+
+    /**
+     * @param list<string|DocblockTag> $tags
+     */
+    public function addDocblock(int $declStartOffset, ?PhpToken $existingDoc, array $tags): void
+    {
+        $this->transpiler->internalAddDocblock($declStartOffset, $existingDoc, $tags);
     }
 
     public function collapsePhpSliceToSingleLine(string $phpSlice): string
@@ -164,6 +206,198 @@ final class TranspilerContext
     public function prescanScopeAliasNatives(array $templates, array $baseAliases, array &$declaredNames = []): array
     {
         return $this->transpiler->internalPrescanScopeAliasNatives($templates, $baseAliases, $declaredNames);
+    }
+
+    /**
+     * @param array<string, true> $templates
+     *
+     * @return list<string>
+     */
+    public function parseAliasTemplateHeader(array &$templates, bool $checkDuplicates = true): array
+    {
+        return $this->transpiler->internalParseAliasTemplateHeader($templates, $checkDuplicates);
+    }
+
+    /**
+     * @param array<string, true> $localTemplates
+     */
+    public function registerTypeAlias(
+        string $aliasName,
+        int $line,
+        int $aliasStart,
+        int $aliasEnd,
+        string $phpDocRhs,
+        string $nativeType,
+        bool $isGenericAlias,
+        array $localTemplates,
+        DocblockTag $tag,
+    ): void {
+        $this->transpiler->internalRegisterTypeAlias(
+            $aliasName,
+            $line,
+            $aliasStart,
+            $aliasEnd,
+            $phpDocRhs,
+            $nativeType,
+            $isGenericAlias,
+            $localTemplates,
+            $tag,
+        );
+    }
+
+    public function registerImportedTypeAlias(
+        string $localName,
+        int $line,
+        int $localStart,
+        int $localEnd,
+        DocblockTag $tag,
+    ): void {
+        $this->transpiler->internalRegisterImportedTypeAlias($localName, $line, $localStart, $localEnd, $tag);
+    }
+
+    /**
+     * @param array<string, true> $extraExclude
+     */
+    public function recordUsedFileAliases(string $phpDoc, array $extraExclude = []): void
+    {
+        $this->transpiler->internalRecordUsedFileAliases($phpDoc, $extraExclude);
+    }
+
+    public function resolvePhpDocForCurrentScope(string $phpDoc, int $line): string
+    {
+        return $this->transpiler->internalResolvePhpDocForCurrentScope($phpDoc, $line);
+    }
+
+    public function assertNotReturnOnlyType(TypeExpression $type, string $slotLabel): void
+    {
+        $this->transpiler->internalAssertNotReturnOnlyType($type, $slotLabel);
+    }
+
+    public function markTypedVar(string $varName): void
+    {
+        $this->transpiler->internalMarkTypedVar($varName);
+    }
+
+    public function isEmptyGenericCallArgs(?PhpToken $targetTok = null, bool $isMemberCall = false): bool
+    {
+        return $this->transpiler->internalIsEmptyGenericCallArgs($targetTok, $isMemberCall);
+    }
+
+    public function isFirstClassCallableParens(): bool
+    {
+        return $this->transpiler->internalIsFirstClassCallableParens();
+    }
+
+    /**
+     * @param array<string, true> $inheritedOuterVars
+     */
+    public function enterCapturedBodyScope(int $enclosingScopeStartIdx, array $inheritedOuterVars): void
+    {
+        $this->transpiler->internalEnterCapturedBodyScope($enclosingScopeStartIdx, $inheritedOuterVars);
+    }
+
+    /**
+     * @return ArrowScopeSnapshot
+     */
+    public function snapshotArrowScope(): array
+    {
+        return $this->transpiler->internalSnapshotArrowScope();
+    }
+
+    /**
+     * @param array<string, true> $templates
+     */
+    public function restoreArrowTemplates(array $templates): void
+    {
+        $this->transpiler->internalRestoreArrowTemplates($templates);
+    }
+
+    public function beginShorthandArrowScope(bool $arrowHasThisScope, bool $isTopLevelDecl): void
+    {
+        $this->transpiler->internalBeginShorthandArrowScope($arrowHasThisScope, $isTopLevelDecl);
+    }
+
+    /**
+     * @param ArrowScopeSnapshot $snapshot
+     */
+    public function restoreArrowScope(array $snapshot, bool $isTopLevelDecl): void
+    {
+        $this->transpiler->internalRestoreArrowScope($snapshot, $isTopLevelDecl);
+    }
+
+    /**
+     * @param list<TemplatePart> $templateParts
+     *
+     * @return array{tags: list<DocblockTag>, endOffset: int, duplicateErrors: list<TranspileError>}
+     */
+    public function parseTemplateDeclarationList(
+        bool $allowVariance = true,
+        bool $emitPatch = true,
+        array &$templateParts = [],
+    ): array {
+        return $this->transpiler->internalParseTemplateDeclarationList($allowVariance, $emitPatch, $templateParts);
+    }
+
+    /**
+     * @param array<int, true> $erasedParamIndices
+     * @param list<bool> $paramMixedFlags
+     * @param list<string> $paramNames
+     * @param list<CallableParamDoc>|null $callableParamDocs
+     *
+     * @return list<DocblockTag>
+     */
+    public function processParameterList(
+        array $erasedParamIndices,
+        array &$paramMixedFlags,
+        ?string $propertyRichDocType,
+        array &$paramNames,
+        ?array &$callableParamDocs = null,
+    ): array {
+        return $this->transpiler->internalProcessParameterList(
+            $erasedParamIndices,
+            $paramMixedFlags,
+            $propertyRichDocType,
+            $paramNames,
+            $callableParamDocs,
+        );
+    }
+
+    public function processReturnType(?TypeExpression &$parsedReturnType = null, bool $allowBodylessReturn = true): ?DocblockTag
+    {
+        return $this->transpiler->internalProcessReturnType($parsedReturnType, $allowBodylessReturn);
+    }
+
+    /**
+     * @param list<TemplatePart> $templateParts
+     * @param list<CallableParamDoc> $paramDocs
+     * @param array<string, true> $closureLocalAliases
+     */
+    public function buildClosureVarSignature(
+        string $varName,
+        array $templateParts,
+        array $paramDocs,
+        ?TypeExpression $parsedReturnType,
+        bool $isOuterFileScope,
+        array $closureLocalAliases = [],
+        bool &$trackVarLine = false,
+    ): ?DocblockTag {
+        return $this->transpiler->internalBuildClosureVarSignature(
+            $varName,
+            $templateParts,
+            $paramDocs,
+            $parsedReturnType,
+            $isOuterFileScope,
+            $closureLocalAliases,
+            $trackVarLine,
+        );
+    }
+
+    /**
+     * @param list<string|DocblockTag> $tags
+     */
+    public function appendHoistedFileAliases(array &$tags): void
+    {
+        $this->transpiler->internalAppendHoistedFileAliases($tags);
     }
 
     /**

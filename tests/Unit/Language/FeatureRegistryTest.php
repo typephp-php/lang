@@ -11,6 +11,9 @@ use TypePHP\Lang\Internal\Language\HierarchyFeatureHandler;
 use TypePHP\Lang\Internal\Language\HoverFeatureHandler;
 use TypePHP\Lang\Internal\Language\LanguageFeature;
 use TypePHP\Lang\Internal\Language\LspWalkerFeatureHandler;
+use TypePHP\Lang\Internal\Language\ParamModifierFeatureHandler;
+use TypePHP\Lang\Internal\Language\ReturnClauseFeatureHandler;
+use TypePHP\Lang\Internal\Language\ShorthandArrowFeatureHandler;
 use TypePHP\Lang\Internal\Language\StatementFeatureHandler;
 use TypePHP\Lang\Internal\Language\TranspilerFeatureHandler;
 use TypePHP\Lang\Tests\Support\PhpSubprocess;
@@ -38,7 +41,10 @@ it('registers features with unique names and valid capability interfaces', funct
             expect(
                 $handler instanceof StatementFeatureHandler
                 || $handler instanceof CallableBodyFeatureHandler
-                || $handler instanceof ClassHeaderFeatureHandler,
+                || $handler instanceof ClassHeaderFeatureHandler
+                || $handler instanceof ShorthandArrowFeatureHandler
+                || $handler instanceof ReturnClauseFeatureHandler
+                || $handler instanceof ParamModifierFeatureHandler,
             )->toBeTrue();
         }
 
@@ -59,28 +65,49 @@ it('registers features with unique names and valid capability interfaces', funct
         }
     }
 
-    expect($names)->toContain('primary-constructor', 'init-block', 'short-function');
+    expect($names)->toContain(
+        'primary-constructor',
+        'init-block',
+        'type-alias',
+        'import-type',
+        'short-function',
+        'short-closure',
+        'shorthand-generic-arrow',
+        'mutates-clause',
+        'out-param',
+        'typed-local',
+    );
 });
 
 it('builds deterministic indexed dispatch tables and clears cleanly on reset', function (): void {
     $statementByKeyword = FeatureRegistry::statementHandlersByKeyword();
-    expect($statementByKeyword)->toHaveKey('init');
+    expect($statementByKeyword)->toHaveKeys(['init', 'type', 'export', 'import']);
     expect($statementByKeyword['init'])->toHaveCount(1);
+    expect($statementByKeyword['type'])->toHaveCount(1);
+    expect($statementByKeyword['export'])->toHaveCount(1);
+    expect($statementByKeyword['import'])->toHaveCount(1);
+    expect(FeatureRegistry::fallbackStatementHandlers())->toHaveCount(1);
 
     $bodyByToken = FeatureRegistry::callableBodyHandlersByToken();
-    expect($bodyByToken)->toHaveKey(\T_DOUBLE_ARROW);
+    expect($bodyByToken)->toHaveKeys([\T_DOUBLE_ARROW, \ord('{')]);
     expect($bodyByToken[\T_DOUBLE_ARROW])->toHaveCount(1);
 
     expect(FeatureRegistry::classHeaderHandlers())->toHaveCount(1);
+    expect(FeatureRegistry::shorthandArrowHandlers())->toHaveCount(1);
+    expect(FeatureRegistry::returnClauseHandlersByKeyword())->toHaveKey('mutates');
+    expect(FeatureRegistry::paramModifierHandlersByKeyword())->toHaveKey('out');
     expect(FeatureRegistry::hierarchyHandlers())->toHaveCount(1);
 
     $walkerByKeyword = FeatureRegistry::walkerHandlersByKeyword();
-    expect($walkerByKeyword)->toHaveKey('init');
+    expect($walkerByKeyword)->toHaveKeys(['init', 'type', 'import']);
+    expect(FeatureRegistry::fallbackWalkerHandlers())->toHaveCount(1);
 
     FeatureRegistry::reset();
 
-    expect(FeatureRegistry::statementHandlersByKeyword())->toHaveKey('init');
+    expect(FeatureRegistry::statementHandlersByKeyword())->toHaveKeys(['init', 'type', 'export', 'import']);
     expect(FeatureRegistry::callableBodyHandlersByToken())->toHaveKey(\T_DOUBLE_ARROW);
+    expect(FeatureRegistry::returnClauseHandlersByKeyword())->toHaveKey('mutates');
+    expect(FeatureRegistry::paramModifierHandlersByKeyword())->toHaveKey('out');
 });
 
 it('never autoloads Formatter or LSP feature handlers during runtime transpilation', function (): void {
@@ -93,12 +120,27 @@ it('never autoloads Formatter or LSP feature handlers during runtime transpilati
 
         \$source = <<<'TPHP'
         <?php
+        type Label = non-empty-string;
+
         class User(public string \$name) {
             init {
                 \$this->name = trim(\$name);
             }
             public function greet(): string => "hi {\$this->name}";
+            public function reset(out int &\$count): \$this mutates <'idle'> {
+                \$count = 0;
+
+                return \$this;
+            }
         }
+
+        \$prefix = 'hi';
+        \$log = fn (string \$msg): void => error_log(\$prefix . \$msg);
+        \$wrap = fn (string \$msg): string {
+            return \$prefix . \$msg;
+        };
+        \$id = <T>(T \$x): T => \$x;
+        positive-int \$n = 1;
         TPHP;
 
         \$out = Lang::transpile(\$source, 'User.tphp');

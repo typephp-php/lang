@@ -1,8 +1,8 @@
 # Contributing a `.tphp` Syntax Feature
 
-TypePHP Lang organizes modular syntax features as vertical slices under `src/Internal/Features/<FeatureName>/`, backed by narrow `@internal` capability interfaces under `src/Internal/Language/`.
+TypePHP Lang organizes syntax features as vertical slices under `src/Internal/Features/<FeatureName>/`, backed by narrow `@internal` capability interfaces under `src/Internal/Language/`.
 
-This layout lets you add, read, or modify a feature in **one folder** without hunting across `Transpiler.php`, `Formatter.php`, sorters, and LSP analyzers—while keeping runtime JIT transpilation fast (O(1) trigger lookup) and free of Formatter/LSP dependencies.
+This layout lets you add, read, or modify a feature in **one folder** without hunting across `Transpiler.php`, `Formatter.php`, sorters, and LSP analyzers while keeping runtime JIT transpilation fast (O(1) trigger lookup) and free of Formatter/LSP dependencies.
 
 ---
 
@@ -21,8 +21,11 @@ src/Internal/Features/<FeatureName>/
 ```
 
 Use existing slices as reference examples:
-- **Statement-start construct:** [InitBlock](file:///home/rcalicdan/typephp-lang/src/Internal/Features/InitBlock/) (`init { ... }`)
-- **Callable body construct:** [ShortFunction](file:///home/rcalicdan/typephp-lang/src/Internal/Features/ShortFunction/) (`=> expr;`)
+- **Statement-start constructs:** [InitBlock](file:///home/rcalicdan/typephp-lang/src/Internal/Features/InitBlock/) (`init { ... }`), [TypeAlias](file:///home/rcalicdan/typephp-lang/src/Internal/Features/TypeAlias/) (`type Foo = ...;`), [ImportType](file:///home/rcalicdan/typephp-lang/src/Internal/Features/ImportType/) (`import type ... from ...;`)
+- **Fallback statement construct:** [TypedLocal](file:///home/rcalicdan/typephp-lang/src/Internal/Features/TypedLocal/) (`positive-int $x = 1;`)
+- **Callable body constructs:** [ShortFunction](file:///home/rcalicdan/typephp-lang/src/Internal/Features/ShortFunction/) (`=> expr;` + shared `void`/`never` arrow body lowering), [ShortClosure](file:///home/rcalicdan/typephp-lang/src/Internal/Features/ShortClosure/) (`fn (...) { ... }` & `fn (...): void => ...`)
+- **Shorthand arrow expression:** [ShorthandGenericArrow](file:///home/rcalicdan/typephp-lang/src/Internal/Features/ShorthandGenericArrow/) (`[static] <T>(...) => ...`)
+- **Return & parameter clauses:** [MutatesClause](file:///home/rcalicdan/typephp-lang/src/Internal/Features/MutatesClause/) (`mutates <...>`), [OutParam](file:///home/rcalicdan/typephp-lang/src/Internal/Features/OutParam/) (`out Type &$x`)
 - **Stateful class-header construct:** [PrimaryConstructor](file:///home/rcalicdan/typephp-lang/src/Internal/Features/PrimaryConstructor/) (`class Foo(...) : Parent(...) {}`)
 
 > **Why separate per-layer classes?**
@@ -37,8 +40,11 @@ Implement **only** the interfaces your feature actually needs:
 | Interface | When to use | Key methods |
 | --- | --- | --- |
 | `LanguageFeature` | Required descriptor for every feature | `name()`, `transpilerHandlers()`, `hierarchyHandler()`, `formatterHandler()`, `walkerHandler()`, `hoverHandler()`, `completionHandler()` |
-| `StatementFeatureHandler` | Syntax starts at statement position (e.g. `init { ... }`, `type Foo = ...`) | `tokenIds()`, `keywords()`, `scopes()`, `handleStatement(TranspilerContext $ctx, ...)` |
-| `CallableBodyFeatureHandler` | Alternative callable body after a signature (e.g. `=> expr;`) | `triggerTokenIds()`, `handleCallableBody(TranspilerContext $ctx, ...)` |
+| `StatementFeatureHandler` | Syntax starts at statement position (return `tokenIds() === [] && keywords() === []` for fallback handlers like `TypedLocal`) | `tokenIds()`, `keywords()`, `scopes()`, `handleStatement(TranspilerContext $ctx, ...)` |
+| `CallableBodyFeatureHandler` | Alternative callable body after a signature (e.g. `=> expr;` or `fn (...) { ... }`) | `triggerTokenIds()`, `handleCallableBody(TranspilerContext $ctx, ...)` |
+| `ShorthandArrowFeatureHandler` | Shorthand generic arrow expressions (`[static] <T>(...) => ...`) | `tryProcess(TranspilerContext $ctx, ...)` |
+| `ReturnClauseFeatureHandler` | Optional clause after return type (e.g. `mutates <...>`) | `keywords()`, `handleReturnClause(TranspilerContext $ctx, ...)` |
+| `ParamModifierFeatureHandler` | Optional parameter modifier before type hint (e.g. `out Type &$x`) | `keywords()`, `consumeParamModifier(...)`, `validateAfterByRef(...)` |
 | `ClassHeaderFeatureHandler` | Class header syntax (e.g. `class Foo(...)`) | `prescanClassHeader(...)`, `validateUnpromotedParams(...)`, `emitClassHeader(...)` |
 | `HierarchyFeatureHandler` | Feature declares class members needed for parent invariance checks | `extractClassMembers(TokenStream $stream, ...)` |
 | `FormatterFeatureHandler` | Formatting hints or class-member boundaries for `Formatter` / sorters | `classifyStatementStart(...)`, `isBraceBlockClassMember(...)`, `measureMethodBodyEnd(...)` |
@@ -60,7 +66,14 @@ Add your descriptor class to `FeatureRegistry::FEATURES` in [FeatureRegistry.php
 private const array FEATURES = [
     PrimaryConstructorFeature::class,
     InitBlockFeature::class,
+    TypeAliasFeature::class,
+    ImportTypeFeature::class,
     ShortFunctionFeature::class,
+    ShortClosureFeature::class,
+    ShorthandGenericArrowFeature::class,
+    MutatesClauseFeature::class,
+    OutParamFeature::class,
+    TypedLocalFeature::class,
     MyFeature::class,
 ];
 ```

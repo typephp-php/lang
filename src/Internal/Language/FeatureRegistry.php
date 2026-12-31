@@ -4,9 +4,16 @@ declare(strict_types=1);
 
 namespace TypePHP\Lang\Internal\Language;
 
+use TypePHP\Lang\Internal\Features\ImportType\ImportTypeFeature;
 use TypePHP\Lang\Internal\Features\InitBlock\InitBlockFeature;
+use TypePHP\Lang\Internal\Features\MutatesClause\MutatesClauseFeature;
+use TypePHP\Lang\Internal\Features\OutParam\OutParamFeature;
 use TypePHP\Lang\Internal\Features\PrimaryConstructor\PrimaryConstructorFeature;
+use TypePHP\Lang\Internal\Features\ShortClosure\ShortClosureFeature;
 use TypePHP\Lang\Internal\Features\ShortFunction\ShortFunctionFeature;
+use TypePHP\Lang\Internal\Features\ShorthandGenericArrow\ShorthandGenericArrowFeature;
+use TypePHP\Lang\Internal\Features\TypeAlias\TypeAliasFeature;
+use TypePHP\Lang\Internal\Features\TypedLocal\TypedLocalFeature;
 
 /**
  * Central, explicitly ordered registry of modular `.tphp` language features.
@@ -27,7 +34,14 @@ final class FeatureRegistry
     private const array FEATURES = [
         PrimaryConstructorFeature::class,
         InitBlockFeature::class,
+        TypeAliasFeature::class,
+        ImportTypeFeature::class,
         ShortFunctionFeature::class,
+        ShortClosureFeature::class,
+        ShorthandGenericArrowFeature::class,
+        MutatesClauseFeature::class,
+        OutParamFeature::class,
+        TypedLocalFeature::class,
     ];
 
     /**
@@ -46,6 +60,11 @@ final class FeatureRegistry
     private static ?array $statementByToken = null;
 
     /**
+     * @var list<StatementFeatureHandler>|null
+     */
+    private static ?array $fallbackStatementHandlers = null;
+
+    /**
      * @var array<int, list<CallableBodyFeatureHandler>>|null
      */
     private static ?array $callableBodyByToken = null;
@@ -54,6 +73,21 @@ final class FeatureRegistry
      * @var list<ClassHeaderFeatureHandler>|null
      */
     private static ?array $classHeaderHandlers = null;
+
+    /**
+     * @var list<ShorthandArrowFeatureHandler>|null
+     */
+    private static ?array $shorthandArrowHandlers = null;
+
+    /**
+     * @var array<string, list<ReturnClauseFeatureHandler>>|null
+     */
+    private static ?array $returnClauseByKeyword = null;
+
+    /**
+     * @var array<string, list<ParamModifierFeatureHandler>>|null
+     */
+    private static ?array $paramModifierByKeyword = null;
 
     /**
      * @var list<HierarchyFeatureHandler>|null
@@ -74,6 +108,11 @@ final class FeatureRegistry
      * @var array<int, list<LspWalkerFeatureHandler>>|null
      */
     private static ?array $walkerByToken = null;
+
+    /**
+     * @var list<LspWalkerFeatureHandler>|null
+     */
+    private static ?array $fallbackWalkerHandlers = null;
 
     /**
      * @var list<HoverFeatureHandler>|null
@@ -129,6 +168,19 @@ final class FeatureRegistry
     }
 
     /**
+     * @return list<StatementFeatureHandler>
+     */
+    public static function fallbackStatementHandlers(): array
+    {
+        if (self::$fallbackStatementHandlers === null) {
+            self::buildTranspilerTables();
+        }
+
+        /** @var list<StatementFeatureHandler> */
+        return self::$fallbackStatementHandlers;
+    }
+
+    /**
      * @return array<int, list<CallableBodyFeatureHandler>>
      */
     public static function callableBodyHandlersByToken(): array
@@ -152,6 +204,45 @@ final class FeatureRegistry
 
         /** @var list<ClassHeaderFeatureHandler> */
         return self::$classHeaderHandlers;
+    }
+
+    /**
+     * @return list<ShorthandArrowFeatureHandler>
+     */
+    public static function shorthandArrowHandlers(): array
+    {
+        if (self::$shorthandArrowHandlers === null) {
+            self::buildTranspilerTables();
+        }
+
+        /** @var list<ShorthandArrowFeatureHandler> */
+        return self::$shorthandArrowHandlers;
+    }
+
+    /**
+     * @return array<string, list<ReturnClauseFeatureHandler>>
+     */
+    public static function returnClauseHandlersByKeyword(): array
+    {
+        if (self::$returnClauseByKeyword === null) {
+            self::buildTranspilerTables();
+        }
+
+        /** @var array<string, list<ReturnClauseFeatureHandler>> */
+        return self::$returnClauseByKeyword;
+    }
+
+    /**
+     * @return array<string, list<ParamModifierFeatureHandler>>
+     */
+    public static function paramModifierHandlersByKeyword(): array
+    {
+        if (self::$paramModifierByKeyword === null) {
+            self::buildTranspilerTables();
+        }
+
+        /** @var array<string, list<ParamModifierFeatureHandler>> */
+        return self::$paramModifierByKeyword;
     }
 
     /**
@@ -221,6 +312,19 @@ final class FeatureRegistry
     }
 
     /**
+     * @return list<LspWalkerFeatureHandler>
+     */
+    public static function fallbackWalkerHandlers(): array
+    {
+        if (self::$fallbackWalkerHandlers === null) {
+            self::buildWalkerTables();
+        }
+
+        /** @var list<LspWalkerFeatureHandler> */
+        return self::$fallbackWalkerHandlers;
+    }
+
+    /**
      * @return list<HoverFeatureHandler>
      */
     public static function hoverHandlers(): array
@@ -265,12 +369,17 @@ final class FeatureRegistry
         self::$features = null;
         self::$statementByKeyword = null;
         self::$statementByToken = null;
+        self::$fallbackStatementHandlers = null;
         self::$callableBodyByToken = null;
         self::$classHeaderHandlers = null;
+        self::$shorthandArrowHandlers = null;
+        self::$returnClauseByKeyword = null;
+        self::$paramModifierByKeyword = null;
         self::$hierarchyHandlers = null;
         self::$formatterHandlers = null;
         self::$walkerByKeyword = null;
         self::$walkerByToken = null;
+        self::$fallbackWalkerHandlers = null;
         self::$hoverHandlers = null;
         self::$completionHandlers = null;
     }
@@ -281,10 +390,18 @@ final class FeatureRegistry
         $byKeyword = [];
         /** @var array<int, list<StatementFeatureHandler>> $byToken */
         $byToken = [];
+        /** @var list<StatementFeatureHandler> $fallbackStatements */
+        $fallbackStatements = [];
         /** @var array<int, list<CallableBodyFeatureHandler>> $bodyByToken */
         $bodyByToken = [];
         /** @var list<ClassHeaderFeatureHandler> $classHeaders */
         $classHeaders = [];
+        /** @var list<ShorthandArrowFeatureHandler> $shorthandArrows */
+        $shorthandArrows = [];
+        /** @var array<string, list<ReturnClauseFeatureHandler>> $returnClauseByKeyword */
+        $returnClauseByKeyword = [];
+        /** @var array<string, list<ParamModifierFeatureHandler>> $paramModifierByKeyword */
+        $paramModifierByKeyword = [];
 
         foreach (self::features() as $feature) {
             foreach ($feature->transpilerHandlers() as $handlerClass) {
@@ -292,14 +409,17 @@ final class FeatureRegistry
 
                 if ($handler instanceof StatementFeatureHandler) {
                     $keywords = $handler::keywords();
+                    $tokenIds = $handler::tokenIds();
                     if ($keywords !== []) {
                         foreach ($keywords as $kw) {
                             $byKeyword[strtolower($kw)][] = $handler;
                         }
-                    } else {
-                        foreach ($handler::tokenIds() as $tokenId) {
+                    } elseif ($tokenIds !== []) {
+                        foreach ($tokenIds as $tokenId) {
                             $byToken[$tokenId][] = $handler;
                         }
+                    } else {
+                        $fallbackStatements[] = $handler;
                     }
                 }
 
@@ -312,13 +432,33 @@ final class FeatureRegistry
                 if ($handler instanceof ClassHeaderFeatureHandler) {
                     $classHeaders[] = $handler;
                 }
+
+                if ($handler instanceof ShorthandArrowFeatureHandler) {
+                    $shorthandArrows[] = $handler;
+                }
+
+                if ($handler instanceof ReturnClauseFeatureHandler) {
+                    foreach ($handler::keywords() as $kw) {
+                        $returnClauseByKeyword[strtolower($kw)][] = $handler;
+                    }
+                }
+
+                if ($handler instanceof ParamModifierFeatureHandler) {
+                    foreach ($handler::keywords() as $kw) {
+                        $paramModifierByKeyword[strtolower($kw)][] = $handler;
+                    }
+                }
             }
         }
 
         self::$statementByKeyword = $byKeyword;
         self::$statementByToken = $byToken;
+        self::$fallbackStatementHandlers = $fallbackStatements;
         self::$callableBodyByToken = $bodyByToken;
         self::$classHeaderHandlers = $classHeaders;
+        self::$shorthandArrowHandlers = $shorthandArrows;
+        self::$returnClauseByKeyword = $returnClauseByKeyword;
+        self::$paramModifierByKeyword = $paramModifierByKeyword;
     }
 
     private static function buildWalkerTables(): void
@@ -327,6 +467,8 @@ final class FeatureRegistry
         $byKeyword = [];
         /** @var array<int, list<LspWalkerFeatureHandler>> $byToken */
         $byToken = [];
+        /** @var list<LspWalkerFeatureHandler> $fallback */
+        $fallback = [];
 
         foreach (self::features() as $feature) {
             $handlerClass = $feature->walkerHandler();
@@ -336,18 +478,22 @@ final class FeatureRegistry
 
             $handler = new $handlerClass();
             $keywords = $handler::keywords();
+            $tokenIds = $handler::tokenIds();
             if ($keywords !== []) {
                 foreach ($keywords as $kw) {
                     $byKeyword[strtolower($kw)][] = $handler;
                 }
-            } else {
-                foreach ($handler::tokenIds() as $tokenId) {
+            } elseif ($tokenIds !== []) {
+                foreach ($tokenIds as $tokenId) {
                     $byToken[$tokenId][] = $handler;
                 }
+            } else {
+                $fallback[] = $handler;
             }
         }
 
         self::$walkerByKeyword = $byKeyword;
         self::$walkerByToken = $byToken;
+        self::$fallbackWalkerHandlers = $fallback;
     }
 }

@@ -1206,9 +1206,6 @@ final class HierarchySymbolScanner
         }
     }
 
-    /**
-     * @internal
-     */
     public static function internalScanHookBlockHasSet(TokenStream $stream): bool
     {
         $stream->advance();
