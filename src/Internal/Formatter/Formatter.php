@@ -190,6 +190,9 @@ final readonly class Formatter
         if ($opts->shouldRemoveNewParentheses()) {
             $working = NewParenSimplifier::simplify($working);
         }
+        if ($opts->primaryConstructorBody !== 'preserve') {
+            $working = PrimaryConstructorFormatter::normalizeBody($working, $opts->primaryConstructorBody);
+        }
 
         /** @var list<PhpToken> $rawTokens */
         $rawTokens = $working === $source ? $initialTokens : PhpToken::tokenize($working);

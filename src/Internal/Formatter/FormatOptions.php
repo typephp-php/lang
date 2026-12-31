@@ -28,14 +28,15 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  *     sort_methods: false|list<MethodSortBucket>,
  *     sort_properties: false|list<PropertySortBucket>,
  *     exclude: list<string>,
- *     primary_constructor_brace: 'auto'|'new_line'|'same_line'
+ *     primary_constructor_brace: 'auto'|'new_line'|'same_line',
+ *     primary_constructor_body: 'preserve'|'semicolon'|'braces'
  * }
  *
  * @internal
  */
 final readonly class FormatOptions
 {
-    public const string FORMATTER_VERSION = '6';
+    public const string FORMATTER_VERSION = '7';
 
     private const array VALID_METHOD_SORT_BUCKETS = [
         'construct' => true,
@@ -89,6 +90,7 @@ final readonly class FormatOptions
      * @param array<string, true> $explicitKeys
      * @param 'same_line'|'new_line'|'preserve' $multilineSemicolon
      * @param 'auto'|'new_line'|'same_line' $primaryConstructorBrace
+     * @param 'preserve'|'semicolon'|'braces' $primaryConstructorBody
      */
     public function __construct(
         public int $tabSize = 4,
@@ -108,6 +110,7 @@ final readonly class FormatOptions
         private array $explicitKeys = [],
         public string $multilineSemicolon = 'same_line',
         public string $primaryConstructorBrace = 'auto',
+        public string $primaryConstructorBody = 'preserve',
     ) {
     }
 
@@ -139,6 +142,7 @@ final readonly class FormatOptions
             'sort_properties' => false,
             'exclude' => [],
             'primary_constructor_brace' => 'auto',
+            'primary_constructor_body' => 'preserve',
         ];
     }
 
@@ -185,6 +189,14 @@ final readonly class FormatOptions
             $lowerBrace = strtolower(trim($overrides['primary_constructor_brace']));
             if ($lowerBrace === 'auto' || $lowerBrace === 'new_line' || $lowerBrace === 'same_line') {
                 $primaryConstructorBrace = $lowerBrace;
+            }
+        }
+
+        $primaryConstructorBody = $base['primary_constructor_body'];
+        if (\array_key_exists('primary_constructor_body', $overrides) && \is_string($overrides['primary_constructor_body'])) {
+            $lowerBody = strtolower(trim($overrides['primary_constructor_body']));
+            if ($lowerBody === 'preserve' || $lowerBody === 'semicolon' || $lowerBody === 'braces') {
+                $primaryConstructorBody = $lowerBody;
             }
         }
 
@@ -322,6 +334,7 @@ final readonly class FormatOptions
             'sort_properties' => $sortProperties,
             'exclude' => $exclude,
             'primary_constructor_brace' => $primaryConstructorBrace,
+            'primary_constructor_body' => $primaryConstructorBody,
         ];
     }
 
@@ -349,6 +362,7 @@ final readonly class FormatOptions
             explicitKeys: $explicitKeys,
             multilineSemicolon: $config['multiline_semicolon'],
             primaryConstructorBrace: $config['primary_constructor_brace'],
+            primaryConstructorBody: $config['primary_constructor_body'],
         );
     }
 
@@ -456,6 +470,7 @@ final readonly class FormatOptions
             explicitKeys: $explicit,
             multilineSemicolon: $this->multilineSemicolon,
             primaryConstructorBrace: $this->primaryConstructorBrace,
+            primaryConstructorBody: $this->primaryConstructorBody,
         );
     }
 
@@ -506,6 +521,7 @@ final readonly class FormatOptions
             explicitKeys: $this->explicitKeys,
             multilineSemicolon: $this->multilineSemicolon,
             primaryConstructorBrace: $this->primaryConstructorBrace,
+            primaryConstructorBody: $this->primaryConstructorBody,
         );
     }
 
@@ -533,6 +549,7 @@ final readonly class FormatOptions
             explicitKeys: $this->explicitKeys,
             multilineSemicolon: $this->multilineSemicolon,
             primaryConstructorBrace: $this->primaryConstructorBrace,
+            primaryConstructorBody: $this->primaryConstructorBody,
         );
     }
 
@@ -560,6 +577,7 @@ final readonly class FormatOptions
             explicitKeys: $this->explicitKeys,
             multilineSemicolon: $this->multilineSemicolon,
             primaryConstructorBrace: $this->primaryConstructorBrace,
+            primaryConstructorBody: $this->primaryConstructorBody,
         );
     }
 
@@ -604,6 +622,7 @@ final readonly class FormatOptions
             'max_line_length' => $this->maxLineLength,
             'multiline_semicolon' => $this->multilineSemicolon,
             'primary_constructor_brace' => $this->primaryConstructorBrace,
+            'primary_constructor_body' => $this->primaryConstructorBody,
             'short_closure_space' => $this->shortClosureSpace,
             'not_operator_space' => $this->notOperatorSpace,
             'blank_line_between_enum_cases' => $this->blankLineBetweenEnumCases,
