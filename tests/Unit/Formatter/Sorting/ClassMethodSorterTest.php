@@ -352,4 +352,224 @@ TPHP;
             ShadowWorkspace::deleteDirectorySafe($projectDir);
         }
     });
+
+    test('supports expanded short/long, static_short/long, magic_short/long, abstract, and global short/long buckets with exact specificity and syntactic classification', function () {
+        $src = <<<'TPHP'
+<?php
+
+abstract class Repo
+{
+    private function longPriv(): void
+    {
+        $x = 1;
+    }
+
+    /** Short private helper. */
+    private function shortPriv(): string => 'p'; // keep trailing
+
+    protected function singleLineBlockProt(): int { return 1; }
+
+    protected function multiLineShortProt(int $code): string => match ($code) {
+        1 => 'one',
+        default => 'other',
+    };
+
+    public function emptyBlockPub(): void {}
+
+    #[Override]
+    public function shortPub(): int => 42;
+
+    public function voidShortPub(): void => error_log('ok');
+
+    public static function longPubStatic(): int
+    {
+        return 2;
+    }
+
+    public static function shortPubStatic(): int => 3;
+
+    protected static function longProtStatic(): int
+    {
+        return 4;
+    }
+
+    protected static function shortProtStatic(): int => 5;
+
+    public function __call(string $name, array $args): mixed
+    {
+        return null;
+    }
+
+    public function __toString(): string => 'repo';
+
+    abstract protected function table(): string;
+
+    abstract public function find(int $id): ?object;
+
+    public function __construct(public int $id) {}
+}
+TPHP;
+
+        $visFirstOpts = new FormatOptions(sortMethods: [
+            'construct',
+            'magic_short',
+            'magic_long',
+            'abstract',
+            'public_static_short',
+            'public_static_long',
+            'protected_static_short',
+            'protected_static_long',
+            'public_short',
+            'public_long',
+            'protected_short',
+            'protected_long',
+            'private_short',
+            'private_long',
+        ]);
+
+        $visFirst = Formatter::format($src, 'src/RepoVisFirst.tphp', options: $visFirstOpts);
+        $visPositions = [
+            (int) strpos($visFirst, 'public function __construct('),
+            (int) strpos($visFirst, 'public function __toString('),
+            (int) strpos($visFirst, 'public function __call('),
+            (int) strpos($visFirst, 'abstract protected function table('),
+            (int) strpos($visFirst, 'abstract public function find('),
+            (int) strpos($visFirst, 'public static function shortPubStatic('),
+            (int) strpos($visFirst, 'public static function longPubStatic('),
+            (int) strpos($visFirst, 'protected static function shortProtStatic('),
+            (int) strpos($visFirst, 'protected static function longProtStatic('),
+            (int) strpos($visFirst, '#[Override]'),
+            (int) strpos($visFirst, 'public function shortPub('),
+            (int) strpos($visFirst, 'public function voidShortPub('),
+            (int) strpos($visFirst, 'public function emptyBlockPub('),
+            (int) strpos($visFirst, 'protected function multiLineShortProt('),
+            (int) strpos($visFirst, 'protected function singleLineBlockProt('),
+            (int) strpos($visFirst, 'Short private helper.'),
+            (int) strpos($visFirst, 'private function shortPriv('),
+            (int) strpos($visFirst, 'private function longPriv('),
+        ];
+        $expectedVisPositions = $visPositions;
+        sort($expectedVisPositions);
+
+        expect($visPositions)->toBe($expectedVisPositions)
+            ->and($visFirst)->toContain("private function shortPriv(): string => 'p'; // keep trailing")
+            ->and(Formatter::format($visFirst, 'src/RepoVisFirst.tphp', options: $visFirstOpts))->toBe($visFirst)
+            ->and(StreamWrapper::getParser()->parse(Transpiler::transpile($visFirst, 'src/RepoVisFirst.tphp')))->not()->toBeNull()
+        ;
+
+        $globalShortOpts = new FormatOptions(sortMethods: [
+            'construct',
+            'magic',
+            'public_short',
+            'protected_short',
+            'private_short',
+            'public_long',
+            'protected_long',
+            'private_long',
+        ]);
+
+        $globalShort = Formatter::format($src, 'src/RepoGlobalShort.tphp', options: $globalShortOpts);
+        $globalPositions = [
+            (int) strpos($globalShort, 'public function __construct('),
+            (int) strpos($globalShort, 'public function __call('),
+            (int) strpos($globalShort, 'public function __toString('),
+            (int) strpos($globalShort, 'public function shortPub('),
+            (int) strpos($globalShort, 'public function voidShortPub('),
+            (int) strpos($globalShort, 'public static function shortPubStatic('),
+            (int) strpos($globalShort, 'abstract public function find('),
+            (int) strpos($globalShort, 'protected function multiLineShortProt('),
+            (int) strpos($globalShort, 'protected static function shortProtStatic('),
+            (int) strpos($globalShort, 'abstract protected function table('),
+            (int) strpos($globalShort, 'private function shortPriv('),
+            (int) strpos($globalShort, 'public function emptyBlockPub('),
+            (int) strpos($globalShort, 'public static function longPubStatic('),
+            (int) strpos($globalShort, 'protected function singleLineBlockProt('),
+            (int) strpos($globalShort, 'protected static function longProtStatic('),
+            (int) strpos($globalShort, 'private function longPriv('),
+        ];
+        $expectedGlobalPositions = $globalPositions;
+        sort($expectedGlobalPositions);
+
+        expect($globalPositions)->toBe($expectedGlobalPositions)
+            ->and(Formatter::format($globalShort, 'src/RepoGlobalShort.tphp', options: $globalShortOpts))->toBe($globalShort)
+        ;
+
+        $pureBodyOpts = new FormatOptions(sortMethods: ['construct', 'short', 'long']);
+        $pureBodySrc = <<<'TPHP'
+<?php
+
+class PureBody
+{
+    private function longA(): void
+    {
+        $anon = new class {
+            public function innerLong(): void {}
+
+            private function innerShort(): int => 1;
+        };
+    }
+
+    private function shortA(): int => 1;
+
+    public function shortB(): int => 2;
+
+    public function __construct() {}
+}
+TPHP;
+
+        $pureBodyFmt = Formatter::format($pureBodySrc, 'src/PureBody.tphp', options: $pureBodyOpts);
+        expect((int) strpos($pureBodyFmt, 'public function __construct()'))
+            ->toBeLessThan((int) strpos($pureBodyFmt, 'private function shortA()'))
+            ->and((int) strpos($pureBodyFmt, 'private function shortA()'))
+            ->toBeLessThan((int) strpos($pureBodyFmt, 'public function shortB()'))
+            ->and((int) strpos($pureBodyFmt, 'public function shortB()'))
+            ->toBeLessThan((int) strpos($pureBodyFmt, 'private function longA()'))
+            ->and((int) strpos($pureBodyFmt, 'private function innerShort()'))
+            ->toBeLessThan((int) strpos($pureBodyFmt, 'public function innerLong()'))
+        ;
+
+        $specOpts = new FormatOptions(sortMethods: [
+            'public_static',
+            'static_short',
+            'static_long',
+            'public_short',
+            'public_long',
+        ]);
+        $specSrc = <<<'TPHP'
+<?php
+
+class Specificity
+{
+    public function pubLong(): void {}
+
+    protected static function protStaticLong(): void {}
+
+    public function pubShort(): int => 1;
+
+    protected static function protStaticShort(): int => 2;
+
+    public static function pubStaticShort(): int => 3;
+}
+TPHP;
+        $specFmt = Formatter::format($specSrc, 'src/Specificity.tphp', options: $specOpts);
+        $specPositions = [
+            (int) strpos($specFmt, 'public static function pubStaticShort('),
+            (int) strpos($specFmt, 'protected static function protStaticShort('),
+            (int) strpos($specFmt, 'protected static function protStaticLong('),
+            (int) strpos($specFmt, 'public function pubShort('),
+            (int) strpos($specFmt, 'public function pubLong('),
+        ];
+        $expectedSpec = $specPositions;
+        sort($expectedSpec);
+        expect($specPositions)->toBe($expectedSpec);
+
+        $defaults = FormatOptions::defaultConfigArray();
+        $normalized = FormatOptions::normalizeConfigArray($defaults, [
+            'sort_methods' => [' PUBLIC_SHORT ', 'invalid_bucket', 'private_long', 'magic_short', 'abstract', 'public_short'],
+        ]);
+        expect($normalized['sort_methods'])->toBe(['public_short', 'private_long', 'magic_short', 'abstract'])
+            ->and((new FormatOptions(sortMethods: ['public_short', 'public_long']))->cacheHash())
+            ->not()->toBe((new FormatOptions(sortMethods: ['public', 'private']))->cacheHash())
+        ;
+    });
 });

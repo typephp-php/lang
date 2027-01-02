@@ -923,7 +923,6 @@ final class GenericArityChecker extends TphpWalker
             return;
         }
 
-        // a stub can make a vendor class generic
         $stubDoc = StubManager::getClassDoc(ltrim($fqcn, '\\'));
         if ($stubDoc !== null) {
             $stubCounts = self::countTemplatesMap(self::extractDocblockTemplates($stubDoc));

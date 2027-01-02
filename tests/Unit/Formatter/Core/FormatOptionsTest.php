@@ -589,25 +589,21 @@ PHP);
 
             Config::setProjectRoot($projectDir);
 
-            // Project-wide format formats App.tphp and skips Generated/Skip.tphp
             expect(CommandRunner::run(['fmt', '--no-cache', '--no-progress'], $out, $err))->toBe(0)
                 ->and((string) file_get_contents($dirtyKeep))->toBe("<?php\n\n\$a = 1;\n")
                 ->and((string) file_get_contents($dirtySkip))->toBe($uglySkip)
             ;
 
-            // Directory check and explicit single-file target still respect lang.fmt.exclude
             expect(CommandRunner::run(['fmt', '--check', '--no-cache', '--no-progress', $projectDir . '/src'], $out, $err))->toBe(0)
                 ->and(CommandRunner::run(['fmt', '--no-cache', '--no-progress', $dirtySkip], $out, $err))->toBe(0)
                 ->and((string) file_get_contents($dirtySkip))->toBe($uglySkip)
             ;
 
-            // Builder::build() is unaffected by lang.fmt.exclude
             $build = Builder::build(incremental: false, runHooks: false);
             expect($build['compiled'])->toBe(2)
                 ->and(is_file($projectDir . '/dist/src/Generated/Skip.php'))->toBeTrue()
             ;
 
-            // ProxyServer returns [] edits for excluded files on formatting and rangeFormatting
             /** @var list<array<string, mixed>> $clientInbox */
             $clientInbox = [];
             $proxy = new ProxyServer(

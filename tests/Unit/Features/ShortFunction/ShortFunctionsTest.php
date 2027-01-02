@@ -117,7 +117,6 @@ TPHP;
             ->and(StreamWrapper::getParser()->parse($lsp->code))->not()->toBeNull()
         ;
 
-        // Execute transpiled code to verify runtime semantics
         $fnCode = substr($php, \strlen('<?php'));
         eval($fnCode);
         $result = runClosures(4, [1, 2]);

@@ -134,7 +134,6 @@ TPHP;
             }
         }
 
-        // Tolerant mode must NOT poison `int` into `mixed` for following declarations
         $tolerantSrc = <<<'TPHP'
 <?php
 
