@@ -264,7 +264,7 @@ final class Lang
      *         new_without_parentheses: bool|'auto',
      *         primary_constructor_brace: 'auto'|'new_line'|'same_line',
      *         primary_constructor_body: 'preserve'|'semicolon'|'braces',
-     *         sort_methods: false|list<'construct'|'destruct'|'magic'|'static'|'public_static'|'protected_static'|'private_static'|'public'|'protected'|'private'>,
+     *         sort_methods: false|list<'construct'|'destruct'|'magic'|'magic_short'|'magic_long'|'abstract'|'static'|'static_short'|'static_long'|'public_static'|'public_static_short'|'public_static_long'|'protected_static'|'protected_static_short'|'protected_static_long'|'private_static'|'private_static_short'|'private_static_long'|'public'|'public_short'|'public_long'|'protected'|'protected_short'|'protected_long'|'private'|'private_short'|'private_long'|'short'|'long'>,
      *         sort_properties: false|list<'static'|'public_static'|'protected_static'|'private_static'|'public'|'protected'|'private'>,
      *         exclude: list<string>
      *     },

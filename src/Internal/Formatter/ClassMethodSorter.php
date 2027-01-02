@@ -334,14 +334,17 @@ final class ClassMethodSorter
         }
 
         if ($bodyStart->text === ';') {
+            $bodyKind = 'abstract';
             $bodyEnd = $bodyStart->pos + 1;
             $stream->advance();
         } elseif (TokenStream::isOpenBrace($bodyStart)) {
+            $bodyKind = 'long';
             if (! $stream->skipBalanced('{', '}')) {
                 return null;
             }
             $bodyEnd = $stream->currentOffset();
         } else {
+            $bodyKind = $bodyStart->id === \T_DOUBLE_ARROW ? 'short' : 'long';
             $bodyEnd = null;
             foreach (FeatureRegistry::formatterHandlers() as $handler) {
                 $bodyEnd = $handler->measureMethodBodyEnd($stream, $bodyStart);
@@ -362,7 +365,7 @@ final class ClassMethodSorter
         }
 
         return [
-            'rank' => self::resolveBucketRank($methodLower, $visibility, $isStatic, $order),
+            'rank' => self::resolveBucketRank($methodLower, $visibility, $isStatic, $bodyKind, $order),
             'index' => $index,
             'text' => $rawText,
             'startOffset' => $memberStartOffset,
@@ -488,12 +491,14 @@ final class ClassMethodSorter
     }
 
     /**
+     * @param 'short'|'long'|'abstract' $bodyKind
      * @param list<MethodSortBucket> $order
      */
     private static function resolveBucketRank(
         string $methodLower,
         string $visibility,
         bool $isStatic,
+        string $bodyKind,
         array $order,
     ): int {
         /** @var array<string, int> $rankMap */
@@ -510,22 +515,51 @@ final class ClassMethodSorter
             return $rankMap['destruct'];
         }
 
-        if (str_starts_with($methodLower, '__') && isset($rankMap['magic'])) {
-            return $rankMap['magic'];
+        if ($bodyKind === 'abstract' && isset($rankMap['abstract'])) {
+            return $rankMap['abstract'];
+        }
+
+        $effectiveBody = $bodyKind === 'abstract' ? 'short' : $bodyKind;
+
+        if (str_starts_with($methodLower, '__')) {
+            $magicBodyKey = 'magic_' . $effectiveBody;
+            if (isset($rankMap[$magicBodyKey])) {
+                return $rankMap[$magicBodyKey];
+            }
+            if (isset($rankMap['magic'])) {
+                return $rankMap['magic'];
+            }
         }
 
         if ($isStatic) {
+            $visStaticBodyKey = $visibility . '_static_' . $effectiveBody;
+            if (isset($rankMap[$visStaticBodyKey])) {
+                return $rankMap[$visStaticBodyKey];
+            }
             $visStaticKey = $visibility . '_static';
             if (isset($rankMap[$visStaticKey])) {
                 return $rankMap[$visStaticKey];
+            }
+            $staticBodyKey = 'static_' . $effectiveBody;
+            if (isset($rankMap[$staticBodyKey])) {
+                return $rankMap[$staticBodyKey];
             }
             if (isset($rankMap['static'])) {
                 return $rankMap['static'];
             }
         }
 
+        $visBodyKey = $visibility . '_' . $effectiveBody;
+        if (isset($rankMap[$visBodyKey])) {
+            return $rankMap[$visBodyKey];
+        }
+
         if (isset($rankMap[$visibility])) {
             return $rankMap[$visibility];
+        }
+
+        if (isset($rankMap[$effectiveBody])) {
+            return $rankMap[$effectiveBody];
         }
 
         return \count($order);

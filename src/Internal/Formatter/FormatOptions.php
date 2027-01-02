@@ -10,7 +10,7 @@ use TypePHP\Lang\Internal\Util\PathUtil;
 /**
  * Immutable formatter configuration with PER-CS 3.1 defaults and mtime-cached project lookup.
  *
- * @phpstan-type MethodSortBucket 'construct'|'destruct'|'magic'|'static'|'public_static'|'protected_static'|'private_static'|'public'|'protected'|'private'
+ * @phpstan-type MethodSortBucket 'construct'|'destruct'|'magic'|'magic_short'|'magic_long'|'abstract'|'static'|'static_short'|'static_long'|'public_static'|'public_static_short'|'public_static_long'|'protected_static'|'protected_static_short'|'protected_static_long'|'private_static'|'private_static_short'|'private_static_long'|'public'|'public_short'|'public_long'|'protected'|'protected_short'|'protected_long'|'private'|'private_short'|'private_long'|'short'|'long'
  * @phpstan-type PropertySortBucket 'static'|'public_static'|'protected_static'|'private_static'|'public'|'protected'|'private'
  * @phpstan-type FmtConfig array{
  *     indent_size: int,
@@ -36,19 +36,38 @@ use TypePHP\Lang\Internal\Util\PathUtil;
  */
 final readonly class FormatOptions
 {
-    public const string FORMATTER_VERSION = '7';
+    public const string FORMATTER_VERSION = '8';
 
     private const array VALID_METHOD_SORT_BUCKETS = [
         'construct' => true,
         'destruct' => true,
         'magic' => true,
+        'magic_short' => true,
+        'magic_long' => true,
+        'abstract' => true,
         'static' => true,
+        'static_short' => true,
+        'static_long' => true,
         'public_static' => true,
+        'public_static_short' => true,
+        'public_static_long' => true,
         'protected_static' => true,
+        'protected_static_short' => true,
+        'protected_static_long' => true,
         'private_static' => true,
+        'private_static_short' => true,
+        'private_static_long' => true,
         'public' => true,
+        'public_short' => true,
+        'public_long' => true,
         'protected' => true,
+        'protected_short' => true,
+        'protected_long' => true,
         'private' => true,
+        'private_short' => true,
+        'private_long' => true,
+        'short' => true,
+        'long' => true,
     ];
 
     /**
