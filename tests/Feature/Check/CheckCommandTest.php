@@ -133,6 +133,78 @@ describe('`tphp check` (Tool-Agnostic Static Analysis Engine & PHPStan Adapter)'
         expect($github)->toBe("::error file=src/Box.tphp,line=10,col=5,title=argument.type::Line 1%0A100%25 wrong\n");
     });
 
+    test('CheckOutputFormatter wraps long diagnostic messages inside the left rail and scales divider rule width', function () {
+        $longDiag = [[
+            'file' => 'app/Http/Controllers/Web/UserController.tphp',
+            'line' => 93,
+            'column' => 0,
+            'severity' => 'error',
+            'code' => 'argument.type',
+            'source' => 'phpstan',
+            'message' => 'Parameter #2 $data of method App\Services\UserService::createUser() expects array{role?: string, owner_id?: int|null, manager_id?: int|null, username: string, email?: string|null, password: string, phone_number: string, first_name: string, ...}, App\Http\Controllers\Web\CreateUserData given.',
+        ]];
+
+        foreach ([68, 100] as $width) {
+            $rendered = CheckOutputFormatter::format('text', 'phpstan', $longDiag, true, durationMs: 4140, maxWidth: $width);
+            $plain = preg_replace('/\x1b\[[0-9;]*m/', '', $rendered) ?? $rendered;
+            $lines = explode("\n", $plain);
+
+            $expectedRule = '  ' . str_repeat('─', min($width - 4, 100));
+            expect($plain)->toContain($expectedRule)
+                ->and($plain)->toContain('app/Http/Controllers/Web/UserController.tphp:93')
+                ->and($plain)->toContain('[argument.type]')
+            ;
+
+            $inBox = false;
+            $wrappedCount = 0;
+            foreach ($lines as $line) {
+                if (str_starts_with($line, '  ╭─')) {
+                    $inBox = true;
+
+                    continue;
+                }
+                if (str_starts_with($line, '  ╰─')) {
+                    $inBox = false;
+
+                    continue;
+                }
+                if ($inBox) {
+                    expect(str_starts_with($line, '  │  '))->toBeTrue("Box line lost left rail at width {$width}: {$line}")
+                        ->and(mb_strwidth($line, 'UTF-8') <= $width || str_contains($line, 'UserController.tphp:93'))->toBeTrue("Box line overflowed width {$width}: {$line}")
+                    ;
+                    if (str_starts_with($line, '  │     ') && ! str_contains($line, 'UserController.tphp:93') && ! str_contains($line, '[argument.type]') && ! str_contains($line, '1 error')) {
+                        $wrappedCount++;
+                    }
+                }
+            }
+
+            expect($wrappedCount)->toBeGreaterThanOrEqual(2);
+        }
+
+        $prevCols = getenv('COLUMNS');
+        putenv('COLUMNS=72');
+
+        try {
+            $envRendered = CheckOutputFormatter::format('text', 'phpstan', $longDiag, true);
+            $envPlain = preg_replace('/\x1b\[[0-9;]*m/', '', $envRendered) ?? $envRendered;
+            expect($envPlain)->toContain('  ' . str_repeat('─', 68));
+        } finally {
+            putenv($prevCols === false ? 'COLUMNS' : ('COLUMNS=' . $prevCols));
+        }
+
+        $narrowLoc = [[
+            'file' => 'app/Http/Controllers/Web/UserController.tphp',
+            'line' => 93,
+            'column' => 12,
+            'severity' => 'error',
+            'code' => 'argument.type',
+            'source' => 'phpstan',
+            'message' => 'Short error',
+        ]];
+        $narrowOut = preg_replace('/\x1b\[[0-9;]*m/', '', CheckOutputFormatter::format('text', 'phpstan', $narrowLoc, true, maxWidth: 60)) ?? '';
+        expect($narrowOut)->toContain("  │     app/Http/Controllers/Web/UserController.tphp:93:12\n  │     [argument.type]\n");
+    });
+
     test('ShadowChecker stays analyzer-agnostic with custom adapters, mirrors configs, isolates TranspileErrors, and validates CLI flags', function () {
         $tmpDir = TempWorkspace::create('tphp-check-custom')->root;
         $shadowDir = TempWorkspace::create('tphp-check-custom-shadow')->root;

@@ -173,9 +173,15 @@ abstract class TphpWalker
      * @param list<array{importedName: string, importedStart: int, importedEnd: int, localName: string, localStart: int, localEnd: int}> $entries
      * @param 'class'|'method'|'function'|null $sourceKind
      */
-    public function internalOnImportTypeStatement(array $entries, ?string $sourceKind, ?string $rawTarget, ?string $memberName): void
-    {
-        $this->onImportTypeStatement($entries, $sourceKind, $rawTarget, $memberName);
+    public function internalOnImportTypeStatement(
+        array $entries,
+        ?string $sourceKind,
+        ?string $rawTarget,
+        ?string $memberName,
+        int $sourceStart = 0,
+        int $sourceEnd = 0,
+    ): void {
+        $this->onImportTypeStatement($entries, $sourceKind, $rawTarget, $memberName, $sourceStart, $sourceEnd);
     }
 
     public function internalOnTypeExpression(TypeExpression $expr): void
@@ -333,6 +339,8 @@ abstract class TphpWalker
         ?string $sourceKind,
         ?string $rawTarget,
         ?string $memberName,
+        int $sourceStart = 0,
+        int $sourceEnd = 0,
     ): void {
     }
 
