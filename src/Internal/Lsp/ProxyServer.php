@@ -428,6 +428,19 @@ final class ProxyServer
             || $pending['method'] === 'textDocument/implementation'
             || $pending['method'] === 'textDocument/references'
         ) {
+            if (
+                $pending['method'] === 'textDocument/definition'
+                || $pending['method'] === 'textDocument/typeDefinition'
+            ) {
+                $aliasDef = $this->resolveAliasDefinition($pending);
+                if ($aliasDef !== null) {
+                    $msg['result'] = $aliasDef;
+                    ($this->sendToClient)($msg);
+
+                    return;
+                }
+            }
+
             $transformed = $this->transformLocationsResult($msg['result'] ?? null);
             if ($pending['method'] === 'textDocument/definition' && self::isEmptyLocationResult($transformed)) {
                 $fallback = $this->resolveCustomDefinition($pending);
@@ -652,6 +665,7 @@ final class ProxyServer
         CompletionEnricher::reset();
         DefinitionEnricher::reset();
         HoverEnricher::reset();
+        TypeAliasResolver::reset();
 
         if ($vendorMetadataChanged && ! $hasLockChange) {
             $lockPath = $projectRoot . '/composer.lock';
@@ -2019,7 +2033,41 @@ final class ProxyServer
      */
     private function transformHoverResult(mixed $result, array $pending): mixed
     {
+        $realUri = $pending['realUri'];
+        $source = $pending['source'];
+        $realPath = ($realUri !== null && isset($this->documents[$realUri]))
+            ? $this->documents[$realUri]['realPath']
+            : '';
         $resArr = self::asArray($result);
+
+        if ($source !== null && $realUri !== null && isset($this->documents[$realUri])) {
+            $aliasHover = TypeAliasResolver::resolveHover(
+                $source,
+                $pending['realLine'],
+                $pending['realCursorCol'],
+                $realPath,
+                $this->projectRoot(),
+                $this->collectOpenBuffers(),
+                allowFromTargetFallback: $resArr === null,
+            );
+
+            if ($aliasHover !== null) {
+                $originStart = Utf16::offsetToPosition($source, $aliasHover['originStartOffset']);
+                $originEnd = Utf16::offsetToPosition($source, $aliasHover['originEndOffset']);
+
+                return [
+                    'contents' => [
+                        'kind' => 'markdown',
+                        'value' => $aliasHover['markdown'],
+                    ],
+                    'range' => [
+                        'start' => ['line' => $originStart['line'], 'character' => $originStart['column']],
+                        'end' => ['line' => $originEnd['line'], 'character' => $originEnd['column']],
+                    ],
+                ];
+            }
+        }
+
         if ($resArr === null) {
             return $result;
         }
@@ -2033,14 +2081,9 @@ final class ProxyServer
         }
 
         if (\array_key_exists('contents', $resArr)) {
-            $realUri = $pending['realUri'];
-            $realPath = ($realUri !== null && isset($this->documents[$realUri]))
-                ? $this->documents[$realUri]['realPath']
-                : '';
-
             $resArr['contents'] = HoverEnricher::enrich(
                 $resArr['contents'],
-                $pending['source'] ?? '',
+                $source ?? '',
                 $realPath,
                 $this->projectRoot(),
                 $this->collectOpenBuffers(),
@@ -2048,6 +2091,47 @@ final class ProxyServer
         }
 
         return $resArr;
+    }
+
+    /**
+     * Resolves Go to Definition targets for `.tphp` `type` and `import type` aliases
+     * (including `from` targets) before falling back to upstream PHP locations.
+     *
+     * @param PendingRequest $pending
+     *
+     * @return array<int|string, mixed>|null
+     */
+    private function resolveAliasDefinition(array $pending): ?array
+    {
+        $realUri = $pending['realUri'];
+        $source = $pending['source'];
+        if ($realUri === null || $source === null || ! isset($this->documents[$realUri])) {
+            return null;
+        }
+
+        $doc = $this->documents[$realUri];
+        $match = TypeAliasResolver::resolveDefinition(
+            $source,
+            $pending['realLine'],
+            $pending['realCursorCol'],
+            $doc['realPath'],
+            $this->projectRoot(),
+            $this->collectOpenBuffers(),
+        );
+
+        if ($match === null) {
+            return null;
+        }
+
+        return $this->formatDefinitionMatch(
+            $match['targetPath'],
+            $match['targetLine'],
+            $match['targetCol'],
+            $match['targetEndCol'],
+            $match['originStartOffset'],
+            $match['originEndOffset'],
+            $source,
+        );
     }
 
     /**
@@ -2079,16 +2163,39 @@ final class ProxyServer
             return null;
         }
 
+        return $this->formatDefinitionMatch(
+            $match['targetPath'],
+            $match['targetLine'],
+            0,
+            0,
+            $match['originStartOffset'],
+            $match['originEndOffset'],
+            $source,
+        );
+    }
+
+    /**
+     * @return array<int|string, mixed>
+     */
+    private function formatDefinitionMatch(
+        string $targetPath,
+        int $targetLine,
+        int $targetCol,
+        int $targetEndCol,
+        int $originStartOffset,
+        int $originEndOffset,
+        string $source,
+    ): array {
         $wslPrefix = $this->workspace !== null ? $this->workspace->uriMapper()->clientUriPrefix() : '';
-        $targetUri = UriMapper::pathToUri($match['targetPath'], $wslPrefix);
+        $targetUri = UriMapper::pathToUri($targetPath, $wslPrefix);
         $targetRange = [
-            'start' => ['line' => $match['targetLine'], 'character' => 0],
-            'end' => ['line' => $match['targetLine'], 'character' => 0],
+            'start' => ['line' => $targetLine, 'character' => $targetCol],
+            'end' => ['line' => $targetLine, 'character' => $targetEndCol],
         ];
 
         if ($this->clientDefinitionLinkSupport) {
-            $originStart = Utf16::offsetToPosition($source, $match['originStartOffset']);
-            $originEnd = Utf16::offsetToPosition($source, $match['originEndOffset']);
+            $originStart = Utf16::offsetToPosition($source, $originStartOffset);
+            $originEnd = Utf16::offsetToPosition($source, $originEndOffset);
 
             return [[
                 'originSelectionRange' => [
