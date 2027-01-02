@@ -98,9 +98,15 @@ final readonly class WalkerContext
      * @param list<array{importedName: string, importedStart: int, importedEnd: int, localName: string, localStart: int, localEnd: int}> $entries
      * @param 'class'|'method'|'function'|null $sourceKind
      */
-    public function reportImportTypeStatement(array $entries, ?string $sourceKind, ?string $rawTarget, ?string $memberName): void
-    {
-        $this->walker->internalOnImportTypeStatement($entries, $sourceKind, $rawTarget, $memberName);
+    public function reportImportTypeStatement(
+        array $entries,
+        ?string $sourceKind,
+        ?string $rawTarget,
+        ?string $memberName,
+        int $sourceStart = 0,
+        int $sourceEnd = 0,
+    ): void {
+        $this->walker->internalOnImportTypeStatement($entries, $sourceKind, $rawTarget, $memberName, $sourceStart, $sourceEnd);
     }
 
     public function reportTypeExpression(TypeExpression $expr): void

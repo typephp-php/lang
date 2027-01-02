@@ -214,6 +214,8 @@ final class TphpStructureChecker extends TphpWalker
         ?string $sourceKind,
         ?string $rawTarget,
         ?string $memberName,
+        int $sourceStart = 0,
+        int $sourceEnd = 0,
     ): void {
         if ($sourceKind === null || $rawTarget === null) {
             return;
@@ -233,6 +235,54 @@ final class TphpStructureChecker extends TphpWalker
         );
 
         if (! $exported['found']) {
+            if (
+                $sourceEnd > $sourceStart
+                && $sourceKind !== 'function'
+                && $this->namespace !== ''
+                && str_contains($rawTarget, '\\')
+                && ! str_starts_with($rawTarget, '\\')
+            ) {
+                [$firstSeg] = explode('\\', $rawTarget, 2);
+                if (! isset($this->classImports[$firstSeg])) {
+                    $rootCheck = CompletionEnricher::inspectExportedAliases(
+                        $sourceKind,
+                        '\\' . $rawTarget,
+                        $memberName,
+                        $this->namespace,
+                        $this->classImports,
+                        $this->functionImports,
+                        $this->source,
+                        $this->normalizedFilePath,
+                        $this->normalizedProjectRoot,
+                        $this->openBuffers,
+                    );
+
+                    if ($rootCheck['found']) {
+                        $useAlias = null;
+                        $lowerRoot = strtolower($rawTarget);
+                        foreach ($this->classImports as $alias => $importedFqcn) {
+                            if (strtolower(ltrim($importedFqcn, '\\')) === $lowerRoot) {
+                                $useAlias = $alias;
+
+                                break;
+                            }
+                        }
+
+                        $resolvedRelative = $this->namespace . '\\' . $rawTarget;
+                        $suggestion = $useAlias !== null
+                            ? "`{$useAlias}` (already imported via `use`) or `\\{$rawTarget}`"
+                            : "`\\{$rawTarget}`";
+
+                        $this->emitWarning(
+                            $sourceStart,
+                            $sourceEnd,
+                            'relative_import_type_target',
+                            "'{$rawTarget}' resolves relative to namespace '{$this->namespace}' as '{$resolvedRelative}'; use {$suggestion}",
+                        );
+                    }
+                }
+            }
+
             return;
         }
 

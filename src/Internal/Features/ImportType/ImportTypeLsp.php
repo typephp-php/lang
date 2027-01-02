@@ -125,6 +125,8 @@ final class ImportTypeLsp implements LspWalkerFeatureHandler
         $sourceKind = null;
         $rawTarget = null;
         $memberName = null;
+        $sourceStart = 0;
+        $sourceEnd = 0;
 
         $stream->skipTrivia();
         $fromTok = $stream->current();
@@ -139,6 +141,8 @@ final class ImportTypeLsp implements LspWalkerFeatureHandler
                 if ($fnTok !== null && (TokenStream::isNameToken($fnTok) || TokenStream::isIdentifierLike($fnTok))) {
                     $sourceKind = 'function';
                     $rawTarget = $fnTok->text;
+                    $sourceStart = $fnTok->pos;
+                    $sourceEnd = $fnTok->pos + \strlen($rawTarget);
                     $stream->advance();
                 }
             } else {
@@ -146,6 +150,8 @@ final class ImportTypeLsp implements LspWalkerFeatureHandler
                 if ($targetTok !== null && (TokenStream::isNameToken($targetTok) || TokenStream::isIdentifierLike($targetTok))) {
                     $sourceKind = 'class';
                     $rawTarget = $targetTok->text;
+                    $sourceStart = $targetTok->pos;
+                    $sourceEnd = $targetTok->pos + \strlen($rawTarget);
                     $stream->advance();
 
                     if ($stream->rawPeek()?->id === \T_DOUBLE_COLON) {
@@ -173,7 +179,7 @@ final class ImportTypeLsp implements LspWalkerFeatureHandler
         }
 
         if ($entries !== []) {
-            $ctx->reportImportTypeStatement($entries, $sourceKind, $rawTarget, $memberName);
+            $ctx->reportImportTypeStatement($entries, $sourceKind, $rawTarget, $memberName, $sourceStart, $sourceEnd);
         }
 
         return true;

@@ -5,10 +5,13 @@ declare(strict_types=1);
 use TypePHP\Internal\Io\StreamWrapper;
 use TypePHP\Lang\Exception\TranspileError;
 use TypePHP\Lang\Internal\Lsp\DiagnosticFilter;
+use TypePHP\Lang\Internal\Lsp\ShadowWorkspace;
+use TypePHP\Lang\Internal\Lsp\TphpStructureChecker;
 use TypePHP\Lang\Internal\Transpiler\TokenStream;
 use TypePHP\Lang\Internal\Transpiler\Transpiler;
 use TypePHP\Lang\Internal\Transpiler\TypeParser;
 use TypePHP\Lang\Lang;
+use TypePHP\Lang\Tests\Support\TempWorkspace;
 
 describe('Transpiler & TypeParser: Return-Only void/never & import type Rules', function () {
     test('1. rejects void/never (and aliases) in params, properties, typed locals, constants, hooks, callable params, nullables, unions, and intersections', function () {
@@ -229,6 +232,110 @@ TPHP;
                 ->and($diags[0]['code'])->toBe($expectedCode)
                 ->and($diags[0]['range'])->toBe($expectedRange)
             ;
+        }
+    });
+
+    test('6. TphpStructureChecker warns with relative_import_type_target for unprefixed root FQCNs and suggests existing use alias or leading backslash', function () {
+        $tmpDir = TempWorkspace::create('tphp-rel-import')->root;
+
+        try {
+            mkdir($tmpDir . '/app/Services', 0777, true);
+            mkdir($tmpDir . '/app/Http/Controllers/Api', 0777, true);
+            mkdir($tmpDir . '/app/Http/Controllers/Sub', 0777, true);
+            file_put_contents($tmpDir . '/composer.json', (string) json_encode([
+                'autoload' => ['psr-4' => ['App\\' => 'app/']],
+            ]));
+            file_put_contents(
+                $tmpDir . '/app/Services/TaskService.tphp',
+                "<?php\n\nnamespace App\\Services;\n\nclass TaskService\n{\n    type CreateTaskData = array{title: string};\n}\n",
+            );
+            file_put_contents(
+                $tmpDir . '/app/Http/Controllers/Sub/LocalTypes.tphp',
+                "<?php\n\nnamespace App\\Http\\Controllers\\Sub;\n\nclass LocalTypes\n{\n    type LocalRow = array{id: int};\n}\n",
+            );
+
+            $file = $tmpDir . '/app/Http/Controllers/Api/TaskController.tphp';
+
+            $withUse = <<<'TPHP'
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Services\TaskService;
+
+import type CreateTaskData from App\Services\TaskService;
+TPHP;
+            $withUseDiags = TphpStructureChecker::check($withUse, $file, $tmpDir);
+            expect($withUseDiags)->toHaveCount(1)
+                ->and($withUseDiags[0]['code'])->toBe('relative_import_type_target')
+                ->and($withUseDiags[0]['severity'])->toBe(2)
+                ->and($withUseDiags[0]['message'])->toContain('App\\Http\\Controllers\\Api\\App\\Services\\TaskService')
+                ->and($withUseDiags[0]['message'])->toContain('`TaskService` (already imported via `use`)')
+                ->and($withUseDiags[0]['message'])->toContain('`\App\Services\TaskService`')
+                ->and($withUseDiags[0]['range'])->toBe([
+                    'start' => ['line' => 6, 'character' => 32],
+                    'end' => ['line' => 6, 'character' => 56],
+                ])
+            ;
+
+            $withoutUse = <<<'TPHP'
+<?php
+
+namespace App\Http\Controllers\Api;
+
+import type CreateTaskData from App\Services\TaskService;
+TPHP;
+            $withoutUseDiags = TphpStructureChecker::check($withoutUse, $file, $tmpDir);
+            expect($withoutUseDiags)->toHaveCount(1)
+                ->and($withoutUseDiags[0]['code'])->toBe('relative_import_type_target')
+                ->and($withoutUseDiags[0]['message'])->toContain('`\App\Services\TaskService`')
+                ->and($withoutUseDiags[0]['message'])->not()->toContain('already imported via `use`')
+            ;
+
+            $withAliasedUse = <<<'TPHP'
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Services\TaskService as Tasks;
+
+import type CreateTaskData from App\Services\TaskService;
+TPHP;
+            $aliasedDiags = TphpStructureChecker::check($withAliasedUse, $file, $tmpDir);
+            expect($aliasedDiags)->toHaveCount(1)
+                ->and($aliasedDiags[0]['code'])->toBe('relative_import_type_target')
+                ->and($aliasedDiags[0]['message'])->toContain('`Tasks` (already imported via `use`)')
+            ;
+
+            $validShort = <<<'TPHP'
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Services\TaskService;
+
+import type CreateTaskData from TaskService;
+TPHP;
+            $validFqcn = <<<'TPHP'
+<?php
+
+namespace App\Http\Controllers\Api;
+
+import type CreateTaskData from \App\Services\TaskService;
+TPHP;
+            $validSubNs = <<<'TPHP'
+<?php
+
+namespace App\Http\Controllers;
+
+import type LocalRow from Sub\LocalTypes;
+TPHP;
+            expect(TphpStructureChecker::check($validShort, $file, $tmpDir))->toBe([])
+                ->and(TphpStructureChecker::check($validFqcn, $file, $tmpDir))->toBe([])
+                ->and(TphpStructureChecker::check($validSubNs, $tmpDir . '/app/Http/Controllers/HomeController.tphp', $tmpDir))->toBe([])
+            ;
+        } finally {
+            ShadowWorkspace::deleteDirectorySafe($tmpDir);
         }
     });
 });
