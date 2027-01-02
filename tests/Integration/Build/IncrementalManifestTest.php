@@ -128,7 +128,6 @@ describe('TDD: Manifest-Backed Incremental AOT Build', function () {
             $first = Builder::build();
             expect($first['compiled'])->toBe(2);
 
-            // Case A: git checkout restores an older mtime with different content
             file_put_contents($childFile, "<?php\n\nnamespace {$ns};\n\nclass Child extends Base<int>\n{\n    public function accept(int \$x): void {}\n    public function num(): int { return 777; }\n}\n");
             touch($childFile, time() - 3600);
 
@@ -138,7 +137,6 @@ describe('TDD: Manifest-Backed Incremental AOT Build', function () {
                 ->and((string) file_get_contents($distChild))->toContain('return 777;')
             ;
 
-            // Case B: same-second edit with the exact same byte length (777 -> 888)
             clearstatcache(true, $childFile);
             $sameSecondMtime = time();
             file_put_contents($childFile, "<?php\n\nnamespace {$ns};\n\nclass Child extends Base<int>\n{\n    public function accept(int \$x): void {}\n    public function num(): int { return 888; }\n}\n");
@@ -157,7 +155,6 @@ describe('TDD: Manifest-Backed Incremental AOT Build', function () {
                 ->and((string) file_get_contents($distChild))->toContain('return 999;')
             ;
 
-            // Case C: touch() on parent with identical bytes must NOT trigger spurious recompile or subclass cascade
             touch($baseFile, time() + 60);
             $afterTouch = Builder::build();
             expect($afterTouch['compiled'])->toBe(0)
@@ -197,7 +194,6 @@ describe('TDD: Manifest-Backed Incremental AOT Build', function () {
                 ->and((string) file_get_contents($distEntry))->toContain("'/helpers.php'")
             ;
 
-            // Case A: tampered output file with newer mtime must be restored
             file_put_contents($distHelper, "<?php\n// externally tampered\n");
             touch($distHelper, time() + 120);
 
@@ -207,7 +203,6 @@ describe('TDD: Manifest-Backed Incremental AOT Build', function () {
                 ->and((string) file_get_contents($distHelper))->toContain('function incHelper(): int')
             ;
 
-            // Case B: toggling rewrite_requires from true -> false must recompile entry.tphp
             $afterToggleOff = Builder::build(rewriteRequiresOverride: false);
             expect($afterToggleOff['compiled'])->toBeGreaterThanOrEqual(1)
                 ->and((string) file_get_contents($distEntry))->toContain("'/helpers.tphp'")
@@ -247,7 +242,6 @@ describe('TDD: Manifest-Backed Incremental AOT Build', function () {
                 ->and((string) file_get_contents($distChild))->toContain('/** @var positive-int */ public int $val = 1;')
             ;
 
-            // Simulate git checkout switching LegacyBase.php to an older timestamp with untyped property
             file_put_contents($phpParent, "<?php\n\ndeclare(strict_types=1);\n\nnamespace {$ns};\n\nclass LegacyBase\n{\n    public \$val = 0;\n}\n");
             touch($phpParent, time() - 3600);
 

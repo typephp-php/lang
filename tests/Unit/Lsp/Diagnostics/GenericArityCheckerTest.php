@@ -149,7 +149,6 @@ TPHP;
                 ],
             ]));
 
-            // Plain .php generic class using @template / @psalm-template & magic @method
             file_put_contents($tmpDir . '/src/VendorCollection.php', <<<'PHP'
 <?php
 

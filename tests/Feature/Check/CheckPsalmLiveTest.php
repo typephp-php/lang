@@ -370,14 +370,12 @@ PHP;
                 ->and((string) file_get_contents($projectDir . '/ci/psalm-baseline.xml'))->toContain('src="src/Box.tphp"')
             ;
 
-            // Info-only run returns warning severity and exit code 0
             $infoRes = $checker->check($projectDir, 'psalm', [], ['--info-only'], $shadowDir);
             expect($infoRes['ok'])->toBeTrue()
                 ->and($infoRes['exitCode'])->toBe(0)
                 ->and($infoRes['diagnostics'][0]['severity'])->toBe('warning')
             ;
 
-            // Removing psalm.xml fails fast even when explicit paths are provided
             unlink($projectDir . '/psalm.xml');
             $noCfgRes = $checker->check($projectDir, 'psalm', ['src'], [], $shadowDir);
             expect($noCfgRes['ok'])->toBeFalse()
@@ -606,28 +604,24 @@ TPHP);
             mkdir($tmpDir . '/src', 0777, true);
             file_put_contents($tmpDir . '/src/Ok.tphp', "<?php\n\nfunction ok(): int { return 1; }\n");
 
-            // 1) Only Psalm installed -> defaults to psalm
             $onlyPsalm = new ShadowChecker([
                 $makeStub('phpstan', installed: false, hasCfg: false),
                 $makeStub('psalm', installed: true, hasCfg: true),
             ]);
             expect($onlyPsalm->check($tmpDir, 'auto', ['src'], [], $shadowDir)['tool'])->toBe('psalm');
 
-            // 2) Both installed & both configured -> defaults to phpstan
             $bothInstalled = new ShadowChecker([
                 $makeStub('phpstan', installed: true, hasCfg: true),
                 $makeStub('psalm', installed: true, hasCfg: true),
             ]);
             expect($bothInstalled->check($tmpDir, 'auto', ['src'], [], $shadowDir)['tool'])->toBe('phpstan');
 
-            // 3) Both installed, neither configured -> defaults to phpstan
             $bothNoCfg = new ShadowChecker([
                 $makeStub('phpstan', installed: true, hasCfg: false),
                 $makeStub('psalm', installed: true, hasCfg: false),
             ]);
             expect($bothNoCfg->check($tmpDir, 'auto', ['src'], [], $shadowDir)['tool'])->toBe('phpstan');
 
-            // 4) typephp.php lang.check.tool = 'psalm' overrides auto -> selects psalm
             file_put_contents($tmpDir . '/typephp.php', <<<'PHP'
 <?php
 
@@ -646,7 +640,6 @@ PHP);
             $jsonFromCfg = json_decode((string) stream_get_contents($out), true);
             expect($jsonFromCfg['tool'])->toBe('psalm');
 
-            // 5) CLI --tool=phpstan overrides typephp.php lang.check.tool
             $out2 = fopen('php://memory', 'r+');
             expect($cmd->execute(['check', '--tool=phpstan', '--format=json', '--no-progress', '--shadow-dir=' . $shadowDir, 'src'], $out2, $err))->toBe(0);
             rewind($out2);
@@ -654,14 +647,12 @@ PHP);
             expect($jsonFromCli['tool'])->toBe('phpstan');
             fclose($out2);
 
-            // 6) Config::getCheckTool() & Lang::setConfig() integration
             TypePHP\Lang\Internal\Build\Config::setProjectRoot($tmpDir);
             expect(TypePHP\Lang\Internal\Build\Config::getCheckTool())->toBe('psalm');
 
             TypePHP\Lang\Lang::setConfig(['check' => ['tool' => 'PHPStan']]);
             expect(TypePHP\Lang\Internal\Build\Config::getCheckTool())->toBe('phpstan');
 
-            // 7) Shared -c flag disambiguates .xml vs .neon
             expect((new PhpStanAdapter())->hasConfig($tmpDir, ['-c', 'psalm.xml']))->toBeFalse()
                 ->and((new PsalmAdapter())->hasConfig($tmpDir, ['-c', 'psalm.xml']))->toBeTrue()
                 ->and((new PhpStanAdapter())->hasConfig($tmpDir, ['-c', 'phpstan.neon']))->toBeTrue()

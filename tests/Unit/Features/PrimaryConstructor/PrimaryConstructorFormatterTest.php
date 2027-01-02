@@ -260,14 +260,11 @@ final class BlogController(
 }
 TPHP;
 
-        // Default ('auto'): keeps `{` on a new line after extends/implements
         assertPrimaryCtorFormatted($controller, $controller . "\n", file: 'src/BlogController.tphp');
 
-        // Default ('auto') also moves same-line `extends AbstractController {` onto a new line
         $controllerSameLine = str_replace("extends AbstractController\n{", 'extends AbstractController {', $controller);
         assertPrimaryCtorFormatted($controllerSameLine, $controller . "\n", file: 'src/BlogControllerSame.tphp');
 
-        // Override ('same_line'): preserves the old behavior (`extends AbstractController {`)
         assertPrimaryCtorFormatted(
             $controller,
             $controllerSameLine . "\n",
@@ -275,7 +272,6 @@ TPHP;
             'src/BlogControllerLegacy.tphp',
         );
 
-        // Long single-line primary ctor + extends wrapped by LineWrapper under 'auto' keeps `{` on a new line
         $longExtends = <<<'TPHP'
 <?php
 
@@ -303,7 +299,6 @@ TPHP;
             'src/LongBlogController.tphp',
         );
 
-        // Override ('new_line'): puts `{` on a new line even without extends/implements, keeps empty `{}` inline
         $plain = <<<'TPHP'
 <?php
 
@@ -368,7 +363,6 @@ TPHP;
             'src/PlainNewLine.tphp',
         );
 
-        // Config normalization & cacheHash differentiation
         $defaults = FormatOptions::defaultConfigArray();
         expect(FormatOptions::normalizeConfigArray($defaults, ['primary_constructor_brace' => ' SAME_LINE '])['primary_constructor_brace'])
             ->toBe('same_line')
@@ -433,7 +427,6 @@ TPHP;
     });
 
     test('primary_constructor_body supports preserve (default), semicolon, and braces with comment safety and exact target scoping', function () {
-        // Config normalization, cacheHash(), and immutable copy forwarding
         $defaults = FormatOptions::defaultConfigArray();
         expect($defaults['primary_constructor_body'])->toBe('preserve')
             ->and(FormatOptions::normalizeConfigArray($defaults, ['primary_constructor_body' => ' SEMICOLON '])['primary_constructor_body'])
@@ -458,7 +451,6 @@ TPHP;
             ->and((new FormatOptions(primaryConstructorBody: 'braces', sortMethods: ['public']))->withoutRangeUnsafeTransforms()->primaryConstructorBody)->toBe('braces')
         ;
 
-        // Default ('preserve') leaves both forms untouched
         $mixed = <<<'TPHP'
 <?php
 
@@ -469,7 +461,6 @@ class Semi(public positive-int $y);
 TPHP;
         assertPrimaryCtorFormatted($mixed, $mixed, file: 'src/PrimaryBodyPreserve.tphp');
 
-        // 'semicolon': collapses empty {} on primary ctor classes, keeps comments & non-targets untouched
         $semiInput = <<<'TPHP'
 <?php
 
@@ -557,7 +548,6 @@ TPHP;
             'src/PrimaryBodySemi.tphp',
         );
 
-        // 'semicolon' composes with LineWrapper at max_line_length
         $longBraced = <<<'TPHP'
 <?php
 
@@ -581,7 +571,6 @@ TPHP;
             'src/PrimaryBodySemiWrap.tphp',
         );
 
-        // 'braces': converts ; -> {} and composes with primary_constructor_brace
         $bracesInput = <<<'TPHP'
 <?php
 
@@ -619,7 +608,6 @@ TPHP;
             'src/PrimaryBodyBraces.tphp',
         );
 
-        // Direct unit calls
         $unitBraced = "<?php\nclass A(public int \$x) {}\n";
         $unitSemi = "<?php\nclass A(public int \$x);\n";
         expect(PrimaryConstructorFormatter::normalizeBody($unitBraced, 'preserve'))->toBe($unitBraced)

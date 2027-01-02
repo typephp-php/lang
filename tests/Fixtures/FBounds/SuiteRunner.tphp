@@ -9,12 +9,10 @@ class SuiteRunner
 {
     public static function runAssertions(): void
     {
-        // 1a. Bitwise >> stays intact
         if ((32 >> 2) !== 8) {
             throw new RuntimeException('Bitwise shift corrupted');
         }
 
-        // 1b. Double nested Collection<Collection<int>>
         $inner = new Collection<int>();
         $inner->add(42);
         $outer = new Collection<Collection<int>>();
@@ -24,7 +22,6 @@ class SuiteRunner
             throw new RuntimeException('Unexpected nested generic type: ' . (string) TypePHP::getGenericType($returned));
         }
 
-        // 1d. Triple nested Collection<Collection<Collection<positive-int>>>
         $l1 = new Collection<positive-int>();
         $l1->add(7);
         $l2 = new Collection<Collection<positive-int>>();
@@ -33,7 +30,6 @@ class SuiteRunner
         $l3->add($l2);
         acceptTripleInts($l3);
 
-        // 2a & 2c. F-bound pickMax & SortedBox<User>
         $best = pickMax(new User('Alice', 10), new User('Bob', 25));
         if ($best->name !== 'Bob') {
             throw new RuntimeException('Unexpected winner');
@@ -41,7 +37,6 @@ class SuiteRunner
         $box = new SortedBox<User>();
         $box->add(new User('Alice', 10));
 
-        // 3a. Mutually recursive CityNode <-> RoadEdge & Graph
         $manila = new CityNode('Manila');
         $cebu = new CityNode('Cebu');
         $road = new RoadEdge($manila, $cebu);
@@ -50,7 +45,6 @@ class SuiteRunner
         $graph->addNode($manila);
         $graph->addEdge($road);
 
-        // 4a. FluentEntity static + clone
         $cloned = Order::create()->link(Order::create())->duplicate();
         if (! ($cloned instanceof Order)) {
             throw new RuntimeException('Expected Order');

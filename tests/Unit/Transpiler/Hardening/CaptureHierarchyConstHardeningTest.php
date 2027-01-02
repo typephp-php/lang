@@ -153,7 +153,6 @@ TPHP;
             ->and($foreachList([['name' => 'Ada']]))->toBe(['Ada'])
         ;
 
-        // Legacy ${var} interpolation inside arrow bodies (transpile + AST check without triggering PHP 8.2+ runtime deprecation)
         $legacyInterp = <<<'TPHP'
 <?php
 

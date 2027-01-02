@@ -46,7 +46,6 @@ describe('IncrementalDependencyTracker', function () {
                 ],
             ];
 
-            // Fast path: mtime < prevTimestamp - 1 skips reading file contents (raw === null)
             $dirty = false;
             $fast = IncrementalDependencyTracker::scanSources([$file], $prevEntries, time(), $dirty);
             expect($fast['sourceStates'][$file]['unchanged'])->toBeTrue()
@@ -54,7 +53,6 @@ describe('IncrementalDependencyTracker', function () {
                 ->and($dirty)->toBeFalse()
             ;
 
-            // Touch with identical bytes marks manifestDirty without marking file changed
             touch($file, time() + 60);
             $dirty = false;
             $touched = IncrementalDependencyTracker::scanSources([$file], $prevEntries, time(), $dirty);
@@ -62,7 +60,6 @@ describe('IncrementalDependencyTracker', function () {
                 ->and($dirty)->toBeTrue()
             ;
 
-            // Older mtime (git checkout) with changed content marks unchanged=false
             file_put_contents($file, "<?php\n\nnamespace DepScan;\n\nclass Box extends OtherBox {}\n");
             touch($file, time() - 3600);
             $dirty = false;
@@ -180,12 +177,10 @@ describe('IncrementalDependencyTracker', function () {
 
             expect(IncrementalDependencyTracker::isOutputIntact($outFile, $entry, time()))->toBeTrue();
 
-            // Tampered with same byte length and newer mtime -> detected via SHA-1
             file_put_contents($outFile, "<?php\ndeclare(strict_types=1);\nreturn 2;\n");
             touch($outFile, time() + 60);
             expect(IncrementalDependencyTracker::isOutputIntact($outFile, $entry, time()))->toBeFalse();
 
-            // Missing file -> false
             unlink($outFile);
             expect(IncrementalDependencyTracker::isOutputIntact($outFile, $entry, time()))->toBeFalse();
 

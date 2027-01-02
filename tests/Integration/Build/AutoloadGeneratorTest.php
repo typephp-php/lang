@@ -184,7 +184,6 @@ TPHP);
                 ],
             ]));
 
-            // On Windows compare directly; on POSIX verify case-insensitive drive-letter path equality helper
             if (\DIRECTORY_SEPARATOR === '\\') {
                 $targetBridge = $tmpDir . '/tphp_autoload.php';
                 file_put_contents($composerPath, (string) json_encode([

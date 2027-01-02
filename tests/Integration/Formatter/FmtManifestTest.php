@@ -92,12 +92,10 @@ describe('Formatter Manifest Cache (`FmtManifest` & `tphp fmt`)', function () {
 
             expect(CommandRunner::run(['fmt', '--check', '--no-progress'], $out, $err))->toBe(0);
 
-            // Older mtime (git checkout) with unformatted bytes
             file_put_contents($file, "<?php\n\$x=1;\n");
             touch($file, time() - 3600);
             expect(CommandRunner::run(['fmt', '--check', '--no-progress'], $out, $err))->toBe(1);
 
-            // Format cleanly and test same-second same-length edit
             $now = time();
             file_put_contents($file, "<?php\n\n\$x = 11;\n");
             touch($file, $now);
@@ -107,7 +105,6 @@ describe('Formatter Manifest Cache (`FmtManifest` & `tphp fmt`)', function () {
             touch($file, $now);
             expect(CommandRunner::run(['fmt', '--check', '--no-progress'], $out, $err))->toBe(1);
 
-            // Touching an already clean file updates mtime cleanly and stays exit 0
             file_put_contents($file, "<?php\n\n\$x = 11;\n");
             touch($file, time() + 60);
             expect(CommandRunner::run(['fmt', '--check', '--no-progress'], $out, $err))->toBe(0);
@@ -140,7 +137,6 @@ describe('Formatter Manifest Cache (`FmtManifest` & `tphp fmt`)', function () {
             Config::setProjectRoot($tmpDir);
             Lang::setConfig(['paths' => ['src/**']]);
 
-            // --no-cache must not create a manifest file
             expect(CommandRunner::run(['fmt', '--check', '--no-cache', '--no-progress'], $out, $err))->toBe(0)
                 ->and(is_file($manifestPath))->toBeFalse()
             ;
@@ -149,14 +145,12 @@ describe('Formatter Manifest Cache (`FmtManifest` & `tphp fmt`)', function () {
                 ->and(is_file($manifestPath))->toBeTrue()
             ;
 
-            // Toggling short_closure_space invalidates manifest and flags fn() as needing formatting
             Lang::setConfig([
                 'paths' => ['src/**'],
                 'fmt' => ['short_closure_space' => true],
             ]);
             expect(CommandRunner::run(['fmt', '--check', '--no-progress'], $out, $err))->toBe(1);
 
-            // Corrupt JSON and outdated transpiler_version recover transparently
             Lang::setConfig([
                 'paths' => ['src/**'],
                 'fmt' => ['short_closure_space' => false],
@@ -205,14 +199,12 @@ describe('Formatter Manifest Cache (`FmtManifest` & `tphp fmt`)', function () {
 
             expect(CommandRunner::run(['fmt', '--check', '--no-progress'], $out, $err))->toBe(0);
 
-            // Formatting just Alpha must preserve Beta in the manifest
             expect(CommandRunner::run(['fmt', '--check', '--no-progress', $fileA], $out, $err))->toBe(0);
             $afterSingle = json_decode((string) file_get_contents($manifestPath), true);
             expect(isset($afterSingle['files'][$fileA]))->toBeTrue()
                 ->and(isset($afterSingle['files'][$fileB]))->toBeTrue()
             ;
 
-            // Deleting Beta and running project-wide fmt prunes Beta from the manifest
             unlink($fileB);
             expect(CommandRunner::run(['fmt', '--check', '--no-progress'], $out, $err))->toBe(0);
             $afterPrune = json_decode((string) file_get_contents($manifestPath), true);

@@ -213,7 +213,6 @@ TPHP;
             ;
         }
 
-        // Local templates & forward class aliases inside init {}
         $aliasSrc = <<<'TPHP'
 <?php
 
@@ -240,7 +239,6 @@ TPHP;
             ->and($aliasLabels)->toContain('Email')
         ;
 
-        // Multi-line fn () {} inside init {} suggests primary ctor params + init locals, NOT sibling class properties
         $captureSrc = <<<'TPHP'
 <?php
 
@@ -431,7 +429,6 @@ TPHP;
                 'end' => ['line' => 6, 'character' => 8],
             ]);
 
-            // Also verify Case B (extends Base(...) without init {}) stays contained
             $caseB = "<?php\n\nclass Admin(int \$id) extends Base(\$id) {}\n";
             $resB = Lang::transpileWithMap($caseB, 'src/Admin.tphp', tolerant: true, lspMode: true);
             $genB = explode("\n", $resB->code);

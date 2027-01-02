@@ -158,7 +158,6 @@ function nested(Box<list<int, string>> $b): void
 }
 TPHP;
 
-        // Transpiler stays purely syntactic (no compile-time TranspileError)
         $php = Transpiler::transpile($tphp, 'src/LspOnly.tphp');
         expect(substr_count($php, "\n"))->toBe(substr_count($tphp, "\n"))
             ->and(StreamWrapper::getParser()->parse($php))->not()->toBeNull()

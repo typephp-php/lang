@@ -105,7 +105,6 @@ TPHP;
                 ->and(DefinitionEnricher::resolve($source, 15, 22, $controllerPath, $projectDir))->toBeNull()
             ;
 
-            // Verify static twig.php parsing (without executing PHP config)
             unlink($projectDir . '/config/packages/twig.yaml');
             mkdir($projectDir . '/php_views', 0777, true);
             $phpView = $projectDir . '/php_views/custom.html.twig';
@@ -170,7 +169,6 @@ TPHP;
                 ->and($match1['targetLine'])->toBe(0)
             ;
 
-            // Anchored :15 -> 0-based line 14; cursor on trailing prose "Doctrine" -> null
             $matchAnchored = DefinitionEnricher::resolve($source, 6, 20, $entityPath, $projectDir);
             expect($matchAnchored)->not()->toBeNull()
                 ->and($matchAnchored['targetPath'])->toBe($ormXml)
@@ -178,30 +176,25 @@ TPHP;
                 ->and(DefinitionEnricher::resolve($source, 6, 50, $entityPath, $projectDir))->toBeNull()
             ;
 
-            // #L4 -> 0-based line 3
             $matchHashLine = DefinitionEnricher::resolve($source, 7, 12, $entityPath, $projectDir);
             expect($matchHashLine['targetPath'] ?? null)->toBe($siblingNotes)
                 ->and($matchHashLine['targetLine'] ?? null)->toBe(3)
             ;
 
-            // Project-root relative & Twig name inside @see
             expect(DefinitionEnricher::resolve($source, 8, 18, $entityPath, $projectDir)['targetPath'] ?? null)->toBe($ormXml)
                 ->and(DefinitionEnricher::resolve($source, 9, 16, $entityPath, $projectDir)['targetPath'] ?? null)->toBe($twigFile)
             ;
 
-            // URL & missing file -> null
             expect(DefinitionEnricher::resolve($source, 10, 20, $entityPath, $projectDir))->toBeNull()
                 ->and(DefinitionEnricher::resolve($source, 11, 20, $entityPath, $projectDir))->toBeNull()
             ;
 
-            // Inline {@see ...} tags
             $inlinePos1 = (int) strpos(explode("\n", $source)[12], '../../config/doctrine/Post.orm.xml') + 4;
             $inlinePos2 = (int) strpos(explode("\n", $source)[12], './notes.md') + 3;
             expect(DefinitionEnricher::resolve($source, 12, $inlinePos1, $entityPath, $projectDir)['targetPath'] ?? null)->toBe($ormXml)
                 ->and(DefinitionEnricher::resolve($source, 12, $inlinePos2, $entityPath, $projectDir)['targetPath'] ?? null)->toBe($siblingNotes)
             ;
 
-            // Single-line docblock /** @see ... */
             expect(DefinitionEnricher::resolve($source, 16, 20, $entityPath, $projectDir)['targetPath'] ?? null)->toBe($ormXml);
         } finally {
             ShadowWorkspace::deleteDirectorySafe($projectDir);
@@ -277,7 +270,6 @@ TPHP;
                     ],
                 ]);
 
-                // 1. Twig template when upstream returns null
                 $proxy->handleClientMessage([
                     'jsonrpc' => '2.0',
                     'id' => 10,
@@ -302,7 +294,6 @@ TPHP;
                     expect($twigRes['uri'])->toBe(UriMapper::pathToUri($twigFile));
                 }
 
-                // 2. @see relative path when upstream returns []
                 $proxy->handleClientMessage([
                     'jsonrpc' => '2.0',
                     'id' => 11,
@@ -326,7 +317,6 @@ TPHP;
                     expect($seeRes['uri'])->toBe(UriMapper::pathToUri($ormFile));
                 }
 
-                // 3. Upstream PHP symbol resolution still takes precedence
                 $upstreamLoc = [
                     'uri' => UriMapper::pathToUri($shadowDir . '/src/Controller/BlogController.php'),
                     'range' => ['start' => ['line' => 7, 'character' => 6], 'end' => ['line' => 7, 'character' => 20]],
@@ -455,7 +445,6 @@ TPHP;
                 ->and(DefinitionEnricher::resolve($source, 25, $colOf(25, 'components.layouts.app'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($layoutBlade)
                 ->and(DefinitionEnricher::resolve($source, 26, $colOf(26, 'components.layouts.app'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($layoutBlade)
                 ->and(DefinitionEnricher::resolve($source, 27, $colOf(27, 'blog/show.blade.php'), $ctrlPath, $projectDir)['targetPath'] ?? null)->toBe($showBlade)
-                // False-positive guards
                 ->and(DefinitionEnricher::resolve($source, 30, $colOf(30, 'blog.show'), $ctrlPath, $projectDir))->toBeNull()
                 ->and(DefinitionEnricher::resolve($source, 31, $colOf(31, 'blog.show'), $ctrlPath, $projectDir))->toBeNull()
                 ->and(DefinitionEnricher::resolve($source, 32, $colOf(32, 'blog.show'), $ctrlPath, $projectDir))->toBeNull()
@@ -464,7 +453,6 @@ TPHP;
                 ->and(DefinitionEnricher::resolve($source, 35, $colOf(35, 'blog.show'), $ctrlPath, $projectDir))->toBeNull()
             ;
 
-            // End-to-end ProxyServer check with LocationLink enabled
             /** @var list<array<string, mixed>> $clientInbox */
             $clientInbox = [];
             $proxy = new ProxyServer(

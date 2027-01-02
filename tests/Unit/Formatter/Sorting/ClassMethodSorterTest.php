@@ -410,7 +410,6 @@ abstract class Repo
 }
 TPHP;
 
-        // 1. Visibility-first with short before long, magic_short/long, static_short/long, and explicit abstract
         $visFirstOpts = new FormatOptions(sortMethods: [
             'construct',
             'magic_short',
@@ -458,7 +457,6 @@ TPHP;
             ->and(StreamWrapper::getParser()->parse(Transpiler::transpile($visFirst, 'src/RepoVisFirst.tphp')))->not()->toBeNull()
         ;
 
-        // 2. Global short-first across visibilities; abstract falls back to *_short when 'abstract' is omitted
         $globalShortOpts = new FormatOptions(sortMethods: [
             'construct',
             'magic',
@@ -496,7 +494,6 @@ TPHP;
             ->and(Formatter::format($globalShort, 'src/RepoGlobalShort.tphp', options: $globalShortOpts))->toBe($globalShort)
         ;
 
-        // 3. Pure body-kind grouping (['construct', 'short', 'long']) + nested anonymous class + specificity
         $pureBodyOpts = new FormatOptions(sortMethods: ['construct', 'short', 'long']);
         $pureBodySrc = <<<'TPHP'
 <?php
@@ -531,7 +528,6 @@ TPHP;
             ->toBeLessThan((int) strpos($pureBodyFmt, 'public function innerLong()'))
         ;
 
-        // 4. Specificity: public_static beats public_short; static_short beats static
         $specOpts = new FormatOptions(sortMethods: [
             'public_static',
             'static_short',
@@ -567,7 +563,6 @@ TPHP;
         sort($expectedSpec);
         expect($specPositions)->toBe($expectedSpec);
 
-        // 5. Normalization (case-insensitive, trimmed, invalid dropped) & cacheHash differentiation
         $defaults = FormatOptions::defaultConfigArray();
         $normalized = FormatOptions::normalizeConfigArray($defaults, [
             'sort_methods' => [' PUBLIC_SHORT ', 'invalid_bucket', 'private_long', 'magic_short', 'abstract', 'public_short'],

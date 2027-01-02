@@ -346,7 +346,6 @@ TPHP;
             }
         }
 
-        // Dynamic access inside init {} (compact / func_get_args) keeps unpromoted params allowed
         $dynamicValid = <<<'TPHP'
 <?php
 

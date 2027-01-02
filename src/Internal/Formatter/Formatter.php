@@ -2630,7 +2630,6 @@ final readonly class Formatter
             || $id === \T_LOGICAL_OR
             || $id === \T_LOGICAL_XOR
         ) {
-            // PER-CS 3.1 §5.1: inside multiline `if (\n $a\n && $b\n )`, align && / || with $a.
             return ! ($topKind === 'paren' && $topMultiline);
         }
 

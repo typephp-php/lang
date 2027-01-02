@@ -20,8 +20,6 @@ describe('DiagnosticFilter', function () {
         $lfDiags = DiagnosticFilter::fromTranspileErrors($lfRes->diagnostics, $lfSource);
         $crlfDiags = DiagnosticFilter::fromTranspileErrors($crlfRes->diagnostics, $crlfSource);
 
-        // Line 2 is: "    /* café 🚀 */ function bad(positive-innt $x): void {}"
-        // UTF-8 byte length is 60, UTF-16 code-unit length is 57 ('é' = 1 unit, '🚀' = 2 units).
         expect($lfDiags[0]['range'])->toBe([
             'start' => ['line' => 2, 'character' => 4],
             'end' => ['line' => 2, 'character' => 57],

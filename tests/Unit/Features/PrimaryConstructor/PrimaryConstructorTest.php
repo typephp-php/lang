@@ -408,7 +408,6 @@ TPHP;
             }
         }
 
-        // Nested anonymous class __construct() inside a primary-constructor class method is valid
         $nestedAnonValid = <<<'TPHP'
 <?php
 
@@ -575,7 +574,6 @@ TPHP);
             }
         }
 
-        // Tolerant LSP mode reports ALL unused unpromoted params with exact UTF-16 ranges
         $multiUnused = "<?php\n\nclass Admin(int \$a, public int \$keep, int \$b) extends Base() {}\n";
         $res = Lang::transpileWithMap($multiUnused, 'src/MultiUnused.tphp', tolerant: true, lspMode: true);
         $diags = DiagnosticFilter::fromTranspileErrors($res->diagnostics, $multiUnused);
@@ -595,7 +593,6 @@ TPHP);
             ])
         ;
 
-        // Valid references, nested captures, interpolation, anon class ctor args, and dynamic calls stay allowed
         $valid = <<<'TPHP'
 <?php
 
@@ -655,11 +652,9 @@ TPHP;
             ->and($php)->toContain('// trailing comment')
         ;
 
-        // Plain empty class without primary constructor is untouched (remains invalid PHP)
         $plainEmpty = "<?php declare(strict_types=1);\nclass EmptyClass;\n";
         expect(Transpiler::transpile($plainEmpty, 'src/EmptyClass.tphp'))->toBe($plainEmpty);
 
-        // lspMode: Case A emits PSR-12 braces and exact bidirectional SourceMap relocations
         $caseA = <<<'TPHP'
 <?php
 

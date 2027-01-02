@@ -11,20 +11,17 @@ class FccRunner
     {
         FactoryCounter::$calls = 0;
 
-        // Direct FCC & typed Closure local FCC
         Closure $idPos = id<positive-int>(...);
         if ($idPos(42) !== 42) {
             throw new RuntimeException('Expected 42');
         }
 
-        // Static method FCC
         $makeStrBox = Box::create<string>(...);
         $strBox = $makeStrBox('hello');
         if ($strBox->value !== 'hello') {
             throw new RuntimeException('Expected hello');
         }
 
-        // Complex receiver FCC evaluates makeBox() only ONCE at FCC creation time
         $mapFn = FactoryCounter::makeBox<int>(10)->map<non-empty-string>(...);
         if (FactoryCounter::$calls !== 1) {
             throw new RuntimeException('Receiver should be evaluated once');
